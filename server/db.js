@@ -170,6 +170,15 @@ CREATE TABLE IF NOT EXISTS device_key_wraps (
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (device_id, user_id)
 );
+-- F4-ت4: رموز توجيه معتمة لكل (محادثة، مستخدم) — Gift Wrap: المظروف الخارجي
+-- لا يحمل معرف المحادثة بل رمزًا عشوائيًا لا يُشتق ولا يُشارك بين الأعضاء.
+CREATE TABLE IF NOT EXISTS routing_tokens (
+  token TEXT PRIMARY KEY,
+  conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_rtoken_conv_user ON routing_tokens(conversation_id, user_id);
 `);
 
 // ترحيل H-05: إصدار الرموز — تغيير كلمة المرور يرفع الإصدار فتُرفض كل الجلسات القديمة
@@ -237,6 +246,18 @@ const MIGRATIONS = [
       `);
     },
   },
+  {
+    v: 2,
+    // F4-ت5: local_id لمعرف العميل — تفرد (المرسل، المعرف) يمنع تكرار الرسالة
+    // عند إعادة الإرسال بعد فقدان ACK (صندوق صادر متين). الفهرس جزئي:
+    // الرسائل التاريخية بلا local_id لا تتأثر.
+    up(db) {
+      db.exec("ALTER TABLE messages ADD COLUMN local_id TEXT");
+      db.exec(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_sender_local ON messages(sender_id, local_id) WHERE local_id IS NOT NULL"
+      );
+    },
+  },
 ];
 
 function runMigrations() {
@@ -302,8 +323,22 @@ if (encMarker) {
 // ===== استعلامات جاهزة =====
 const stmts = {
   insertMessage: db.prepare(
-    `INSERT INTO messages (conversation_id, sender_id, type, ciphertext, iv, ephemeral_ttl, time, key_version, attachment_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO messages (conversation_id, sender_id, type, ciphertext, iv, ephemeral_ttl, time, key_version, attachment_id, local_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ),
+  // F4-ت5: بحث dedupe بمعرف العميل — (المرسل، local_id) فريد
+  findMessageByLocal: db.prepare(
+    `SELECT id, conversation_id FROM messages WHERE sender_id = ? AND local_id = ?`
+  ),
+  // F4-ت4: رموز التوجيه
+  getRoutingToken: db.prepare(
+    `SELECT token FROM routing_tokens WHERE conversation_id = ? AND user_id = ?`
+  ),
+  insertRoutingToken: db.prepare(
+    `INSERT INTO routing_tokens (token, conversation_id, user_id, created_at) VALUES (?, ?, ?, ?)`
+  ),
+  resolveRoutingToken: db.prepare(
+    `SELECT conversation_id FROM routing_tokens WHERE token = ? AND user_id = ?`
   ),
   history: db.prepare(
     `SELECT id, conversation_id AS conversationId, sender_id AS senderId,
@@ -366,7 +401,9 @@ const stmts = {
            (SELECT u2.public_key FROM conversation_members cm2 JOIN users u2 ON u2.id = cm2.user_id
              WHERE cm2.conversation_id = c.id AND cm2.user_id != ? LIMIT 1) AS peerPublicKey,
            (SELECT u2.address FROM conversation_members cm2 JOIN users u2 ON u2.id = cm2.user_id
-             WHERE cm2.conversation_id = c.id AND cm2.user_id != ? LIMIT 1) AS peerAddress
+             WHERE cm2.conversation_id = c.id AND cm2.user_id != ? LIMIT 1) AS peerAddress,
+           (SELECT rt.token FROM routing_tokens rt
+             WHERE rt.conversation_id = c.id AND rt.user_id = cm.user_id LIMIT 1) AS token
     FROM conversations c
     JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = ?
     ORDER BY COALESCE(lastTime, c.created_at) DESC
@@ -562,9 +599,22 @@ const _findUserByAddress = stmts.findUserByAddress;
 stmts.findUserByAddress = { get: (a) => { const n = normalizeAddress(a); return n ? _findUserByAddress.get(n) : undefined; } };
 
 // ===== واجهات عامة =====
-function saveMessage({ conversationId, userId, type, ciphertext, iv, ephemeralTtl, time, keyVersion, attachmentId }) {
+// F4-ت4: رمز توجيه لكل (محادثة، مستخدم) — يُنشأ بكسل عند أول طلب، عشوائي 128 بت
+const cryptoNode = require("crypto");
+function ensureRoutingToken(conversationId, userId) {
+  const row = stmts.getRoutingToken.get(conversationId, userId);
+  if (row && row.token) return row.token;
+  let token = cryptoNode.randomBytes(16).toString("hex");
+  for (let i = 0; i < 5; i++) {
+    try { stmts.insertRoutingToken.run(token, conversationId, userId, Date.now()); return token; }
+    catch (e) { token = cryptoNode.randomBytes(16).toString("hex"); } // تصادم مفتاح أساسي — إعادة رسم
+  }
+  throw new Error("routing token generation failed");
+}
+
+function saveMessage({ conversationId, userId, type, ciphertext, iv, ephemeralTtl, time, keyVersion, attachmentId, localId }) {
   const info = stmts.insertMessage.run(
-    conversationId, userId, type || "text", ciphertext, iv, ephemeralTtl || 0, time, keyVersion || 1, attachmentId || null
+    conversationId, userId, type || "text", ciphertext, iv, ephemeralTtl || 0, time, keyVersion || 1, attachmentId || null, localId || null
   );
   return {
     id: info.lastInsertRowid, conversationId, senderId: userId,
@@ -595,6 +645,6 @@ function stats() {
 
 module.exports = {
   db, dbPath, stmts, atRest,
-  saveMessage, getHistory, stats,
+  saveMessage, getHistory, stats, ensureRoutingToken,
   close: () => { try { db.close(); } catch { /* أُغلق سابقًا */ } },
 };

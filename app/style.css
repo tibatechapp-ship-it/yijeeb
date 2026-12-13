@@ -250,3 +250,13 @@ header{display:flex;align-items:center;padding:10px 14px;background:var(--panel-
 .session-info b{font-size:12.5px;color:var(--txt);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .session-info small{font-size:10.5px;color:var(--muted)}
 .session-badge{font-size:10.5px;color:var(--mint);font-weight:800}
+
+
+/* F4-ت6: تمييز الكلمات المفتاحية والرسائل المكتومة */
+.text.mention-hit {
+  background: rgba(94, 234, 212, 0.16);
+  box-shadow: 0 0 0 2px var(--mint, #5EEAD4);
+  border-radius: 6px;
+  padding: 0 4px;
+}
+.muted-msg { font-style: italic; letter-spacing: 0.02em; }

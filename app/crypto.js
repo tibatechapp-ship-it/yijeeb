@@ -192,6 +192,72 @@
     return JSON.parse(dec.decode(pt));
   }
 
+  // ===== F4 — تقنية 1: إبهام التاريخ (date obfuscation) =====
+  // إزاحة منتظمة بين −5 و+5 أيام تُرسم عشوائيًا لكل رسالة؛ الطابع المضبب يُخزَّن
+  // ويعرض، والفرز الفعلي يبقى من معرف الرسالة المزايي فلا يتأثر الترتيب.
+  // النافذة ±6 أيام للتحقق الخادمي (هامش السنة الكبيسة).
+  const TS_WINDOW_DAYS = 5;
+  const TS_DAY_MS = 86400000;
+  const TS_VALIDATE_WINDOW_MS = 6 * TS_DAY_MS;
+  function obfuscateTs(realTs) {
+    const t = Number(realTs);
+    if (!Number.isFinite(t) || t <= 0) throw new Error("bad timestamp");
+    // إزاحة صحيحة موزعة بانتظام على [−5, +5] أيام — انحياز صفر بالبناء
+    const offsetDays = Math.floor(Math.random() * (2 * TS_WINDOW_DAYS + 1)) - TS_WINDOW_DAYS;
+    return t + offsetDays * TS_DAY_MS;
+  }
+  function isPlausibleTs(ts, nowTs) {
+    const t = Number(ts), now = Number(nowTs);
+    if (!Number.isInteger(t) || t <= 0 || !Number.isFinite(now)) return false;
+    return Math.abs(t - now) <= TS_VALIDATE_WINDOW_MS;
+  }
+
+  // ===== F4 — تقنية 3: الحشو بفئات (padding buckets) =====
+  // الحشو على النص الصريح قبل التشفير (نمط SimpleX): الغلاف JSON يُلف في حاوية
+  // {v:3, n, c} حيث c = الغلاف + حشو عشوائي وأ n = طول الغلاف بالأحرف — فالرأس
+  // نفسه داخل التشفير ولا يرى الخادم إلا طول النص المعتم المشتق من الدلو.
+  // الدلولات [512B, 1K, 4K, 16K] تقاس بالبايتات UTF-8؛ فوق أكبر دلو بلا حشو.
+  const PADDING_BUCKETS = [512, 1024, 4096, 16384];
+  const B64_FILLER_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  function pickBucket(byteLen, buckets, targetIndex) {
+    const list = Array.isArray(buckets) && buckets.length ? buckets : PADDING_BUCKETS;
+    if (targetIndex != null) {
+      // تقنية 7: دلو محدد حسب النوع — إن لم يستوعب الحجم الحقيقي يرقى لأول دلو يفي
+      const wanted = list[Math.min(Math.max(0, targetIndex), list.length - 1)];
+      if (wanted > byteLen) return wanted;
+    }
+    const fit = list.find((b) => b > byteLen);
+    return fit || 0; // 0 = فوق أكبر دلو: بلا حشو
+  }
+  function padToBucket(plaintextJson, buckets = PADDING_BUCKETS, targetIndex = null) {
+    const s = String(plaintextJson);
+    const charLen = s.length;
+    const byteLen = (typeof TextEncoder !== "undefined" ? new TextEncoder().encode(s).length : charLen);
+    const target = pickBucket(byteLen, buckets, targetIndex);
+    if (!target) {
+      return { container: JSON.stringify({ v: 3, n: charLen, c: s }), bucket: 0, realLen: byteLen };
+    }
+    let filler = "";
+    while (filler.length < target - byteLen) {
+      filler += B64_FILLER_CHARS[crypto.getRandomValues(new Uint8Array(1))[0] % B64_FILLER_CHARS.length];
+    }
+    return { container: JSON.stringify({ v: 3, n: charLen, c: s + filler }), bucket: target, realLen: byteLen };
+  }
+  function unpadFromBucket(containerJson) {
+    const obj = JSON.parse(containerJson);
+    if (!obj || obj.v !== 3 || typeof obj.c !== "string" || !Number.isInteger(obj.n) || obj.n < 0 || obj.n > obj.c.length) {
+      throw new Error("bad padded container");
+    }
+    return obj.c.slice(0, obj.n);
+  }
+  function isPaddedContainer(text) {
+    if (typeof text !== "string" || text[0] !== "{") return false;
+    try {
+      const o = JSON.parse(text);
+      return o && o.v === 3 && typeof o.c === "string" && Number.isInteger(o.n);
+    } catch { return false; }
+  }
+
   return {
     genKeypair, deriveShared, deriveSharedBits, encrypt, decrypt,
     generateGroupKey, exportAesKey, importAesKey,
@@ -201,6 +267,8 @@
     deriveBackupKey, generateRecoveryCode, createKeyBackup, restoreFromBackup,
     sha256Hex, safetyNumber, safetyWords,
     derivePasswordKey, encryptJson, decryptJson,
+    obfuscateTs, isPlausibleTs, padToBucket, unpadFromBucket, isPaddedContainer,
+    TS_WINDOW_DAYS, PADDING_BUCKETS,
     b64, unb64,
   };
 });

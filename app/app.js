@@ -34,6 +34,8 @@ window.state = new Proxy({}, {
 });
 // علم جاهزية بلا بيانات حساسة — لاختبارات E2E
 window.__ready = { conv: false, key: false, socket: false };
+// F4-ت4: خريطة أعضاء المجموعات (معرف → اسم) لعرض المرسل من داخل الحمولة المشفرة
+state.membersMap = state.membersMap || {};
 applyI18n(state.locale);
 document.documentElement.dataset.theme = localStorage.getItem("yijeeb_theme") || "dark";
 
@@ -63,6 +65,65 @@ async function idbGet(key) {
     };
     req.onerror = () => rej(req.error);
   });
+}
+
+// ===== F4-ت5: صندوق صادر متين (IndexedDB) + ACK خادمي + إعادة إرسال عند العودة =====
+// كل رسالة تُسجّل قبل الإرسال؛ يُحذف منها عند وصول ACK بمعرف الخادم؛ عند القطع
+// تُدار إعادة الاتصال بتراجع مضاعف مع عشوائية (Socket.IO)، وعند العودة يُعاد إرسال
+// غير المؤكد ثم تُجلب ما فات خلال الانقطاع (تحديث المحادثة النشطة والقائمة).
+function newLocalId() {
+  return (crypto.randomUUID ? crypto.randomUUID() : "l" + Date.now().toString(36) + Math.random().toString(36).slice(2, 12));
+}
+async function outboxAll() {
+  try { return (await idbGet("outbox")) || []; } catch { return []; }
+}
+async function outboxSave(list) {
+  try { await idbPut("outbox", list); } catch { /* الصندوق اختياري — الإرسال لا يتوقف عنه */ }
+}
+async function outboxAdd(entry) {
+  const list = await outboxAll();
+  list.push(entry);
+  await outboxSave(list);
+}
+async function outboxRemove(localId) {
+  const list = (await outboxAll()).filter((e) => e.localId !== localId);
+  await outboxSave(list);
+}
+let outboxFlushing = false;
+async function flushOutbox() {
+  if (outboxFlushing || !state.socket || !state.socket.connected) return;
+  outboxFlushing = true;
+  try {
+    const list = await outboxAll();
+    const keep = [];
+    // إرسال متتابع بمسافة صغيرة — احترام حد المعدل الخادمي (20/10ث)
+    for (const e of list) {
+      if (!state.socket.connected) { keep.push(e); continue; }
+      e.tries = (e.tries || 0) + 1;
+      if (e.tries > 8) continue; // استسلام بعد 8 محاولات — مرفوضة حتميًا (مفتاح قديم مثلًا)
+      state.socket.emit("message", e.payload);
+      keep.push(e);
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    await outboxSave(keep); // المرسلة تبقى حتى ACK — إعادة الإرسال مكررة-آمنة (dedupe خادمي)
+  } finally {
+    outboxFlushing = false;
+  }
+}
+// F4-ت7: تأخير إرسال عشوائي اختياري (0–2 ث) خلف إعداد المستخدم — يكسر الارتباط الزمني
+function sendJitterMs() {
+  return localStorage.getItem("yijeeb_jitter") === "1" ? Math.floor(Math.random() * 2000) : 0;
+}
+// إرسال رسالة عبر الصندوق: تسجيل ← تأخير اختياري ← إرسال
+async function emitWithOutbox(payload) {
+  const entry = { localId: payload.localId, payload, createdAt: Date.now(), tries: 0 };
+  await outboxAdd(entry);
+  const wait = sendJitterMs();
+  const send = () => {
+    if (state.socket && state.socket.connected) state.socket.emit("message", payload);
+    // غير متصل؟ يبقى في الصندوق ويُعاد إرساله عند العودة (flushOutbox)
+  };
+  if (wait) setTimeout(send, wait); else send();
 }
 
 // ===== التقنية 1: قفل الهوية المحلية (تشفير التخزين المحلي) =====
@@ -214,7 +275,8 @@ async function ensureRatchetThreads(conv) {
 async function sealRatchet(conv, obj) {
   const st = YijRatchet.loadState(conv.id, myThreadId());
   if (!st || !YijRatchet.canSend(st)) return null;
-  const wire = await YijRatchet.ratchetEncrypt(st, myThreadId(), JSON.stringify(obj), String(conv.id));
+  // obj هنا حاوية الحشو كسلسلة جاهزة — تُشفّر كما هي (بلا تغليف JSON إضافي)
+  const wire = await YijRatchet.ratchetEncrypt(st, myThreadId(), obj, String(conv.id));
   YijRatchet.saveState(conv.id, myThreadId(), st);
   // سجل المرسل: مفتاح هذه الرسالة محليًا فقط — لفك صدى رسالتك وتاريخك بعد التحديث.
   // لا يُرسل عبر الشبكة ولا يظهر في الحاوية المُرمّزة؛ الحد يمنع نمو المخزن بلا سقف.
@@ -240,7 +302,7 @@ async function openOwnRatchet(m, wire) {
     const hit = log.find((e) => e.t === wire.t && e.n === wire.rh.n && e.dh === wire.rh.dh);
     if (!hit) return null;
     const pt = await YijRatchet.decryptWithStoredMk(hit.mk, wire.ct, wire.iv, String(conv.id), wire.rh);
-    return JSON.parse(pt);
+    return parseEnvPlaintext(pt);
   } catch (e) {
     console.warn("own ratchet decrypt failed:", e && e.message);
     return null;
@@ -262,6 +324,16 @@ function recvLogPush(convId, entry) {
   } catch { /* سجل اختياري */ }
 }
 
+// F4-ت3: فك حاوية الحشو إن وُجدت — رسائل ما قبل F4 تُعاد كما هي (توافق تاريخي)
+// ومعه توافق ترحيلي: رسائل أُرسلت بتغليف مزدوج (سلسلة داخل سلسلة) تُفك بالتكرار المحدود.
+function parseEnvPlaintext(pt, depth = 0) {
+  let out;
+  if (YijCrypto.isPaddedContainer(pt)) out = JSON.parse(YijCrypto.unpadFromBucket(pt));
+  else out = JSON.parse(pt);
+  if (typeof out === "string" && depth < 4) return parseEnvPlaintext(out, depth + 1);
+  return out;
+}
+
 async function openRatchet(m, wire) {
   const conv = state.activeConv;
   if (!conv || conv.type !== "dm" || !state.myKeys || typeof YijRatchet === "undefined") return null;
@@ -271,7 +343,7 @@ async function openRatchet(m, wire) {
     const hit = recvLogGet(conv.id).find((e) => e.t === wire.t && e.n === wire.rh.n && e.dh === wire.rh.dh);
     if (hit) {
       const pt = await YijRatchet.decryptWithStoredMk(hit.mk, wire.ct, wire.iv, String(conv.id), wire.rh);
-      return JSON.parse(pt);
+      return parseEnvPlaintext(pt);
     }
     const sk = await ratchetSKFor(conv);
     let st = YijRatchet.loadState(conv.id, wire.t);
@@ -282,7 +354,7 @@ async function openRatchet(m, wire) {
     const pt = await YijRatchet.ratchetDecrypt(st, wire.t, wire.rh, wire.ct, wire.iv, String(conv.id), out);
     YijRatchet.saveState(conv.id, wire.t, st);
     if (out.mk) recvLogPush(conv.id, { t: wire.t, n: wire.rh.n, dh: wire.rh.dh, mk: out.mk });
-    return JSON.parse(pt);
+    return parseEnvPlaintext(pt);
   } catch (e) {
     console.warn("ratchet decrypt failed:", e && e.message);
     return null;
@@ -294,6 +366,10 @@ async function openRatchet(m, wire) {
 function legacyAad(m) {
   const conv = state.activeConv;
   if (!conv || !state.user) return null;
+  // F4-ت4: رسالة موجّهة برمز معتم — AAD الهدية (snd غير متاح على الطريق أصلًا)
+  if (m.tk || m.gift) {
+    return "yijeeb-gw|conv:" + conv.id + "|kv:" + (m.keyVersion != null ? m.keyVersion : 1);
+  }
   const parts = [
     "conv:" + conv.id,
     "snd:" + (m.senderId != null ? m.senderId : ""),
@@ -305,28 +381,31 @@ function legacyAad(m) {
 
 async function sealEnvelope(obj, type = "text") {
   const conv = state.activeConv;
+  // F4-ت3/ت7: الحشو على النص الصريح قبل التشفير — دلو حسب النوع (نص 512B، وسائط 16K)
+  const kindIdx = (obj && (obj.k === "voice" || obj.k === "file")) ? YijCrypto.PADDING_BUCKETS.length - 1 : 0;
+  const padded = YijCrypto.padToBucket(JSON.stringify(obj), YijCrypto.PADDING_BUCKETS, kindIdx).container;
   if (state.ratchetReady && conv && conv.type === "dm") {
     try {
-      const sealed = await sealRatchet(conv, obj);
+      const sealed = await sealRatchet(conv, padded);
       if (sealed) return sealed;
     } catch (e) {
       // فشل الرتشة لا يمنع الإرسال — سقوط آمن للمسار الثابت
       console.warn("ratchet seal failed, legacy fallback:", e && e.message);
     }
   }
+  // F4-ت4: محادثة برمز توجيه → مظروف الهدية: AAD بلا معرف المرسل ولا النوع
   const aad = conv && state.user
-    ? "yijeeb-v2|conv:" + conv.id + "|snd:" + state.user.id + "|kv:" + (conv.type === "dm" ? 1 : (state.activeKeyVersion || 1)) + "|t:" + type
+    ? (conv.token
+      ? "yijeeb-gw|conv:" + conv.id + "|kv:" + (conv.type === "dm" ? 1 : (state.activeKeyVersion || 1))
+      : "yijeeb-v2|conv:" + conv.id + "|snd:" + state.user.id + "|kv:" + (conv.type === "dm" ? 1 : (state.activeKeyVersion || 1)) + "|t:" + type)
     : null;
-  return YijCrypto.encrypt(state.activeKey, JSON.stringify(obj), aad);
+  return YijCrypto.encrypt(state.activeKey, padded, aad);
 }
 async function openEnvelope(m) {
   if (state.envCache.has(m.id)) return state.envCache.get(m.id);
-  // WS-3.4: نميّز رسائل الرتشة دون أي فك — حقل النص المعتم هو base64(JSON{v:2})
   try {
     const outer = JSON.parse(new TextDecoder().decode(YijCrypto.unb64(m.ciphertext)));
     if (outer && outer.v === 2 && outer.w && outer.w.rh) {
-      // رسالتي أنا → سجل المرسل المحلي؛ رسالة الطرف → حالة الرتشة.
-      // التمييز بمعرّف الخيط نفسه (t = جهازي) يحمي من صدى التعديلات (بلا senderId)
       // الذي كان سيخطو رتشة جهاز الطرف خطأً فيُفسد جلستها.
       const isMine = (m.senderId != null && state.user && m.senderId === state.user.id) || outer.w.t === myThreadId();
       const env = isMine ? await openOwnRatchet(m, outer.w) : await openRatchet(m, outer.w);
@@ -338,14 +417,14 @@ async function openEnvelope(m) {
   // WS-X: رسائل جديدة مربوطة بـ AAD — القديمة تُفك بلا AAD (توافق تاريخي)
   const aad = legacyAad(m);
   try {
-    const env = JSON.parse(await YijCrypto.decrypt(state.activeKey, m.ciphertext, m.iv, aad));
+    const env = parseEnvPlaintext(await YijCrypto.decrypt(state.activeKey, m.ciphertext, m.iv, aad));
     state.envCache.set(m.id, env);
     return env;
   } catch {
     if (!aad) return null;
   }
   try {
-    const env = JSON.parse(await YijCrypto.decrypt(state.activeKey, m.ciphertext, m.iv));
+    const env = parseEnvPlaintext(await YijCrypto.decrypt(state.activeKey, m.ciphertext, m.iv));
     state.envCache.set(m.id, env);
     return env;
   } catch { return null; }
@@ -559,7 +638,28 @@ async function enterApp() {
   await loadConversations();
   // WS-3.2b: بعد الدخول نغلّف مفاتيح الحساب لأي أجهزة جديدة سجّلت للمالك
   await syncDeviceKeys();
+  await handleDeepLink().catch(() => {});
 }
+
+// F4-ت27: فتح محادثة من رابط مشارك مباشر /?c=<رمز التوجيه> — العضوية مفروضة بالرمز
+async function handleDeepLink() {
+  try {
+    const q = new URLSearchParams(location.search);
+    const tk = q.get("c");
+    if (!tk) return;
+    const conv = state.convs.find((c) => c.token === tk);
+    if (conv) await openConversation(conv);
+    history.replaceState(null, "", location.pathname);
+  } catch { /* رابط غير صالح — الدخول العادي */ }
+}
+// F4-ت27: نسخ رابط المحادثة للمشاركة
+const copyLinkBtn = $("copy-link");
+if (copyLinkBtn) copyLinkBtn.addEventListener("click", () => {
+  const conv = state.activeConv;
+  if (!conv || !conv.token) return;
+  navigator.clipboard.writeText(location.origin + "/?c=" + conv.token);
+  flashStatus(t("linkCopied"));
+});
 
 function leaveApp() {
   endCall(false);
@@ -765,9 +865,21 @@ function renderSessions(box, sessions) {
 // ===== SOCKET =====
 function connectSocket() {
   if (state.socket) state.socket.disconnect();
-  state.socket = io({ auth: { token: state.token } });
+  state.socket = io({
+    auth: { token: state.token },
+    // F4-ت5: تراجع مضاعف مع عشوائية (jitter) — لا عاصفة اتصال عند انقطاع الشبكة
+    reconnectionDelay: 1000,
+    reconnectionDelayMax: 15000,
+    randomizationFactor: 0.5,
+  });
 
-  state.socket.on("connect", () => { $("status").textContent = t("connected"); window.__ready.socket = true; });
+  state.socket.on("connect", async () => {
+    $("status").textContent = t("connected");
+    window.__ready.socket = true;
+    // F4-ت5: عند العودة — إعادة إرسال غير المؤكد ثم جلب ما فات خلال الانقطاع
+    flushOutbox().catch(() => {});
+    refreshMissed().catch(() => {});
+  });
   state.socket.on("connect_error", (err) => {
     if (err.message === "unauthorized") leaveApp();
     else $("status").textContent = t("connErr");
@@ -781,11 +893,76 @@ function connectSocket() {
   });
 
   state.socket.on("message", async (msg) => {
-    updateConvBump(msg);
-    if (!state.activeConv || msg.conversationId !== state.activeConv.id) return;
+    // F4-ت4: الوارد الموجّه برمز معتم — المحادثة تُحل برمزها لا بمعرفها
+    const conv = resolveIncomingConv(msg);
+    if (!conv) return;
+    msg._convId = conv.id;
+    msg.keyVersion = msg.key_version != null ? msg.key_version : msg.keyVersion;
+    if (msg.mine) msg.senderId = state.user.id;
+    updateConvBump(msg, conv);
+    if (!state.activeConv || conv.id !== state.activeConv.id) return;
     const env = await openEnvelope(msg);
+    enrichSender(msg, env);
     renderEnvelope(msg, env);
     markRead();
+    autoReplyMaybe(msg, env, conv).catch(() => {});
+  });
+
+  // F4-ت26: الرد التلقائي — عميل خالص، لا يُخبر الخادم بحالة المشغول أبدًا
+  async function autoReplyMaybe(msg, env, conv) {
+    try {
+      if (!env || !env.x || msg.mine) return;
+      if (typeof YijLocalRules === "undefined" || !rulesLoaded) return;
+      const rs = rulesState;
+      if (!rs.busy) return;
+      const win = YijLocalRules.parseWindow(rs.busyHours || "");
+      const minutes = new Date().getHours() * 60 + new Date().getMinutes();
+      const lastMap = JSON.parse(localStorage.getItem("yijeeb_autoreply_last") || "{}");
+      const decision = YijLocalRules.autoReplyDecision({
+        busy: rs.busy,
+        senderId: msg.senderId,
+        senderName: msg.senderName,
+        exceptions: rs.busyExceptions || [],
+        withinSchedule: YijLocalRules.withinWindow(minutes, win),
+        lastSentAt: lastMap[conv.id] || 0,
+        cooldownMs: 5 * 60 * 1000,
+      });
+      if (!decision) return;
+      const key = conv.type === "dm" && conv.peerPublicKey
+        ? await YijCrypto.deriveShared(state.myKeys.privateKey, conv.peerPublicKey)
+        : null;
+      if (!key) return;
+      lastMap[conv.id] = Date.now();
+      localStorage.setItem("yijeeb_autoreply_last", JSON.stringify(lastMap));
+      const replyEnv = { k: "text", x: rs.busyText || "أنا مشغول حاليًا — سأجيبك لاحقًا.", f: state.user.id };
+      const padded = YijCrypto.padToBucket(JSON.stringify(replyEnv), YijCrypto.PADDING_BUCKETS, 0).container;
+      const { ciphertext, iv } = await YijCrypto.encrypt(key, padded, null);
+      const wire = { localId: newLocalId(), ciphertext, iv, type: "text", ts: YijCrypto.obfuscateTs(Date.now()), key_version: 1 };
+      if (conv.token) wire.tk = conv.token; else wire.conversationId = conv.id;
+      await emitWithOutbox(wire);
+    } catch { /* الرد التلقائي اختياري — فشله لا يمنع الاستقبال */ }
+  }
+
+  // F4-ت4: حل محادثة الوارد برمز التوجيه أو بالمعرف (توافق ترحيلي)
+  function resolveIncomingConv(msg) {
+    if (msg.tk) return state.convs.find((c) => c.token === msg.tk) || null;
+    const cid = msg.conversationId != null ? msg.conversationId : msg._convId;
+    return state.convs.find((c) => c.id === cid) || null;
+  }
+  // F4-ت4: هوية المرسل من داخل الحمولة المشفرة (env.f) — الاسم من خريطة الأعضاء المحلية
+  function enrichSender(m, env) {
+    if (env && env.f != null && m.senderId == null) m.senderId = env.f;
+    if (m.senderId === state.user.id) { m.senderName = state.user.username; return; }
+    if (m.senderName) return;
+    const conv = state.activeConv;
+    const map = conv && state.membersMap[conv.id];
+    m.senderName = (map && map[m.senderId])
+      || (conv && conv.type === "dm" ? convTitle(conv) : (m.senderId != null ? String(m.senderId) : "•"));
+  }
+
+  state.socket.on("message:ack", ({ localId }) => {
+    // F4-ت5: وصول مؤكد من الخادم — تُحذف من الصندوق الصادر
+    if (localId) outboxRemove(localId).catch(() => {});
   });
 
   state.socket.on("message:deleted", ({ id }) => {
@@ -797,7 +974,7 @@ function connectSocket() {
   state.socket.on("message:edited", async ({ id, ciphertext, iv, senderId, keyVersion }) => {
     const el = document.querySelector(`[data-mid="${id}"]`);
     if (!el || !state.activeConv) return;
-    const env = await openEnvelope({ id, ciphertext, iv, conversationId: state.activeConv.id, senderId, keyVersion, type: "text" });
+    const env = await openEnvelope({ id, ciphertext, iv, conversationId: state.activeConv.id, senderId, keyVersion, type: "text", gift: !!state.activeConv.token });
     if (!env) return;
     state.envCache.set(id, env);
     const span = el.querySelector(".text");
@@ -858,11 +1035,12 @@ function updateDmStatus() {
   $("status").textContent = state.online.has(c.peerId) ? t("online") : t("offline");
 }
 
-function updateConvBump(msg) {
-  const conv = state.convs.find((c) => c.id === msg.conversationId);
+function updateConvBump(msg, convResolved) {
+  const conv = convResolved || state.convs.find((c) => c.id === (msg._convId || msg.conversationId));
   if (!conv) return;
   conv.lastTime = msg.time;
-  if (!state.activeConv || conv.id !== state.activeConv.id || msg.senderId === state.user.id) {
+  const isMine = msg.mine === true || msg.senderId === state.user.id;
+  if (!state.activeConv || conv.id !== state.activeConv.id || isMine) {
     conv.unread = (conv.unread || 0) + 1;
   }
   state.convs.sort((a, b) => (b.lastTime || b.createdAt) - (a.lastTime || a.createdAt));
@@ -874,6 +1052,25 @@ async function loadConversations() {
   const { conversations } = await api("/api/conversations");
   state.convs = conversations;
   renderList();
+}
+
+// F4-ت5: جلب ما فات خلال الانقطاع — تحديث القائمة وإعادة عرض المحادثة النشطة من الخادم
+async function refreshMissed() {
+  try {
+    await loadConversations();
+    const conv = state.activeConv;
+    if (!conv) return;
+    const data = await api(`/api/conversations/${conv.id}/messages`);
+    $("messages").innerHTML = "";
+    state.hasMoreMessages = !!data.hasMore;
+    state.oldestId = data.messages.length ? data.messages[0].id : null;
+    $("load-older").classList.toggle("hidden", !state.hasMoreMessages);
+    for (const m of data.messages) {
+      const env = await openEnvelope(m);
+      renderEnvelope(m, env);
+    }
+    markRead();
+  } catch { /* فشل الجلب — المحاولة القادمة عند أي حدث تُصلح الحالة */ }
 }
 
 function convTitle(c) {
@@ -927,6 +1124,8 @@ async function openConversation(conv) {
   $("call-video").classList.toggle("hidden", conv.type !== "dm");
   // P0-1: رقم الأمان/QR للمحادثات الخاصة
   $("safety-btn").classList.toggle("hidden", conv.type !== "dm");
+  // F4-ت27: زر نسخ الرابط — للمحادثات ذات رمز توجيه
+  $("copy-link").classList.toggle("hidden", !conv.token);
   $("messages").innerHTML = "";
   $("typing").textContent = "";
   $("load-older").classList.add("hidden");
@@ -963,6 +1162,12 @@ async function openConversation(conv) {
   } else {
     $("status").textContent = t("membersCount", conv.members);
     await ensureGroupKey(conv);
+    // F4-ت4: خريطة الأعضاء لعرض المرسل — الاسم يأتي من الحمولة المشفرة لا من الطريق
+    try {
+      const { members } = await api(`/api/conversations/${conv.id}/members`);
+      state.membersMap[conv.id] = {};
+      for (const u of members || []) state.membersMap[conv.id][u.id] = u.username;
+    } catch { state.membersMap[conv.id] = {}; }
   }
 
   const data = await api(`/api/conversations/${conv.id}/messages`);
@@ -1074,6 +1279,27 @@ function appendText(m, env, prepend = false) {
   }
   addQuote(div, env);
   const span = document.createElement("span"); span.className = "text"; span.textContent = env.x || "";
+  // F4-ت6: التمييز/التجاهل — قواعد محلية خالصة، لا تعبر الخادم
+  if (!mine && typeof YijLocalRules !== "undefined" && rulesLoaded) {
+    const hitIgnore = YijLocalRules.matchKeyword(env.x || "", rulesState.ignores);
+    const userIgn = YijLocalRules.isUserIgnored(m.senderId, m.senderName, rulesState.ignores && rulesState.ignoreUsers);
+    if (hitIgnore || userIgn) {
+      const mute = document.createElement("span");
+      mute.className = "text muted-msg";
+      mute.textContent = t("mutedMsg");
+      mute.style.cursor = "pointer"; mute.style.opacity = "0.55";
+      let revealed = false;
+      mute.addEventListener("click", () => {
+        revealed = !revealed;
+        if (revealed) { mute.replaceWith(span); div.classList.add("muted-revealed"); }
+        else { span.replaceWith(mute); }
+      });
+      span.replaceWith(mute);
+    } else {
+      const hitMention = YijLocalRules.matchKeyword(env.x || "", rulesState.mentions);
+      if (hitMention) span.classList.add("mention-hit");
+    }
+  }
   const small = document.createElement("small");
   small.textContent = fmtTime(m.time) + (m.edited_at ? " • " + t("edited") : "") + (mine ? " ✓" : "");
   div.append(span, small);
@@ -1246,12 +1472,19 @@ $("send-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const text = $("msg-input").value.trim();
   if (!text || !state.activeKey || !state.activeConv) return;
-  const env = { k: "text", x: text, r: state.replyTo || null };
+  // F4-ت4 (تحضير): هوية المرسل داخل الحمولة المشفرة — لا يراها الخادم في حقول الطريق
+  const env = { k: "text", x: text, r: state.replyTo || null, f: state.user.id };
   const { ciphertext, iv } = await sealEnvelope(env);
-  state.socket.emit("message", {
-    conversationId: state.activeConv.id, ciphertext, iv, type: "text",
+  // F4-ت1 + ت2 + ت4 + ت5: طابع مضبب + نوع خارجي ثابت نصي + توجيه برمز معتم + صندوق صادر
+  const wire = {
+    localId: newLocalId(),
+    ciphertext, iv, type: "text",
+    ts: YijCrypto.obfuscateTs(Date.now()),
     key_version: state.activeConv.type === "dm" ? 1 : (state.activeKeyVersion || 1),
-  });
+  };
+  if (state.activeConv.token) wire.tk = state.activeConv.token;
+  else wire.conversationId = state.activeConv.id; // مسار توافق — محادثات بلا رمز
+  await emitWithOutbox(wire);
   $("msg-input").value = "";
   state.replyTo = null;
   $("reply-bar").classList.add("hidden");
@@ -1320,13 +1553,19 @@ async function sendFile(file, kind, extra = {}) {
     const env = {
       k: kind, filename: file.name || (kind === "voice" ? "voice.webm" : "file"),
       mime: file.type || "application/octet-stream", size: file.size,
-      attachmentId, fileIv, ...extra,
+      attachmentId, fileIv, f: state.user.id, ...extra,
     };
     const { ciphertext: msgCt, iv: msgIv } = await sealEnvelope({ ...env, k: kind }, kind);
-    state.socket.emit("message", {
-      conversationId: state.activeConv.id, ciphertext: msgCt, iv: msgIv, type: kind,
+    // F4-ت2 + ت4: النوع الخارجي ثابت نصي والتوجيه برمز معتم — النوع الحقيقي داخل الحمولة المشفرة
+    const wire = {
+      localId: newLocalId(),
+      ciphertext: msgCt, iv: msgIv, type: "text",
+      ts: YijCrypto.obfuscateTs(Date.now()),
       attachmentId, key_version: state.activeConv.type === "dm" ? 1 : (state.activeKeyVersion || 1),
-    });
+    };
+    if (state.activeConv.token) wire.tk = state.activeConv.token;
+    else wire.conversationId = state.activeConv.id;
+    await emitWithOutbox(wire);
     $("upload-progress").style.width = "100%";
     setTimeout(() => $("upload-status").classList.add("hidden"), 400);
   } catch (err) {
@@ -1510,6 +1749,7 @@ $("settings-btn").addEventListener("click", () => {
   $("theme-select").value = document.documentElement.dataset.theme || "dark";
   updateLockUi();
   updateAddressUi();
+  initRulesUI().catch(() => {});
   $("settings-modal").classList.remove("hidden");
   loadSecurityPanel();
 });
@@ -1530,6 +1770,149 @@ if (copyAddrBtn) copyAddrBtn.addEventListener("click", () => {
   copyAddrBtn.textContent = t("addrCopied");
   setTimeout(() => (copyAddrBtn.textContent = t("addrCopy")), 1500);
 });
+
+// ===== F4-ت6 + ت26: القواعد المحلية المشفرة + وضع المشغول =====
+// مفتاح عشوائي للجهاز في IndexedDB (لا يغادر المتصفح) يشفّر القواعد — لا يعبر
+// أي حقل منها إلى الخادم حفاظًا على الميتاداتا.
+let rulesState = { mentions: [], ignores: [], busy: false, busyText: "", busyHours: "", busyExceptions: [], jitter: false };
+let rulesLoaded = false;
+async function rulesKeyPass() {
+  let pass = null;
+  try { pass = await idbGet("rulesKeyPass"); } catch { /* */ }
+  if (!pass) {
+    pass = YijCrypto.b64(crypto.getRandomValues(new Uint8Array(32)));
+    await idbPut("rulesKeyPass", pass);
+  }
+  return pass;
+}
+async function loadLocalRules() {
+  if (rulesLoaded) return rulesState;
+  try {
+    const blob = await idbGet("rulesBlob");
+    if (blob && blob.encrypted) {
+      const pass = await rulesKeyPass();
+      const key = await YijCrypto.derivePasswordKey(pass, blob.salt, blob.iterations || 600000);
+      rulesState = { ...rulesState, ...(await YijCrypto.decryptJson(key, blob)) };
+    } else {
+      // توافق: إعدادات بلا تشفير من نسخة سابقة — تُشفَّر عند أول حفظ
+      try {
+        const raw = localStorage.getItem("yijeeb_rules");
+        if (raw) rulesState = { ...rulesState, ...JSON.parse(raw) };
+      } catch { /* */ }
+    }
+  } catch { /* قواعد مفقودة = افتراضيات */ }
+  rulesLoaded = true;
+  return rulesState;
+}
+async function saveLocalRules(next) {
+  rulesState = { ...rulesState, ...next };
+  const pass = await rulesKeyPass();
+  const saltB64 = YijCrypto.b64(crypto.getRandomValues(new Uint8Array(16)));
+  const key = await YijCrypto.derivePasswordKey(pass, saltB64, 600000);
+  const payload = await YijCrypto.encryptJson(key, rulesState);
+  await idbPut("rulesBlob", { encrypted: true, salt: saltB64, iterations: 600000, ...payload });
+}
+async function initRulesUI() {
+  const rs = await loadLocalRules();
+  const mEl = $("mentions-rules"), iEl = $("ignores-rules"), bEl = $("busy-toggle"),
+        tEl = $("busy-text"), hEl = $("busy-hours"), xEl = $("busy-exceptions"), jEl = $("jitter-toggle");
+  if (mEl) mEl.value = rs.mentions.join(", ");
+  if (iEl) iEl.value = rs.ignores.join(", ");
+  if (bEl) bEl.checked = !!rs.busy;
+  if (tEl) tEl.value = rs.busyText || "";
+  if (hEl) hEl.value = rs.busyHours || "";
+  if (xEl) xEl.value = (rs.busyExceptions || []).join(", ");
+  if (jEl) jEl.checked = localStorage.getItem("yijeeb_jitter") === "1";
+}
+const saveRulesDebounced = (() => {
+  let t = null;
+  return () => {
+    clearTimeout(t);
+    t = setTimeout(async () => {
+      try {
+        await saveLocalRules({
+          mentions: (typeof YijLocalRules !== "undefined" ? YijLocalRules.parseKeywords($("mentions-rules").value) : []),
+          ignores: (typeof YijLocalRules !== "undefined" ? YijLocalRules.parseKeywords($("ignores-rules").value) : []),
+        });
+        $("rules-status").textContent = t("rulesSaved");
+      } catch { $("rules-status").textContent = "✗"; }
+    }, 600);
+  };
+})();
+["mentions-rules", "ignores-rules"].forEach((id) => {
+  const el = $(id);
+  if (el) el.addEventListener("input", saveRulesDebounced);
+});
+const jitterToggle = $("jitter-toggle");
+if (jitterToggle) jitterToggle.addEventListener("change", () => {
+  localStorage.setItem("yijeeb_jitter", jitterToggle.checked ? "1" : "0");
+});
+const busyToggle = $("busy-toggle");
+if (busyToggle) busyToggle.addEventListener("change", saveBusySettings);
+["busy-text", "busy-hours", "busy-exceptions"].forEach((id) => {
+  const el = $(id);
+  if (el) el.addEventListener("input", saveBusySettings);
+});
+async function saveBusySettings() {
+  try {
+    const hours = $("busy-hours").value.trim();
+    if (hours && typeof YijLocalRules !== "undefined" && !YijLocalRules.parseWindow(hours)) {
+      $("busy-status").textContent = t("busyHoursBad");
+      return;
+    }
+    await saveLocalRules({
+      busy: $("busy-toggle").checked,
+      busyText: $("busy-text").value.trim().slice(0, 300),
+      busyHours: hours,
+      busyExceptions: (typeof YijLocalRules !== "undefined" ? YijLocalRules.parseKeywords($("busy-exceptions").value) : []),
+    });
+    $("busy-status").textContent = t("busySaved");
+  } catch { $("busy-status").textContent = "✗"; }
+}
+
+// ===== F4-ت15: النسخة الاحتياطية المشفرة (تصدير/استيراد) =====
+const backupExportBtn = $("backup-export-btn");
+if (backupExportBtn) backupExportBtn.addEventListener("click", async () => {
+  const pass = prompt(t("backupPass"));
+  if (!pass) return;
+  $("backup-status").textContent = "…";
+  try {
+    const raw = await api("/api/backup/export");
+    // تشفير محلي بعبارة المستخدم: PBKDF2-SHA256 600k + AES-GCM (نمط T1)
+    const encrypted = await YijCrypto.createKeyBackup(pass, raw);
+    const blob = new Blob([JSON.stringify({ format: "yijeeb-backup", v: 1, ...encrypted })], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "yijeeb-backup-" + new Date().toISOString().slice(0, 10) + ".json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+    $("backup-status").textContent = t("backupDone");
+  } catch (e) { $("backup-status").textContent = "✗ " + (e && e.message || ""); }
+});
+const backupImportBtn = $("backup-import-btn");
+const backupFileInput = $("backup-file");
+if (backupImportBtn && backupFileInput) {
+  backupImportBtn.addEventListener("click", () => backupFileInput.click());
+  backupFileInput.addEventListener("change", async () => {
+    const file = backupFileInput.files && backupFileInput.files[0];
+    backupFileInput.value = "";
+    if (!file) return;
+    const pass = prompt(t("backupImportPass"));
+    if (!pass) return;
+    $("backup-status").textContent = "…";
+    try {
+      const blob = JSON.parse(await file.text());
+      const payload = await YijCrypto.restoreFromBackup(pass, blob);
+      if (!payload || !Array.isArray(payload.conversations)) throw new Error("bad payload");
+      const r = await api("/api/backup/import", { method: "POST", body: JSON.stringify({ conversations: payload.conversations }) });
+      if (!r || r.error) throw new Error(r && r.error || "import failed");
+      await loadConversations();
+      $("backup-status").textContent = t("backupImported") + ` (${r.created})`;
+    } catch (e) {
+      $("backup-status").textContent = t("backupBad") + (/passphrase| OperationError|bad/i.test(e && e.message || "") ? "" : " — " + (e && e.message || ""));
+    }
+  });
+}
 
 // التقنية 1: أزرار قفل الهوية المحلية
 const lockEnableBtn = $("lock-enable-btn");
@@ -1620,6 +2003,19 @@ async function getIceServers() {
 }
 const call = { pc: null, role: null, peerId: 0, video: false, local: null, pendingOffer: null,
   ringT: null, audioCtx: null, durT: null, timeout: null, accepted: false, connected: false };
+// F4-ت28: إبقاء الشاشة مضاءة أثناء المكالمة (Screen Wake Lock API)
+let wakeLockSentinel = null;
+async function acquireWakeLock() {
+  try {
+    if (navigator.wakeLock && !wakeLockSentinel) {
+      wakeLockSentinel = await navigator.wakeLock.request("screen");
+      wakeLockSentinel.addEventListener("release", () => { wakeLockSentinel = null; });
+    }
+  } catch { /* غير مدعوم */ }
+}
+function releaseWakeLock() {
+  try { if (wakeLockSentinel) { wakeLockSentinel.release().catch(() => {}); wakeLockSentinel = null; } } catch { /* */ }
+}
 
 function showCallUI(mode, name, statusKey) {
   $("call-ui").classList.remove("hidden");
@@ -1669,7 +2065,17 @@ function newPC(iceServers) {
   pc.onicecandidate = (e) => {
     if (e.candidate) state.socket.emit("call:ice", { to: call.peerId, candidate: e.candidate.toJSON() });
   };
-  pc.ontrack = (e) => { $("remote-video").srcObject = e.streams[0]; };
+  pc.ontrack = (e) => {
+    $("remote-video").srcObject = e.streams[0];
+    // F4-ت28: PiP تلقائي للفيديو الوارد أثناء المكالمة (إن دعمه المتصفح)
+    try {
+      const v = $("remote-video");
+      if (document.pictureInPictureEnabled && !document.pictureInPictureElement
+          && e.streams[0] && e.streams[0].getVideoTracks().length) {
+        if (v.requestPictureInPicture) v.requestPictureInPicture().catch(() => {});
+      }
+    } catch { /* PiP غير مدعوم */ }
+  };
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === "connected") onCallConnected();
     else if (pc.connectionState === "failed") { endCallLocal(); flashStatus(t("callFailed")); }
@@ -1763,6 +2169,7 @@ async function onCallIce({ from, candidate }) {
 function onCallConnected() {
   if (!call.pc || call.connected) return;
   call.connected = true;
+  acquireWakeLock().catch(() => {}); // F4-ت28: إبقاء الشاشة مضاءة أثناء المكالمة
   stopRing(); clearTimeout(call.timeout);
   showCallUI("active", $("call-name").textContent);
   let s = 0;
@@ -1781,6 +2188,7 @@ function resetCall() {
   call.pc = null; call.role = null; call.peerId = 0; call.video = false;
   call.local = null; call.pendingOffer = null; call.accepted = false; call.connected = false;
   mediaE2EE = null; // التقنية 4: تفريغ مفاتيح الوسائط عند الإنهاء
+  releaseWakeLock(); // F4-ت28: تحرير قفل الشاشة عند إنهاء المكالمة
   $("call-ui").classList.add("hidden");
   $("call-ui").classList.remove("active");
   $("remote-video").srcObject = null;

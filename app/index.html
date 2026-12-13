@@ -54,6 +54,7 @@
       <button id="call-audio" class="icon hidden" title="📞">📞</button>
       <button id="call-video" class="icon hidden" title="🎥">🎥</button>
       <button id="safety-btn" class="icon hidden" title="🛡">🛡</button>
+      <button id="copy-link" class="icon hidden" title="🔗">🔗</button>
       <button id="new-chat" class="icon" title="+">+</button>
       <button id="stories-btn" class="icon" title="◉">◉</button>
       <button id="assistant-btn" class="icon asst-btn" title="✦">✦</button>
@@ -179,6 +180,31 @@
       <div id="devices-box" class="security-box"></div>
       <div id="twofa-box" class="security-box"></div>
       <div id="sessions-box" class="security-box"></div>
+    </details>
+    <details class="set-details">
+      <summary data-i18n="rulesTitle">التمييز والتجاهل (محلي خالص)</summary>
+      <p class="hint" data-i18n="rulesHint">كلمات تُبرز الرسائل المطابقة، وكلمات تُكتم أصحابها — تُخزَّن مشفرة على جهازك ولا تصل الخادم أبدًا (سطر أو فاصلة لكل كلمة).</p>
+      <input id="mentions-rules" type="text" data-i18n-ph="mentionsPh" placeholder="كلمات التمييز" />
+      <input id="ignores-rules" type="text" data-i18n-ph="ignoresPh" placeholder="كلمات التجاهل" />
+      <label class="set-check"><input type="checkbox" id="jitter-toggle" /> <span data-i18n="jitterLabel">تأخير إرسال عشوائي (0–2 ثانية) — كسر الارتباط الزمني</span></label>
+      <p id="rules-status" class="hint"></p>
+    </details>
+    <details class="set-details">
+      <summary data-i18n="busyTitle">الرد التلقائي (وضع مشغول)</summary>
+      <p class="hint" data-i18n="busyHint">يرد تلقائيًا برسالة مشفرة على من يراسلك خلال ساعات محددة — لا يُخبر الخادم بحالتك أبدًا.</p>
+      <label class="set-check"><input type="checkbox" id="busy-toggle" /> <span data-i18n="busyOn">تفعيل وضع المشغول</span></label>
+      <input id="busy-text" type="text" data-i18n-ph="busyTextPh" placeholder="نص الرد التلقائي" />
+      <input id="busy-hours" type="text" data-i18n-ph="busyHoursPh" placeholder="ساعات العمل 09:00-17:00 (فارغ = دائمًا)" style="direction:ltr" />
+      <input id="busy-exceptions" type="text" data-i18n-ph="busyExcPh" placeholder="أسماء مستثناة (فاصلة بينها)" />
+      <p id="busy-status" class="hint"></p>
+    </details>
+    <details class="set-details">
+      <summary data-i18n="backupTitle">النسخة الاحتياطية المشفرة</summary>
+      <p class="hint" data-i18n="backupHint">صدّر سجلك ومفاتيحك في ملف مشفر بعبارة تحددها (PBKDF2 + AES-GCM) — الخادم لا يرى العبارة ولا الملف. الاستيراد يرجع الرسائل كمحادثات أرشيفية.</p>
+      <button id="backup-export-btn" class="ghost" data-i18n="backupExport">تصدير ملف مشفر</button>
+      <button id="backup-import-btn" class="ghost" data-i18n="backupImport">استيراد ملف</button>
+      <input id="backup-file" type="file" accept="application/json" class="hidden" />
+      <p id="backup-status" class="hint"></p>
     </details>
     <button id="push-btn" class="ghost" data-i18n="pushOn">تفعيل الإشعارات</button>
     <button id="close-settings" class="ghost" data-i18n="close">إغلاق</button>
