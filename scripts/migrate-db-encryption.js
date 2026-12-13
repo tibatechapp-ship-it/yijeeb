@@ -48,6 +48,7 @@ function migrate(table, idCol, fields) {
 console.log("بدء الترحيل — تشفير الصفوف النصية القديمة…");
 migrate("messages", "id", ["ciphertext", "iv"]);
 migrate("stories", "id", ["ciphertext", "iv"]);
+migrate("story_keys", "user_id", ["wrapped_key", "iv"]);
 migrate("key_backups", "user_id", ["ciphertext", "iv"]);
 migrate("group_keys", "user_id", ["wrapped_key", "iv"]);
 migrate("users", "id", ["password_hash"]);
