@@ -6,6 +6,7 @@ const crypto = require("crypto");
 const { Server } = require("socket.io");
 const { db, dbPath, stmts, saveMessage, getHistory, stats } = require("./db");
 const { router: authRouter, verifyToken, authRequired, sessionValid } = require("./auth");
+const { normalizeAddress } = require("./address");
 const security = require("./security");
 const push = require("./push");
 const metrics = require("./metrics");
@@ -186,8 +187,16 @@ if (process.env.BACKUP_DIR) {
 
 // ===== المحادثات =====
 app.get("/api/conversations", authRequired, (req, res) => {
-  res.json({ conversations: stmts.convList.all(req.user.id, req.user.id, req.user.id, req.user.id) });
+  res.json({ conversations: stmts.convList.all(req.user.id, req.user.id, req.user.id, req.user.id, req.user.id) });
 });
+
+// التقنية 2: عضو يمكن تحديده باسم المستخدم أو بالعنوان المشتق (YJ-…)
+function findMember(entry) {
+  if (typeof entry !== "string" || !entry) return null;
+  const addr = normalizeAddress(entry);
+  if (addr) return stmts.findUserByAddress.get(addr);
+  return stmts.findUserByUsername.get(entry.trim());
+}
 
 app.post("/api/conversations", authRequired, (req, res) => {
   const { type, name, members } = req.body || {};
@@ -200,8 +209,8 @@ app.post("/api/conversations", authRequired, (req, res) => {
   const info = stmts.insertConv.run(type, name || null, req.user.id, Date.now());
   const cid = info.lastInsertRowid;
   stmts.addMember.run(cid, req.user.id, "owner", Date.now());
-  for (const uname of memberList) {
-    const u = stmts.findUserByUsername.get(uname);
+  for (const entry of memberList) {
+    const u = findMember(entry);
     if (u) stmts.addMember.run(cid, u.id, "member", Date.now());
   }
   res.json({ id: cid });
@@ -230,14 +239,14 @@ app.post("/api/conversations/:id/members", authRequired, (req, res) => {
   const role = stmts.memberRole.get(req.params.id, req.user.id);
   if (!role || !["owner", "admin"].includes(role.role)) return res.status(403).json({ error: "not allowed" });
 
-  const target = stmts.findUserByUsername.get(username);
+  const target = findMember(username);
   if (!target) return res.status(404).json({ error: "user not found" });
   if (!target.public_key) return res.status(400).json({ error: "target has no public key" });
   if (stmts.isMember.get(req.params.id, target.id)) return res.status(409).json({ error: "already a member" });
 
   stmts.addMember.run(req.params.id, target.id, "member", Date.now());
   io.to("conv:" + req.params.id).emit("member:added", { userId: target.id, username: target.username });
-  res.json({ ok: true, member: { id: target.id, username: target.username, public_key: target.public_key } });
+  res.json({ ok: true, member: { id: target.id, username: target.username, public_key: target.public_key, address: target.address } });
 });
 
 app.delete("/api/conversations/:id/members/:userId", authRequired, (req, res) => {
@@ -676,3 +685,6 @@ function gracefulShutdown(sig) {
 }
 process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
 process.on("SIGINT", () => gracefulShutdown("SIGINT"));
+
+// تصدير للاختبارات التكاملية (node --test) — لا يؤثر على التشغيل المباشر
+module.exports = { app, server, io };

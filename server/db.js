@@ -1,5 +1,6 @@
 const path = require("path");
 const fs = require("fs");
+const enc = require("./db-encryption");
 
 // node:sqlite — متاح في Node 22.13+ بدون علامات
 let DatabaseSync;
@@ -154,6 +155,10 @@ CREATE TABLE IF NOT EXISTS devices (
   PRIMARY KEY (id, user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_devices_user ON devices(user_id, revoked_at);
+CREATE TABLE IF NOT EXISTS db_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 -- نقل المفاتيح بين الأجهزة (WS-3.2b): حمولة مغلّفة معتمة للمخدم — تشفير من
 -- جهاز المالك إلى جهازه الآخر: ECDH(مفتاح جهاز المرسل، مفتاح جهاز المستقبل)
 -- + AES-GCM. المخدم لا يملك أي مفتاح خاص فلا يستطيع فكها أبدًا.
@@ -179,6 +184,23 @@ try { db.exec("ALTER TABLE sessions ADD COLUMN device_id TEXT"); } catch { /* م
 // ترحيل WS-3.2b: المفتاح العام للجهاز نفسه — يُستخدم لتغليف مفاتيح الحساب بين
 // أجهزة المالك. قابل للفراغ (أجهزة سجلت قبل هذه النسخة) حتى الدخول التالي.
 try { db.exec("ALTER TABLE devices ADD COLUMN device_public_key TEXT"); } catch { /* موجود */ }
+
+// ===== التقنية 2: عمود العنوان المشتق من المفتاح العام (YJ-XXXX-XXXX-XXXX) =====
+const { deriveAddress, normalizeAddress } = require("./address");
+// SQLite لا يدعم ADD COLUMN ... UNIQUE — يُضاف العمود ثم فهرس فريد منفصل
+try { db.exec("ALTER TABLE users ADD COLUMN address TEXT"); } catch { /* موجود */ }
+db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_address ON users(address)");
+// سدّ العناوين المفقودة للمستخدمين القدامى (تعارض = مفتاح مسجل مرتين → يُترك فارغًا ويُسجل)
+try {
+  const orphans = db.prepare("SELECT id, public_key FROM users WHERE address IS NULL AND public_key IS NOT NULL").all();
+  for (const u of orphans) {
+    try {
+      db.prepare("UPDATE users SET address = ? WHERE id = ? AND address IS NULL").run(deriveAddress(u.public_key), u.id);
+    } catch (e) {
+      console.error("[db] تعذر اشتقاق عنوان للمستخدم", u.id, "— مفتاح مكرر؟", e.message);
+    }
+  }
+} catch (e) { console.error("[db] ترحيل العناوين فشل:", e.message); }
 
 // ===== ترحيلات مرقّمة (PRAGMA user_version) =====
 // CREATE TABLE IF NOT EXISTS لا يعدّل قواعدًا موجودة — كل تغيير هيكلي لاحق
@@ -237,6 +259,46 @@ function runMigrations() {
 }
 runMigrations();
 
+// ===== التشفير أثناء السكون (تقنية 1 — encryption-at-rest) =====
+// YIJEEB_DB_PASSWORD → PBKDF2-SHA256 600k → AES-256-GCM على كل الأعمدة الحساسة.
+// علامة enc_marker في db_meta تُفك عند كل فتح للتأكد من كلمة المرور —
+// خاطئة = رفض فتح قاعدة البيانات برسالة واضحة (بديل PRAGMA key في SQLCipher).
+function getMeta(k) {
+  const row = db.prepare("SELECT value FROM db_meta WHERE key = ?").get(k);
+  return row ? row.value : undefined;
+}
+function setMeta(k, v) {
+  db.prepare("INSERT INTO db_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(k, v);
+}
+
+const DB_PASSWORD = process.env.YIJEEB_DB_PASSWORD || "";
+const encMarker = getMeta("enc_marker");
+
+let atRest = enc.passthrough;
+if (encMarker) {
+  // قاعدة مشفرة سابقًا — كلمة المرور إلزامية وصحيحة وإلا رُفض الفتح
+  if (!DB_PASSWORD) {
+    throw new Error("قاعدة البيانات مشفرة بكلمة مرور — عيّن YIJEEB_DB_PASSWORD ثم أعد التشغيل");
+  }
+  const key = enc.deriveKey(DB_PASSWORD, getMeta("enc_salt"));
+  let markerOk = false;
+  try { markerOk = enc.decryptValue(key, encMarker) === enc.MARKER_PLAINTEXT; } catch { /* خاطئة */ }
+  if (!markerOk) {
+    throw new Error("كلمة مرور قاعدة البيانات (YIJEEB_DB_PASSWORD) خاطئة — تعذر فك علامة التحقق");
+  }
+  atRest = enc.makeFieldCipher(key);
+  console.log("[db] التشفير أثناء السكون مُتحقق — فُتحت القاعدة بالمفتاح الصحيح");
+} else if (DB_PASSWORD) {
+  // تفعيل جديد: ملح + علامة تحقق. الصفوف النصية القديمة تبقى مقروءة (توافق خلفي)
+  // حتى تُعاد كتابتها مشفرة عبر scripts/migrate-db-encryption.js
+  const salt = enc.newSaltB64();
+  const key = enc.deriveKey(DB_PASSWORD, salt);
+  setMeta("enc_salt", salt);
+  setMeta("enc_marker", enc.encryptValue(key, enc.MARKER_PLAINTEXT));
+  atRest = enc.makeFieldCipher(key);
+  console.log("[db] التشفير أثناء السكون مُفعّل الآن (AES-256-GCM · PBKDF2-SHA256 600k)");
+}
+
 // ===== استعلامات جاهزة =====
 const stmts = {
   insertMessage: db.prepare(
@@ -271,13 +333,14 @@ const stmts = {
   countConvs: db.prepare(`SELECT COUNT(*) AS c FROM conversations`),
   countMsgs24h: db.prepare(`SELECT COUNT(*) AS c FROM messages WHERE time > ?`),
   findUserByUsername: db.prepare(`SELECT * FROM users WHERE username = ?`),
-  findUserById: db.prepare(`SELECT id, username, email, locale, public_key, created_at, token_version, totp_enabled FROM users WHERE id = ?`),
+  findUserById: db.prepare(`SELECT id, username, email, locale, public_key, address, created_at, token_version, totp_enabled FROM users WHERE id = ?`),
+  findUserByAddress: db.prepare(`SELECT id, username, public_key, address, locale, created_at FROM users WHERE address = ?`),
   // بيانات 2FA فقط — لا تُعرض في أي واجهة عميلة
   findTotpById: db.prepare(`SELECT id, username, password_hash, totp_secret, totp_enabled FROM users WHERE id = ?`),
   insertUser: db.prepare(
-    `INSERT INTO users (username, password_hash, public_key, locale, created_at) VALUES (?, ?, ?, ?, ?)`
+    `INSERT INTO users (username, password_hash, public_key, address, locale, created_at) VALUES (?, ?, ?, ?, ?, ?)`
   ),
-  updatePublicKey: db.prepare(`UPDATE users SET public_key = ? WHERE id = ?`),
+  updatePublicKey: db.prepare(`UPDATE users SET public_key = ?, address = ? WHERE id = ?`),
   updatePassword: db.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`),
   convById: db.prepare(`SELECT * FROM conversations WHERE id = ?`),
   insertConv: db.prepare(
@@ -301,13 +364,15 @@ const stmts = {
            (SELECT u2.username FROM conversation_members cm2 JOIN users u2 ON u2.id = cm2.user_id
              WHERE cm2.conversation_id = c.id AND cm2.user_id != ? LIMIT 1) AS peerUsername,
            (SELECT u2.public_key FROM conversation_members cm2 JOIN users u2 ON u2.id = cm2.user_id
-             WHERE cm2.conversation_id = c.id AND cm2.user_id != ? LIMIT 1) AS peerPublicKey
+             WHERE cm2.conversation_id = c.id AND cm2.user_id != ? LIMIT 1) AS peerPublicKey,
+           (SELECT u2.address FROM conversation_members cm2 JOIN users u2 ON u2.id = cm2.user_id
+             WHERE cm2.conversation_id = c.id AND cm2.user_id != ? LIMIT 1) AS peerAddress
     FROM conversations c
     JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = ?
     ORDER BY COALESCE(lastTime, c.created_at) DESC
   `),
   membersOf: db.prepare(`
-    SELECT u.id, u.username, u.public_key, cm.role, cm.joined_at
+    SELECT u.id, u.username, u.public_key, u.address, cm.role, cm.joined_at
     FROM conversation_members cm JOIN users u ON u.id = cm.user_id
     WHERE cm.conversation_id = ? ORDER BY cm.joined_at ASC
   `),
@@ -442,6 +507,60 @@ const stmts = {
   deleteDeviceKeyWrapsForUser: db.prepare(`DELETE FROM device_key_wraps WHERE user_id = ?`),
 };
 
+// ===== تغليف شفاف للأعمدة الحساسة (تقنية 1) =====
+// كل قراءة/كتابة للأعمدة المشفرة تمر من هنا: الكتابة تُشفّر، القراءة تُفك،
+// والقيم النصية القديمة (بلا بادئة enc1:) تُعاد كما هي — توافق كامل خلفي.
+// الأعمدة المشفرة: messages.ciphertext/iv، stories.ciphertext/iv،
+// story_keys.wrapped_key/iv، key_backups.ciphertext/iv،
+// group_keys.wrapped_key/iv، users.password_hash
+function encRow(row, fields) {
+  if (!row || !atRest.enabled) return row;
+  for (const f of fields) row[f] = atRest.dec(row[f]);
+  return row;
+}
+function encRows(rows, fields) {
+  if (!atRest.enabled) return rows;
+  for (const r of rows) encRow(r, fields);
+  return rows;
+}
+
+const _insertMessage = stmts.insertMessage;
+stmts.insertMessage = {
+  run: (cid, uid, type, ct, iv, ...rest) => _insertMessage.run(cid, uid, type, atRest.enc(ct), atRest.enc(iv), ...rest),
+};
+const _updateMessage = stmts.updateMessage;
+stmts.updateMessage = { run: (ct, iv, ...rest) => _updateMessage.run(atRest.enc(ct), atRest.enc(iv), ...rest) };
+const _getMessage = stmts.getMessage;
+stmts.getMessage = { get: (id) => encRow(_getMessage.get(id), ["ciphertext", "iv"]) };
+const _insertUser = stmts.insertUser;
+stmts.insertUser = { run: (u, hash, ...rest) => _insertUser.run(u, atRest.enc(hash), ...rest) };
+const _updatePassword = stmts.updatePassword;
+stmts.updatePassword = { run: (hash, id) => _updatePassword.run(atRest.enc(hash), id) };
+const _findUserByUsername = stmts.findUserByUsername;
+stmts.findUserByUsername = { get: (u) => encRow(_findUserByUsername.get(u), ["password_hash", "totp_secret"]) };
+const _findTotpById = stmts.findTotpById;
+stmts.findTotpById = { get: (id) => encRow(_findTotpById.get(id), ["password_hash", "totp_secret"]) };
+const _insertStory = stmts.insertStory;
+stmts.insertStory = { run: (uid, ct, iv, ...rest) => _insertStory.run(uid, atRest.enc(ct), atRest.enc(iv), ...rest) };
+const _insertStoryKey = stmts.insertStoryKey;
+stmts.insertStoryKey = { run: (sid, uid, wk, iv, ...rest) => _insertStoryKey.run(sid, uid, atRest.enc(wk), atRest.enc(iv), ...rest) };
+const _listStories = stmts.listStories;
+stmts.listStories = { all: (...args) => encRows(_listStories.all(...args), ["ciphertext", "iv", "wrappedKey", "keyIv"]) };
+const _upsertKeyBackup = stmts.upsertKeyBackup;
+stmts.upsertKeyBackup = { run: (uid, ct, iv, ...rest) => _upsertKeyBackup.run(uid, atRest.enc(ct), atRest.enc(iv), ...rest) };
+const _getKeyBackup = stmts.getKeyBackup;
+stmts.getKeyBackup = { get: (uid) => encRow(_getKeyBackup.get(uid), ["ciphertext", "iv"]) };
+const _upsertGroupKey = stmts.upsertGroupKey;
+stmts.upsertGroupKey = { run: (cid, uid, by, wk, iv, ...rest) => _upsertGroupKey.run(cid, uid, by, atRest.enc(wk), atRest.enc(iv), ...rest) };
+const _getGroupKey = stmts.getGroupKey;
+stmts.getGroupKey = { get: (cid, uid) => encRow(_getGroupKey.get(cid, uid), ["wrapped_key", "iv"]) };
+const _setTotpSecret = stmts.setTotpSecret;
+stmts.setTotpSecret = { run: (secret, id) => _setTotpSecret.run(atRest.enc(secret), id) };
+
+// ===== التقنية 2: البحث بالعنوان — تطبيع الإدخال قبل البحث =====
+const _findUserByAddress = stmts.findUserByAddress;
+stmts.findUserByAddress = { get: (a) => { const n = normalizeAddress(a); return n ? _findUserByAddress.get(n) : undefined; } };
+
 // ===== واجهات عامة =====
 function saveMessage({ conversationId, userId, type, ciphertext, iv, ephemeralTtl, time, keyVersion, attachmentId }) {
   const info = stmts.insertMessage.run(
@@ -462,7 +581,7 @@ function getHistory(conversationId, limit = 100, beforeId = null) {
     ? stmts.history.all(conversationId, Date.now(), limit + 1)
     : stmts.historyBefore.all(conversationId, Number(beforeId), Date.now(), limit + 1);
   const hasMore = rows.length > limit;
-  return { messages: rows.slice(0, limit).reverse(), hasMore };
+  return { messages: encRows(rows.slice(0, limit).reverse(), ["ciphertext", "iv"]), hasMore };
 }
 
 function stats() {
@@ -475,6 +594,7 @@ function stats() {
 }
 
 module.exports = {
-  db, dbPath, stmts,
+  db, dbPath, stmts, atRest,
   saveMessage, getHistory, stats,
+  close: () => { try { db.close(); } catch { /* أُغلق سابقًا */ } },
 };

@@ -4,6 +4,7 @@ const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
 const { stmts } = require("./db");
 const metrics = require("./metrics");
+const { deriveAddress } = require("./address");
 
 const router = express.Router();
 
@@ -84,7 +85,7 @@ function verifySecondFactor(row, code) {
 function publicUser(row) {
   return {
     id: row.id, username: row.username, locale: row.locale,
-    public_key: row.public_key, created_at: row.created_at,
+    public_key: row.public_key, address: row.address, created_at: row.created_at,
     token_version: row.token_version || 0,
     totp_enabled: !!row.totp_enabled,
   };
@@ -198,10 +199,15 @@ router.post("/register", async (req, res) => {
 
   if (stmts.findUserByUsername.get(u)) return res.status(409).json({ error: "username taken" });
 
+  // التقنية 2: العنوان يُشتق من المفتاح العام على الخادم — لا يُرسله العميل أبدًا (ضد الانتحال)
+  let address;
+  try { address = deriveAddress(publicKey); } catch { return res.status(400).json({ error: "invalid public key" }); }
+  if (stmts.findUserByAddress.get(address)) return res.status(409).json({ error: "public key already registered" });
+
   const hash = await bcrypt.hash(password, 10);
   let info;
   try {
-    info = stmts.insertUser.run(u, hash, publicKey, loc, Date.now());
+    info = stmts.insertUser.run(u, hash, publicKey, address, loc, Date.now());
   } catch (e) {
     return res.status(409).json({ error: "username taken" });
   }
@@ -236,7 +242,14 @@ router.get("/me", authRequired, (req, res) => res.json({ user: publicUser(req.us
 router.get("/users/:username", authRequired, (req, res) => {
   const u = stmts.findUserByUsername.get(req.params.username);
   if (!u) return res.status(404).json({ error: "not found" });
-  res.json({ user: { id: u.id, username: u.username, public_key: u.public_key } });
+  res.json({ user: { id: u.id, username: u.username, public_key: u.public_key, address: u.address } });
+});
+
+// التقنية 2: البحث بالعنوان المشتق — إضافة صديق دون معرفة اسمه
+router.get("/users/by-address/:address", authRequired, (req, res) => {
+  const u = stmts.findUserByAddress.get(req.params.address);
+  if (!u) return res.status(404).json({ error: "address not found" });
+  res.json({ user: { id: u.id, username: u.username, public_key: u.public_key, address: u.address } });
 });
 
 router.post("/update-public-key", authRequired, async (req, res) => {
@@ -248,13 +261,17 @@ router.post("/update-public-key", authRequired, async (req, res) => {
   const row = stmts.findUserByUsername.get(req.user.username);
   const ok = await bcrypt.compare(oldPassword, row.password_hash);
   if (!ok) return res.status(401).json({ error: "wrong password" });
-  stmts.updatePublicKey.run(publicKey, req.user.id);
+  let address;
+  try { address = deriveAddress(publicKey); } catch { return res.status(400).json({ error: "invalid public key" }); }
+  const holder = stmts.findUserByAddress.get(address);
+  if (holder && holder.id !== req.user.id) return res.status(409).json({ error: "public key already registered" });
+  stmts.updatePublicKey.run(publicKey, address, req.user.id);
   stmts.bumpTokenVersion.run(req.user.id);
   stmts.deleteSessionsForUser.run(req.user.id);
   // WS-3.2b: هوية جديدة = كل تغليفات الأجهزة القديمة تغلّف مفتاحًا ملغى — تُحذف
   // وسيعيد كل جهاز يملك الهوية الجديدة تغليفها عند أول مزامنة
   stmts.deleteDeviceKeyWrapsForUser.run(req.user.id);
-  res.json({ ok: true, relogin: true });
+  res.json({ ok: true, relogin: true, address });
 });
 
 router.post("/change-password", authRequired, async (req, res) => {

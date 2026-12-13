@@ -125,7 +125,7 @@ test("فصل جهاز آخر غير موجود = 404، ومعرّف تالف ي�
   const nope = await api("/api/auth/devices/dev-nope", { method: "DELETE", token: t3 });
   assert.equal(nope.status, 404);
   const r = await api("/api/auth/register", {
-    body: { username: "dev_carol", password: "secret123", publicKey: PK, device: { id: "x" } },
+    body: { username: "dev_carol", password: "secret123", publicKey: "C".repeat(80), device: { id: "x" } },
   });
   assert.equal(r.status, 200); // معرّف غير صالح = جلسة بلا جهاز، لا انهيار
   const d = await api("/api/auth/devices", { method: "GET", token: r.data.token });

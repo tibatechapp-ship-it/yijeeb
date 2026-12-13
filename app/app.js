@@ -65,6 +65,43 @@ async function idbGet(key) {
   });
 }
 
+// ===== التقنية 1: قفل الهوية المحلية (تشفير التخزين المحلي) =====
+// المفتاح الخاص في المتصفح هو "قاعدة البيانات المحلية" للهوية — خيار القفل
+// يشفّره AES-256-GCM بمفتاح PBKDF2 (crypto.subtle) من عبارة القفل؛
+// عبارة القفل في الذاكرة فقط ولا تُخزن أبدًا.
+let identityLockPass = null;
+async function storeKeypair(kp) {
+  if (!identityLockPass) { await idbPut("myKeypair", kp); return; }
+  const saltB64 = YijCrypto.b64(crypto.getRandomValues(new Uint8Array(16)));
+  const key = await YijCrypto.derivePasswordKey(identityLockPass, saltB64);
+  const payload = await YijCrypto.encryptJson(key, kp);
+  await idbPut("myKeypair", { encrypted: true, salt: saltB64, iterations: 600000, ...payload });
+}
+async function loadKeypair() {
+  const blob = await idbGet("myKeypair");
+  if (!blob) return null;
+  if (!blob.encrypted) return blob;
+  for (let i = 0; i < 2; i++) {
+    const pass = prompt(t("lockAskPass"));
+    if (!pass) return null;
+    try {
+      const key = await YijCrypto.derivePasswordKey(pass, blob.salt, blob.iterations);
+      const kp = await YijCrypto.decryptJson(key, blob);
+      identityLockPass = pass;
+      return kp;
+    } catch { alert(t("lockBadPass")); }
+  }
+  return null;
+}
+function updateLockUi() {
+  const en = $("lock-enable-btn"), dis = $("lock-disable-btn"), st = $("lock-status");
+  if (!en || !dis || !st) return;
+  const locked = !!identityLockPass;
+  en.classList.toggle("hidden", locked);
+  dis.classList.toggle("hidden", !locked);
+  st.textContent = t(locked ? "lockEnabled" : "lockDisabled");
+}
+
 // ===== API =====
 async function api(path, opts = {}) {
   const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
@@ -141,6 +178,7 @@ function trError(m) {
     "wrong credentials": "errWrongCreds", "username taken": "errNameTaken",
     "too many attempts": "errMany", "unauthorized": "errSession",
     "invalid 2fa code": "twoFaWrong", "2FA already enabled": "twoFaAlready",
+    "public key already registered": "errKeyRegistered", "address not found": "errSession",
     "run setup first": "twoFaSetupFirst", "2FA not enabled": "twoFaNotEnabled",
     "session not found": "sessionNotFound",
   };
@@ -376,7 +414,7 @@ async function tryDeviceKeyTransfer(serverPk) {
     if (!keys || typeof keys.publicKey !== "string" || typeof keys.privateKey !== "string") return false;
     if (keys.publicKey !== serverPk) return false; // مفاتيح لا تطابق هوية الخادم = رفض
     state.myKeys = keys;
-    await idbPut("myKeypair", keys);
+    await storeKeypair(keys);
     state.keyTransferDone = true;
     return true;
   } catch { return false; }
@@ -429,13 +467,13 @@ $("auth-form").addEventListener("submit", async (e) => {
     localStorage.setItem("yijeeb_token", data.token);
     if (isRegister) {
       state.myKeys = kp;
-      await idbPut("myKeypair", kp);
+      await storeKeypair(kp);
       const code = YijCrypto.generateRecoveryCode();
       const backup = await YijCrypto.createKeyBackup(code, kp);
       await api("/api/auth/key-backup", { method: "POST", body: JSON.stringify(backup) });
       showRecoveryCode(code);
     } else {
-      const local = await idbGet("myKeypair");
+      const local = await loadKeypair();
       const serverPk = data.user && data.user.public_key;
       if (!local || !serverPk || local.publicKey !== serverPk) {
         // WS-3.2b: جهاز بلا هوية محلية — جرّب أولًا النقل المشفّر من جهاز آخر
@@ -488,7 +526,7 @@ async function promptRestore(serverPublicKey) {
         return false;
       }
       state.myKeys = keys;
-      await idbPut("myKeypair", keys);
+      await storeKeypair(keys);
       return true;
     } catch { alert(t("restoreFail")); return false; }
   }
@@ -501,7 +539,7 @@ async function promptRestore(serverPublicKey) {
   if (r && r.ok) {
     // لا نستبدل المفتاح المحلي إلا بعد نجاح تدوير المفتاح على الخادم
     state.myKeys = kp;
-    await idbPut("myKeypair", kp);
+    await storeKeypair(kp);
     alert(t("passRelogin"));
     setTimeout(() => leaveApp(), 1200);
     return false; // سيُطلب تسجيل الدخول مجددًا بعد إبطال الجلسة
@@ -515,7 +553,7 @@ async function enterApp() {
   $("auth").classList.add("hidden");
   $("chat").classList.remove("hidden");
   $("me").textContent = "@" + state.user.username;
-  if (!state.myKeys) state.myKeys = await idbGet("myKeypair");
+  if (!state.myKeys) state.myKeys = await loadKeypair();
   applyI18n(state.locale);
   connectSocket();
   await loadConversations();
@@ -548,6 +586,12 @@ async function openSafety() {
   if (!conv || conv.type !== "dm" || !conv.peerPublicKey || !state.myKeys) return alert(t("keyNotReady"));
   const num = await YijCrypto.safetyNumber(state.myKeys.publicKey, conv.peerPublicKey);
   $("safety-number").textContent = formatSafety(num);
+  // التقنية 3: تمثيل بشري بنفس البصمة — 3 كلمات عربية يقارنها الطرفان بصريًا
+  try {
+    const words = await YijCrypto.safetyWords(state.myKeys.publicKey, conv.peerPublicKey);
+    const wEl = $("safety-words");
+    if (wEl) wEl.textContent = words.join(" · ");
+  } catch { /* القائمة غير متاحة — يبقى الرقم والـ QR */ }
   $("safety-peer").textContent = t("safetyPeer") + ": " + convTitle(conv);
   $("safety-qr").src = qrDataUrl(state.myKeys.publicKey, 200);
   $("safety-result").textContent = "";
@@ -1340,12 +1384,17 @@ $("new-chat").addEventListener("click", () => {
   }
 });
 
-async function createDM(username) {
+async function createDM(handle) {
   try {
-    if (username.toLowerCase() === state.user.username.toLowerCase()) return;
-    const existing = state.convs.find((c) => c.type === "dm" && c.peerUsername?.toLowerCase() === username.toLowerCase());
+    // التقنية 2: يمكن فتح محادثة بالعنوان المشتق YJ-… أو باسم المستخدم
+    const addr = (typeof YijIdentity !== "undefined") ? YijIdentity.normalizeAddress(handle) : null;
+    if (!addr && handle.toLowerCase() === state.user.username.toLowerCase()) return;
+    const existing = state.convs.find((c) => c.type === "dm" && (
+      (addr && c.peerAddress === addr) ||
+      (!addr && c.peerUsername && c.peerUsername.toLowerCase() === handle.toLowerCase())
+    ));
     if (existing) return openConversation(existing);
-    const { id } = await api("/api/conversations", { method: "POST", body: JSON.stringify({ type: "dm", members: [username] }) });
+    const { id } = await api("/api/conversations", { method: "POST", body: JSON.stringify({ type: "dm", members: [addr || handle] }) });
     await loadConversations();
     const conv = state.convs.find((c) => c.id === id);
     if (conv) openConversation(conv);
@@ -1459,8 +1508,54 @@ $("close-stories").addEventListener("click", () => $("stories-modal").classList.
 // ===== SETTINGS =====
 $("settings-btn").addEventListener("click", () => {
   $("theme-select").value = document.documentElement.dataset.theme || "dark";
+  updateLockUi();
+  updateAddressUi();
   $("settings-modal").classList.remove("hidden");
   loadSecurityPanel();
+});
+
+// التقنية 2: عرض العنوان المشتق من المفتاح العام في الإعدادات مع نسخ
+async function updateAddressUi() {
+  const el = $("addr-value");
+  if (!el) return;
+  if (!state.myKeys || !state.myKeys.publicKey || typeof YijIdentity === "undefined") { el.textContent = "—"; return; }
+  try { el.textContent = await YijIdentity.deriveAddress(state.myKeys.publicKey); }
+  catch { el.textContent = "—"; }
+}
+const copyAddrBtn = $("copy-addr");
+if (copyAddrBtn) copyAddrBtn.addEventListener("click", () => {
+  const a = $("addr-value").textContent;
+  if (!a || a === "—") return;
+  navigator.clipboard.writeText(a);
+  copyAddrBtn.textContent = t("addrCopied");
+  setTimeout(() => (copyAddrBtn.textContent = t("addrCopy")), 1500);
+});
+
+// التقنية 1: أزرار قفل الهوية المحلية
+const lockEnableBtn = $("lock-enable-btn");
+if (lockEnableBtn) lockEnableBtn.addEventListener("click", async () => {
+  const p1 = prompt(t("lockNewPass"));
+  if (!p1) return;
+  const p2 = prompt(t("lockConfirmPass"));
+  if (p1 !== p2) { flashStatus(t("lockMismatch")); return; }
+  identityLockPass = p1;
+  if (state.myKeys) await storeKeypair(state.myKeys);
+  updateLockUi();
+});
+const lockDisableBtn = $("lock-disable-btn");
+if (lockDisableBtn) lockDisableBtn.addEventListener("click", async () => {
+  const pass = prompt(t("lockAskPass"));
+  if (!pass) return;
+  const blob = await idbGet("myKeypair");
+  if (blob && blob.encrypted) {
+    try {
+      const key = await YijCrypto.derivePasswordKey(pass, blob.salt, blob.iterations);
+      state.myKeys = await YijCrypto.decryptJson(key, blob);
+    } catch { alert(t("lockBadPass")); return; }
+  }
+  identityLockPass = null;
+  if (state.myKeys) await idbPut("myKeypair", state.myKeys);
+  updateLockUi();
 });
 $("close-settings").addEventListener("click", () => $("settings-modal").classList.add("hidden"));
 $("security-details").addEventListener("toggle", (e) => {
@@ -1582,6 +1677,22 @@ function newPC(iceServers) {
   return pc;
 }
 
+// ===== التقنية 4: طبقة تشفير إضافية على إطارات الوسائط (E2EE فوق DTLS-SRTP) =====
+// المفتاح مشتق من سر ECDH مع الطرف (المفتاح العام من محادثة DM) — الخادم
+// يمرر إشارات فقط ولا يرى الإطارات، وحتى وسيط DTLS لا يفكها.
+let mediaE2EE = null;
+async function attachMediaE2EE(pc) {
+  try {
+    const conv = state.convs.find((c) => c.type === "dm" && c.peerId === call.peerId);
+    const peerPub = (conv && conv.peerPublicKey) || null;
+    if (!peerPub || !state.myKeys || typeof YijMedia === "undefined" || !YijMedia.supported(pc)) return;
+    const raw = await YijCrypto.deriveSharedBits(state.myKeys.privateKey, peerPub);
+    const keys = await YijMedia.deriveKeys(raw);
+    mediaE2EE = YijMedia.createMediaE2EE({ role: call.role, keys });
+    YijMedia.attach(pc, mediaE2EE);
+  } catch { mediaE2EE = null; /* بلا طبقة إضافية — تبقى DTLS-SRTP الأصلية */ }
+}
+
 async function startCall(video) {
   if (call.pc || !state.activeConv || state.activeConv.type !== "dm" || !state.activeConv.peerId) return;
   call.role = "caller"; call.peerId = state.activeConv.peerId; call.video = !!video;
@@ -1594,6 +1705,7 @@ async function startCall(video) {
   const iceServers = await getIceServers();
   const pc = newPC(iceServers); call.pc = pc;
   call.local.getTracks().forEach((tr) => pc.addTrack(tr, call.local));
+  attachMediaE2EE(pc); // التقنية 4
   try {
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
@@ -1624,6 +1736,7 @@ async function acceptCall() {
   const iceServers = await getIceServers();
   const pc = newPC(iceServers); call.pc = pc;
   call.local.getTracks().forEach((tr) => pc.addTrack(tr, call.local));
+  attachMediaE2EE(pc); // التقنية 4
   try {
     await pc.setRemoteDescription(call.pendingOffer);
     const answer = await pc.createAnswer();
@@ -1667,6 +1780,7 @@ function resetCall() {
   if (call.pc) { try { call.pc.close(); } catch {} }
   call.pc = null; call.role = null; call.peerId = 0; call.video = false;
   call.local = null; call.pendingOffer = null; call.accepted = false; call.connected = false;
+  mediaE2EE = null; // التقنية 4: تفريغ مفاتيح الوسائط عند الإنهاء
   $("call-ui").classList.add("hidden");
   $("call-ui").classList.remove("active");
   $("remote-video").srcObject = null;
@@ -1744,7 +1858,7 @@ $("logout").addEventListener("click", leaveApp);
   try {
     const { user } = await api("/api/auth/me");
     state.user = user;
-    state.myKeys = await idbGet("myKeypair");
+    state.myKeys = await loadKeypair();
     const serverPk = user.public_key;
     // إصلاح: مفتاح محلي لا يطابق المفتاح العام للخادم (تدوير من جهاز آخر/جلسة قديمة)
     // لا يصلح لفك الرسائل — نطلب الاستعادة بدل دخول صامت بمفتاح مكسور

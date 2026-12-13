@@ -155,6 +155,43 @@
     return sha256Hex("yijeeb-safety-v1|" + x + "|" + y);
   }
 
+  // التقنية 3: رمز الأمان بـ 3 كلمات — تمثيل بشري لنفس بصمة safetyNumber،
+  // فالطرفان يريان نفس الكلمات ويقارنهما بصريًا لكشف MITM. تُشتق من البصمة
+  // نفسها (6 بايتات → 3 فهارس 16-بت على قائمة 256 كلمة عربية فريدة).
+  async function safetyWords(myPublicKey, peerPublicKey, wordList) {
+    const list = wordList
+      || (typeof window !== "undefined" && window.YijWords)
+      || (typeof require === "function" ? (() => { try { return require("./words-ar.js"); } catch { return null; } })() : null);
+    if (!list || !list.length) throw new Error("قائمة كلمات رمز الأمان غير متاحة");
+    const fp = await safetyNumber(myPublicKey, peerPublicKey);
+    if (!fp) throw new Error("المفتاحان مطلوبان لرمز الأمان");
+    const words = [];
+    for (let i = 0; i < 3; i++) {
+      const byteHi = parseInt(fp.slice(i * 4, i * 4 + 2), 16);
+      const byteLo = parseInt(fp.slice(i * 4 + 2, i * 4 + 4), 16);
+      words.push(list[((byteHi << 8) | byteLo) % list.length]);
+    }
+    return words;
+  }
+
+  // التقنية 1: قفل الهوية المحلية — PBKDF2-SHA256 (600k افتراضيًا) + AES-GCM
+  async function derivePasswordKey(password, saltB64, iterations = 600000) {
+    const base = await crypto.subtle.importKey("raw", enc.encode(String(password)), "PBKDF2", false, ["deriveKey"]);
+    return crypto.subtle.deriveKey(
+      { name: "PBKDF2", salt: unb64(saltB64), iterations, hash: "SHA-256" },
+      base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]
+    );
+  }
+  async function encryptJson(key, obj) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(JSON.stringify(obj)));
+    return { ct: b64(ct), iv: b64(iv) };
+  }
+  async function decryptJson(key, payload) {
+    const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(payload.iv) }, key, unb64(payload.ct));
+    return JSON.parse(dec.decode(pt));
+  }
+
   return {
     genKeypair, deriveShared, deriveSharedBits, encrypt, decrypt,
     generateGroupKey, exportAesKey, importAesKey,
@@ -162,7 +199,8 @@
     wrapForDevice, unwrapFromDevice,
     encryptFile, decryptFile,
     deriveBackupKey, generateRecoveryCode, createKeyBackup, restoreFromBackup,
-    sha256Hex, safetyNumber,
+    sha256Hex, safetyNumber, safetyWords,
+    derivePasswordKey, encryptJson, decryptJson,
     b64, unb64,
   };
 });
