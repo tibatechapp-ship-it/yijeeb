@@ -13,7 +13,7 @@ const { db, stmts, getHistory } = require("../db");
 test.before(() => {
   db.exec("BEGIN");
   try {
-    const u = stmts.insertUser.run("pager", "hash", "pk", "ar", Date.now());
+    const u = stmts.insertUser.run("pager", "hash", "pk", null, "ar", Date.now());
     const uid = u.lastInsertRowid;
     const c = stmts.insertConv.run("dm", null, uid, Date.now());
     const cid = c.lastInsertRowid;
