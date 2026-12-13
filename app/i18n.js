@@ -378,7 +378,7 @@ window.I18N = {
     asstThinking: "Réflexion…",
     asstChipHelp: "Aide", asstChipSum: "Résumer", asstChipStats: "Stats", asstChipRem: "Rappels", asstChipAudit: "Audit",
     asstHello: "Bonjour ! Je suis l'assistant Yijeeb — je fonctionne uniquement sur votre appareil.",
-    asstHelp: "Essayez :\n• cherche ot] — recherche dans la discussion\n• traduire : [texte] — AR↔EN par règles\n• résume — résumé rapide\n• stats — qui écrit le plus\n• rappelle-moi [chose] dans 5 minutes\n• mes rappels — la liste\n• envoyer : [texte] — brouillon avec votre approbation\n• audit — vérifier la chaîne de journal",
+    asstHelp: "Essayez :\n• cherche [mot] — recherche dans la discussion\n• traduire : [texte] — AR↔EN par règles\n• résume — résumé rapide\n• stats — qui écrit le plus\n• rappelle-moi [chose] dans 5 minutes\n• mes rappels — la liste\n• envoyer : [texte] — brouillon avec votre approbation\n• audit — vérifier la chaîne de journal",
     asstFallback: "Je n'ai pas compris. Tapez « aide ».",
     asstDenied: "Cette demande est hors de mes permissions.",
     asstNeedConv: "Ouvrez d'abord une conversation.",
