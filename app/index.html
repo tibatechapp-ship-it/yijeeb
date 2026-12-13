@@ -175,6 +175,13 @@
       <button id="lock-disable-btn" class="ghost hidden" data-i18n="lockDisable">إزالة القفل</button>
       <p id="lock-status" class="hint"></p>
     </details>
+    <details class="set-details">
+      <summary data-i18n="vaultTitle">الخزنة المشفرة (حالة الرتشة المحلية)</summary>
+      <p class="hint" data-i18n="vaultHint">تغلف حالة التشفير المحلية (سلاسل الرتشة وسجلات المفاتيح) في خزنة AES-GCM بعبارة محلية — تُحفظ مشفرة حتى إعادة تحميل الصفحة، مع تأخير تصاعدي عند محاولات الفتح الفاشلة. البنود الجديدة بعد التفعيل تُلتحق بالخزنة عند القفل التالي.</p>
+      <button id="vault-enable-btn" class="ghost" data-i18n="vaultEnable">تفعيل الخزنة</button>
+      <button id="vault-lock-btn" class="ghost hidden" data-i18n="vaultLock">قفل الخزنة</button>
+      <p id="vault-status" class="hint"></p>
+    </details>
     <details class="set-details" id="security-details">
       <summary data-i18n="securityTitle">الأمان والأجهزة</summary>
       <div id="devices-box" class="security-box"></div>
@@ -300,6 +307,7 @@
 <script src="/identity.js?v=1"></script>
 <script src="/media-e2ee.js?v=1"></script>
 <script src="/ratchet.js?v=1"></script>
+<script src="/vault.js?v=1"></script>
 <script src="/vendor/qrcode.js?v=1"></script>
 <script src="/app.js?v=7"></script>
 <script src="/assistant.js?v=6"></script>

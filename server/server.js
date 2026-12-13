@@ -715,6 +715,8 @@ io.on("connection", (socket) => {
     db.prepare("UPDATE conversation_members SET last_read_id = ? WHERE conversation_id = ? AND user_id = ?")
       .run(messageId, conversationId, uid);
     socket.to("conv:" + conversationId).emit("read", { conversationId, userId: uid, messageId });
+    // F5-ت9: مزامنة حالة القراءة بين أجهزة المالك نفسه — بقية أجهزته تعلم أن الحساب قرأ حتى هنا
+    emitToUser(uid, "read:sync", { conversationId, messageId }, socket.id);
   });
 
   // ===== Call signaling =====
