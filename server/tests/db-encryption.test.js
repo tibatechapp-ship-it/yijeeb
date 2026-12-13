@@ -122,6 +122,8 @@ db.stmts.addMember.run(ic.lastInsertRowid, iu.lastInsertRowid, "owner", Date.now
 db.saveMessage({ conversationId: ic.lastInsertRowid, userId: iu.lastInsertRowid,
   ciphertext: "CLIENT_E2EE_PAYLOAD_MUST_NOT_LEAK_9137", iv: "IVSTRING01", time: Date.now() });
 db.stmts.insertStory.run(iu.lastInsertRowid, "STORY_SECRET_PAYLOAD_77", "IVSTORY9", "text", Date.now(), Date.now() + 3600e3);
+const sid = db.db.prepare("SELECT id FROM stories WHERE user_id = ?").get(iu.lastInsertRowid).id;
+db.stmts.insertStoryKey.run(sid, iu.lastInsertRowid, "STORYWRAP_33", "IVSK0001");
 db.stmts.upsertKeyBackup.run(iu.lastInsertRowid, "BACKUP_CIPHERTEXT_51", "IVBKUP01", "SALT1234", 100000, Date.now());
 db.stmts.upsertGroupKey.run(ic.lastInsertRowid, iu.lastInsertRowid, iu.lastInsertRowid, "WRAPPEDKEY_88", "IVGRPK01", 1, Date.now());
 console.log(JSON.stringify({ convId: ic.lastInsertRowid, userId: iu.lastInsertRowid, enabled: db.atRest.enabled, dbPath: db.dbPath }));
@@ -143,11 +145,11 @@ db.close();
   const r2 = runScenario(scenario("reopen", `
 process.env.DATA_DIR = ${JSON.stringify(DATA2)};
 const db = require(${JSON.stringify(path.join(SERVER_DIR, "db.js"))});
-const h = db.getHistory(${j.convId});
-const st = db.stmts.listStories.all(Date.now(), ${j.userId}, ${j.userId});
+const h = db.getHistory(${j.convId}).messages;
+const st = db.stmts.listStories.all(${j.userId}, Date.now());
 const bk = db.stmts.getKeyBackup.get(${j.userId});
 const gk = db.stmts.getGroupKey.get(${j.convId}, ${j.userId});
-console.log(JSON.stringify({ msg: h[0].ciphertext, iv: h[0].iv, story: st[0].ciphertext, backup: bk.ciphertext, gk: gk.wrapped_key }));
+console.log(JSON.stringify({ msg: h[0].ciphertext, iv: h[0].iv, story: st[0].ciphertext, wrappedKey: st[0].wrappedKey, keyIv: st[0].keyIv, backup: bk.ciphertext, gk: gk.wrapped_key }));
 db.close();
 `), { YIJEEB_DB_PASSWORD: "db-pass-1234" });
   assert.ok(r2.ok, r2.out);
@@ -155,6 +157,8 @@ db.close();
   assert.equal(j2.msg, "CLIENT_E2EE_PAYLOAD_MUST_NOT_LEAK_9137");
   assert.equal(j2.iv, "IVSTRING01");
   assert.equal(j2.story, "STORY_SECRET_PAYLOAD_77");
+  assert.equal(j2.wrappedKey, "STORYWRAP_33");
+  assert.equal(j2.keyIv, "IVSK0001");
   assert.equal(j2.backup, "BACKUP_CIPHERTEXT_51");
   assert.equal(j2.gk, "WRAPPEDKEY_88");
 });
@@ -209,7 +213,7 @@ db.close();
   const r3 = runScenario(scenario("mixed-read", `
 process.env.DATA_DIR = ${JSON.stringify(DATA3)};
 const db = require(${JSON.stringify(path.join(SERVER_DIR, "db.js"))});
-console.log(JSON.stringify({ msg: db.getHistory(${j.convId})[0].ciphertext }));
+console.log(JSON.stringify({ msg: db.getHistory(${j.convId}).messages[0].ciphertext }));
 db.close();
 `), { YIJEEB_DB_PASSWORD: "mixed-pass-9" });
   assert.ok(r3.ok, r3.out);
