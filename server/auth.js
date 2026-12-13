@@ -156,7 +156,7 @@ function sessionValid(p, user) {
   if (!p || !p.jti) return true;
   const s = stmts.getSession.get(p.jti);
   if (!s || s.user_id !== user.id || s.revoked_at) return false;
-  // تحديث آخر نشاط بمعدل مخفّض (لا كتابة مع كل طلب)
+  // تحديث آخر نشاط بمعدل مخفَّض (لا كتابة مع كل طلب)
   if (!s.last_seen_at || Date.now() - s.last_seen_at > 300000) stmts.touchSession.run(Date.now(), p.jti);
   return true;
 }
@@ -320,7 +320,7 @@ router.get("/devices", authRequired, (req, res) => {
 });
 
 // فصل جهاز: يُبطل الجهاز وجميع جلساته — الجهاز الحالي = خروج فوري
-// كما يحذف حمولة مفاتيحه المغلّفة فورًا: جهاز مُفصول لا يُعاد إحياؤه ولا يُحَفّظ له شيء
+// كما يحذف حمولة مفاتيحه المغلّفة فورًا: جهاز مُفصول لا يُعاد إحياؤه ولا يُحَفَّظ له شيء
 router.delete("/devices/:id", authRequired, (req, res) => {
   const id = String(req.params.id || "");
   const r = stmts.revokeDevice.run(Date.now(), id, req.user.id);
