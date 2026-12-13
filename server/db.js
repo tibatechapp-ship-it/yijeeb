@@ -203,7 +203,7 @@ try {
 } catch (e) { console.error("[db] ترحيل العناوين فشل:", e.message); }
 
 // ===== ترحيلات مرقّمة (PRAGMA user_version) =====
-// CREATE TABLE IF NOT EXISTS لا يعدّل قواعد موجودة — كل تغيير هيكلي لاحق
+// CREATE TABLE IF NOT EXISTS لا يعدّل قواعدًا موجودة — كل تغيير هيكلي لاحق
 // يُضاف هنا برقم متسلسل، ويُسجَّل الإنجاز في user_version فلا يتكرر.
 const MIGRATIONS = [
   {
@@ -406,7 +406,7 @@ const stmts = {
   insertStoryKey: db.prepare(
     `INSERT OR IGNORE INTO story_keys (story_id, user_id, wrapped_key, iv) VALUES (?, ?, ?, ?)`
   ),
-  // H-04 الجذري: القصة تُعاد لمن يملك مفتاحها المغلّف فقط (المؤلف + دائرة المشتركين)
+  // H-04 الجذري: القصة تُعاد لمن يملك مفتاحها المغلَّف فقط (المؤلف + دائرة المشتركين)
   // — ولا مفتاح لغير صاحبه في أي ناتج
   listStories: db.prepare(`
     SELECT s.id, s.user_id AS userId, u.username, u.public_key AS authorPublicKey,
