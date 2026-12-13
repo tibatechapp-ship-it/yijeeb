@@ -997,6 +997,12 @@ function connectSocket() {
     });
   });
 
+  // F5-ت9: مزامنة حالة القراءة عبر أجهزة المالك — جهاز آخر قرأ فتُصفَّر العدّادات محليًا
+  state.socket.on("read:sync", ({ conversationId }) => {
+    const conv = state.convs.find((c) => c.id === conversationId);
+    if (conv && (conv.unread || 0) > 0) { conv.unread = 0; renderList(); }
+  });
+
   state.socket.on("message:rejected", async ({ reason }) => {
     if (reason === "key_version_mismatch" && state.activeConv) {
       state.activeKey = null;
@@ -1940,6 +1946,67 @@ if (lockDisableBtn) lockDisableBtn.addEventListener("click", async () => {
   if (state.myKeys) await idbPut("myKeypair", state.myKeys);
   updateLockUi();
 });
+// ===== F5-ت13: الخزنة المشفرة — حالة الرتشة المحلية (yijeeb-dr:*) مشفرة على السكون =====
+const DR_LS_PREFIX = "yijeeb-dr";
+function vaultActive() { return typeof YijVault !== "undefined" && localStorage.getItem("yijeeb_vault_on") === "1"; }
+function vaultKeysList() {
+  return Object.keys(localStorage).filter((k) => k.startsWith(DR_LS_PREFIX));
+}
+// ترحيل بنود الرتشة من التخزين الصريح إلى الخزنة (يُستدعى عند التفعيل وقبل القفل)
+async function vaultMigrateIn() {
+  const keys = vaultKeysList();
+  let n = 0;
+  for (const k of keys) {
+    const raw = localStorage.getItem(k);
+    if (raw == null) continue;
+    let val;
+    try { val = JSON.parse(raw); } catch { continue; }
+    await YijVault.put(k, val);
+    localStorage.removeItem(k);
+    n++;
+  }
+  return n;
+}
+// استعادة بنود الرتشة من الخزنة إلى التخزين المحلي (بعد الفتح — كود الرتشة يقرأ كما هو)
+async function vaultRestoreOut() {
+  const names = (await YijVault.listItems()).filter((n) => n.startsWith(DR_LS_PREFIX));
+  for (const name of names) {
+    const val = await YijVault.get(name);
+    if (val != null) localStorage.setItem(name, JSON.stringify(val));
+  }
+  return names.length;
+}
+async function vaultUpdateUi() {
+  const enabled = await YijVault.isConfigured();
+  const unlocked = YijVault.isUnlocked();
+  const show = vaultActive() && enabled;
+  $("vault-enable-btn").classList.toggle("hidden", show);
+  $("vault-lock-btn").classList.toggle("hidden", !show || !unlocked);
+  $("vault-status").textContent = !enabled ? "" : (unlocked ? t("vaultUnlocked") : t("vaultLocked"));
+}
+const vaultEnableBtn = $("vault-enable-btn");
+if (vaultEnableBtn) vaultEnableBtn.addEventListener("click", async () => {
+  const p1 = prompt(t("vaultNewPass"));
+  if (!p1) return;
+  const p2 = prompt(t("vaultConfirmPass"));
+  if (p1 !== p2) { $("vault-status").textContent = t("vaultMismatch"); return; }
+  try {
+    await YijVault.enable(p1);
+    const migrated = await vaultMigrateIn();
+    localStorage.setItem("yijeeb_vault_on", "1");
+    await vaultUpdateUi();
+    $("vault-status").textContent = t("vaultEnabledMsg") + (migrated ? ` (${migrated})` : "");
+  } catch (e) {
+    $("vault-status").textContent = t("vaultBad") + " — " + (e && e.message || "");
+  }
+});
+const vaultLockBtn = $("vault-lock-btn");
+if (vaultLockBtn) vaultLockBtn.addEventListener("click", async () => {
+  try { await vaultMigrateIn(); } catch { /* اللحاق الجديد اختياري */ }
+  YijVault.lock();
+  await vaultUpdateUi();
+});
+
 $("close-settings").addEventListener("click", () => $("settings-modal").classList.add("hidden"));
 $("security-details").addEventListener("toggle", (e) => {
   if (e.target.open) loadSecurityPanel();
@@ -2282,6 +2349,19 @@ $("logout").addEventListener("click", leaveApp);
       // نفس الجهاز) — النقل المشفّر يعيد المفاتيح دون أي مطالبة
       await tryDeviceKeyTransfer(serverPk);
     }
+    // F5-ت13: فتح الخزنة واستعادة حالة الرتشة إذا كانت مفعلة (اختيارية — فشلها لا يمنع الإقلاع)
+    try {
+      if (vaultActive() && typeof YijVault !== "undefined") {
+        YijVault.useIdb();
+        if (await YijVault.isConfigured() && !YijVault.isUnlocked()) {
+          const pass = prompt(t("vaultUnlockPass"));
+          if (pass) {
+            await YijVault.unlock(pass);
+            await vaultRestoreOut();
+          }
+        }
+      }
+    } catch { /* الخزنة اختيارية */ }
     if (state.myKeys) await enterApp();
   } catch (err) {
     // إصلاح: لا يُحذف الرمز إلا عند انتهاء الجلسة فعليًا — كان خطأ شبكة عابرًا

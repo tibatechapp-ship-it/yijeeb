@@ -1,0 +1,204 @@
+"use strict";
+/* ============================================================
+   F5-ت13: الخزنة المشفرة المحلية (نمط wa_logger المتصاعد + نمط قفل الهوية القائم)
+   - العبارة → PBKDF2-SHA256 (600k) → مفتاح غلاف؛ مفتاح الخزنة الرئيسي (32B عشوائي)
+     يُغلَّف به ويُخزَّن — تدوير العبارة = إعادة تغليف بلا لمس البنود.
+   - البنود: AES-256-GCM مع AAD = اسم البند (لا تبديل أسماء ممكن تشفيريًا).
+   - فشل فتح الخزنة: تأخير تصاعدي 30ث→60ث→5د→15د→ساعة، يُحفَظ فيصمد إعادة التحميل.
+   - التخزين عبر مُهايئ قابل للحقن: IndexedDB في المتصفح، Map في الاختبارات.
+   - المفتاح الرئيسي في الذاكرة فقط: lock() يمحوه، ولا يُكتب على القرص أبدًا.
+   ============================================================ */
+(function (root, factory) {
+  if (typeof module === "object" && module.exports) module.exports = factory();
+  else root.YijVault = factory();
+})(typeof self !== "undefined" ? self : this, function () {
+  const PBKDF2_ITER = 600000;
+  const BACKOFF_MS = [30000, 60000, 300000, 900000, 3600000];
+  const META_KEY = "vault:meta";
+  const ITEM_PREFIX = "item:";
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+
+  // —— b64 آمن الحجم (بلا استدعاء spread على مخازن كبيرة)
+  const b64 = (buf) => (typeof Buffer !== "undefined"
+    ? Buffer.from(buf).toString("base64")
+    : (function (u) { let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); })(new Uint8Array(buf)));
+  const unb64 = (s) => (typeof Buffer !== "undefined"
+    ? new Uint8Array(Buffer.from(String(s), "base64"))
+    : Uint8Array.from(atob(String(s)), (c) => c.charCodeAt(0)));
+
+  // —— مُهايئ التخزين (اختبار/استبدال) ومُهايئ IndexedDB للمتصفح
+  function memoryAdapter() {
+    const m = new Map();
+    return {
+      async get(k) { return m.has(k) ? m.get(k) : null; },
+      async put(k, v) { m.set(k, v); },
+      async del(k) { m.delete(k); },
+      async keys(prefix) { return [...m.keys()].filter((k) => k.startsWith(prefix || "")); },
+    };
+  }
+  function idbAdapter(dbName) {
+    let dbp = null;
+    function open() {
+      if (dbp) return dbp;
+      dbp = new Promise((res, rej) => {
+        const req = indexedDB.open(dbName || "yijeeb-vault", 1);
+        req.onupgradeneeded = () => req.result.createObjectStore("kv");
+        req.onsuccess = () => res(req.result);
+        req.onerror = () => rej(req.error);
+      });
+      return dbp;
+    }
+    async function tx(mode, fn) {
+      const db = await open();
+      return new Promise((res, rej) => {
+        const t = db.transaction("kv", mode);
+        const st = t.objectStore("kv");
+        const out = fn(st);
+        t.oncomplete = () => res(out && typeof out.result !== "undefined" ? out.result : out);
+        t.onerror = () => rej(t.error);
+      });
+    }
+    return {
+      async get(k) { return tx("readonly", (st) => st.get(k)); },
+      async put(k, v) { return tx("readwrite", (st) => { st.put(v, k); }); },
+      async del(k) { return tx("readwrite", (st) => { st.delete(k); }); },
+      async keys(prefix) {
+        const db = await open();
+        return new Promise((res, rej) => {
+          const t = db.transaction("kv", "readonly");
+          const req = t.objectStore("kv").getAllKeys();
+          req.onsuccess = () => res(req.result.filter((k) => k.startsWith(prefix || "")));
+          req.onerror = () => rej(req.error);
+        });
+      },
+    };
+  }
+  let storage = memoryAdapter();
+  function setStorage(adapter) { storage = adapter; }
+  function useIdb(dbName) { storage = idbAdapter(dbName); }
+
+  // —— ساعة قابلة للحقن (اختبارات التأخير التصاعدي)
+  let nowFn = () => Date.now();
+  function setClock(fn) { nowFn = fn; }
+
+  let masterKey = null; // CryptoKey — الذاكرة فقط
+
+  async function deriveWrapKey(pass, salt) {
+    const base = await crypto.subtle.importKey("raw", enc.encode(String(pass)), "PBKDF2", false, ["deriveKey"]);
+    return crypto.subtle.deriveKey(
+      { name: "PBKDF2", salt, iterations: PBKDF2_ITER, hash: "SHA-256" },
+      base,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+  }
+
+  // تفعيل الخزنة بعبارة (أول مرة) — تُنشئ مفتاحًا رئيسيًا وتغلّفه
+  async function enable(pass) {
+    if (typeof pass !== "string" || pass.length < 4) throw new Error("weak passphrase");
+    const meta = await storage.get(META_KEY);
+    if (meta && masterKey) return false; // مفعّلة ومفتوحة بالفعل
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const wrapKey = await deriveWrapKey(pass, salt);
+    const raw = crypto.getRandomValues(new Uint8Array(32));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const wrapped = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: enc.encode("vault:master") },
+      wrapKey, raw
+    );
+    await storage.put(META_KEY, {
+      v: 1, it: PBKDF2_ITER, salt: b64(salt), iv: b64(iv), wrapped: b64(wrapped),
+      failures: 0, nextAllowedAt: 0, createdAt: nowFn(),
+    });
+    masterKey = await crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+    return true;
+  }
+
+  async function isConfigured() { return !!(await storage.get(META_KEY)); }
+
+  // فتح بالعبارة — مع تأخير تصاعدي محفوظ عند الفشل
+  async function unlock(pass) {
+    const meta = await storage.get(META_KEY);
+    if (!meta) throw new Error("not configured");
+    if (masterKey) return true;
+    const until = meta.nextAllowedAt || 0;
+    if (nowFn() < until) {
+      const e = new Error("locked out");
+      e.until = until;
+      throw e;
+    }
+    let raw;
+    try {
+      const wrapKey = await deriveWrapKey(pass, unb64(meta.salt));
+      raw = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: unb64(meta.iv), additionalData: enc.encode("vault:master") },
+        wrapKey, unb64(meta.wrapped)
+      );
+    } catch {
+      const failures = (meta.failures || 0) + 1;
+      const next = nowFn() + BACKOFF_MS[Math.min(failures - 1, BACKOFF_MS.length - 1)];
+      await storage.put(META_KEY, { ...meta, failures, nextAllowedAt: next });
+      const e = new Error("bad passphrase");
+      e.failures = failures;
+      e.until = next;
+      throw e;
+    }
+    masterKey = await crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+    await storage.put(META_KEY, { ...meta, failures: 0, nextAllowedAt: 0, lastOpenedAt: nowFn() });
+    return true;
+  }
+
+  function lock() { masterKey = null; }
+  function isUnlocked() { return !!masterKey; }
+  async function blockedUntil() {
+    const meta = await storage.get(META_KEY);
+    return (meta && meta.nextAllowedAt) || 0;
+  }
+
+  async function put(name, obj) {
+    if (!masterKey) throw new Error("vault locked");
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: enc.encode(ITEM_PREFIX + name) },
+      masterKey, enc.encode(JSON.stringify(obj))
+    );
+    await storage.put(ITEM_PREFIX + name, { iv: b64(iv), ct: b64(ct) });
+    return true;
+  }
+
+  async function get(name) {
+    if (!masterKey) throw new Error("vault locked");
+    const rec = await storage.get(ITEM_PREFIX + name);
+    if (!rec) return null;
+    const pt = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: unb64(rec.iv), additionalData: enc.encode(ITEM_PREFIX + name) },
+      masterKey, unb64(rec.ct)
+    );
+    return JSON.parse(dec.decode(pt));
+  }
+
+  async function remove(name) { await storage.del(ITEM_PREFIX + name); return true; }
+
+  // أسماء البنود المخزنة (بالبادئة) — للترحيل/الاستعادة من app.js
+  async function listItems() {
+    const ks = await storage.keys(ITEM_PREFIX);
+    return ks.map((k) => k.slice(ITEM_PREFIX.length));
+  }
+
+  // مسح كامل (سلوك المسح المقصود — لا استرداد)
+  async function destroy() {
+    for (const k of await storage.keys("")) await storage.del(k);
+    masterKey = null;
+    return true;
+  }
+
+  return {
+    enable, unlock, lock, isUnlocked, isConfigured, blockedUntil,
+    put, get, remove, listItems, destroy,
+    setStorage, useIdb, setClock,
+    memoryAdapter,
+    PBKDF2_ITER, BACKOFF_MS, META_KEY, ITEM_PREFIX,
+  };
+});
