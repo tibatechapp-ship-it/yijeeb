@@ -1,6 +1,6 @@
 "use strict";
 /* ============================================================
-   اختبارات التقنية 3: رمز الأمان (3 كلمات — فكرة Logos)
+   اختبارات التقنية 3: رمز الأمان 3 كلمات (فكرة Logos) — مشتق من بصمة safetyNumber في الأساس
    القائمة: 256 كلمة عربية فريدة. الرمز: حتمي، متماثل للطرفين،
    يكشف MITM (مفتاح وسيط = رمز مختلف)، ومبني على مفاتيح ECDH حقيقية.
    ============================================================ */
@@ -30,9 +30,9 @@ test("القائمة: 256 كلمة فريدة، كلها قصيرة وغير ف�
 test("الرمز: 3 كلمات كلها من القائمة — حتمي ومتماثل للطرفين", async () => {
   const a = await genPub();
   const b = await genPub();
-  const w1 = await YijCrypto.safetyCode(a, b);
-  const w2 = await YijCrypto.safetyCode(a, b);
-  const w3 = await YijCrypto.safetyCode(b, a); // ترتيب معكوس — نفس الرمز
+  const w1 = await YijCrypto.safetyWords(a, b);
+  const w2 = await YijCrypto.safetyWords(a, b);
+  const w3 = await YijCrypto.safetyWords(b, a); // ترتيب معكوس — نفس الرمز
   assert.equal(w1.length, 3);
   for (const w of w1) assert.ok(YijWords.includes(w), "كلمة من القائمة: " + w);
   assert.deepEqual(w1, w2);
@@ -41,9 +41,9 @@ test("الرمز: 3 كلمات كلها من القائمة — حتمي ومت�
 
 test("الرمز: رفض المعاملات المفقودة والقائمة غير المتاحة", async () => {
   const a = await genPub();
-  await assert.rejects(() => YijCrypto.safetyCode(a, null));
-  await assert.rejects(() => YijCrypto.safetyCode(null, a));
-  await assert.rejects(() => YijCrypto.safetyCode(a, a, [])); // قائمة فارغة صريحة
+  await assert.rejects(() => YijCrypto.safetyWords(a, null));
+  await assert.rejects(() => YijCrypto.safetyWords(null, a));
+  await assert.rejects(() => YijCrypto.safetyWords(a, a, [])); // قائمة فارغة صريحة
 });
 
 /* ============ 3) كشف MITM — سيناريو حقيقي بمفاتيح ECDH ============ */
@@ -52,12 +52,12 @@ test("MITM: رمز أليس-بوب ≠ رمز أليس-الوسيط — الفر
   const bob = await genPub();
   const mallory = await genPub();
 
-  const safe = await YijCrypto.safetyCode(alice, bob);
-  const mitm = await YijCrypto.safetyCode(alice, mallory);
+  const safe = await YijCrypto.safetyWords(alice, bob);
+  const mitm = await YijCrypto.safetyWords(alice, mallory);
   assert.notDeepEqual(safe, mitm, "وسيط بصمة مختلفة → رمز مختلف");
 
   // كل طرف يحسب الرمز نفسه في الاتصال السليم
-  const fromBobSide = await YijCrypto.safetyCode(bob, alice);
+  const fromBobSide = await YijCrypto.safetyWords(bob, alice);
   assert.deepEqual(safe, fromBobSide, "أليس وبوب يريان نفس الكلمات الثلاث");
 });
 
@@ -66,7 +66,7 @@ test("التوزيع: مفاتيح متعددة تُنتج رموزًا متنو
   for (let i = 0; i < 40; i++) {
     const a = await genPub();
     const b = await genPub();
-    const w = await YijCrypto.safetyCode(a, b);
+    const w = await YijCrypto.safetyWords(a, b);
     seen.add(w.join("·"));
   }
   assert.ok(seen.size > 35, "رموز مختلفة: " + seen.size + "/40");

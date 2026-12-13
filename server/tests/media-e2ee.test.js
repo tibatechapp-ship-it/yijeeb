@@ -27,8 +27,8 @@ function frame(bytes, extra = {}) {
 test("ECDH الخام: الطرفان يشتقان نفس السر (أساس التشفير المتبادل)", async () => {
   const alice = await genKeypair();
   const bob = await genKeypair();
-  const s1 = await YijCrypto.deriveRawShared(alice.privateKey, bob.publicKey);
-  const s2 = await YijCrypto.deriveRawShared(bob.privateKey, alice.publicKey);
+  const s1 = await YijCrypto.deriveSharedBits(alice.privateKey, bob.publicKey);
+  const s2 = await YijCrypto.deriveSharedBits(bob.privateKey, alice.publicKey);
   assert.equal(s1, s2);
   globalThis.__shared = s1;
 });
