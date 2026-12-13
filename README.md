@@ -9,7 +9,7 @@
 تطبيق دردشة عربي خفيف وسريع: شات نصي وصوتي، رسائل صوتية، ومكالمات فيديو — بلا بطء وبلا إعلانات.
 
 [![Landing](https://img.shields.io/badge/Landing-yijeeb.vercel.app-0D9488?style=for-the-badge&logo=vercel)](https://yijeeb.vercel.app)
-[![Tests](https://img.shields.io/badge/Tests-137%2F137%20%E2%9C%93-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-الاختبارات)
+[![Tests](https://img.shields.io/badge/Tests-232%2F232%20%E2%9C%93-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-الاختبارات)
 [![E2E](https://img.shields.io/badge/E2E-Playwright-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-الاختبارات)
 [![SAST](https://img.shields.io/badge/SAST-CodeQL-5EEAD4?style=for-the-badge&labelColor=0F766E)](.github/workflows/codeql.yml)
 [![License](https://img.shields.io/badge/License-Proprietary-042F2E?style=for-the-badge)](LICENSE)
@@ -205,8 +205,7 @@ JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('he
 
 ## الاختبارات
 
-**الخادم والوكلاء**: **137/137** ✓ — `npm test` في `server/`: 51 اختبار وكلاء (منها الجدولة الكاملة) + 67 اختبار خادمًا (منها **Double Ratchet 17**: تدوير الجذر، خارج الترتيب، سقوف التخطي، عبث النص/الترويسة/AAD، خيوط متعددة الأجهزة) (جلسات/2FA 8، ترقيم 4، نسخ 3، قصص E2EE 4، مراقبة 1، TURN الدوري 4، إدارة الأجهزة 10 ومنها **سقف الأجهزة بالتطريد**، **نقل المفاتيح بين الأجهزة 10 بـ WebCrypto حقيقي**، **TWA/assetlinks 6 ومنها انحدار `namespace: android_app`**).
-
+**الخادم والوكلاء**: **232/232** ✓ — `npm test` في `server/`: 51 اختبار وكلاء + **148 اختبار خادمًا** — منها مجموعة **Zero Metadata الجديدة 52**: إبهام التاريخ (توزيع منتظم)، الحشو بفئات ومتعدد المستويات (512B/1K/4K/16K)، رموز التوجيه المعتمة (Gift Wrap) على خادم حي، الإشعارات المجمعة، القواعد المحلية، النسخة الاحتياطية المشفرة (تصدير/استيراد بدورة WebCrypto كاملة)، وDouble Ratchet 17 (تدوير الجذر، خارج الترتيب، سقوف التخطي، عبث النص/الترويسة/AAD، خيوط متعددة الأجهزة)
 **E2E متصفح**: Playwright/Chromium — تسجيل + رمز استعادة + قائمة الجلسات والأجهزة المرتبطة + **نقل مفاتيح الحساب بين متصفحين حقيقيين دون أي مطالبة** + تفعيل 2FA برمز TOTP + رقم الأمان/QR + وكلاء الخادم. **دخان HTTP**: 6/6 (قصص الجمهور المغلق + عدم تسريب المفاتيح، زوالية، إبطال الجلسة، CSP، `sw.js`).
 
 ## نقاط حرجة
@@ -216,6 +215,8 @@ JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('he
 - **حذف العضو = تدوير المفتاح** — المُزال لا يقرأ ما بعده
 
 ## خطة التطوير
+
+**مجموعة Zero Metadata (F4) مكتملة** (2026-12-13): إبهام التاريخ، إخفاء النوع، الحشو بفئات ومتعدد المستويات، Gift Wrap برموز توجيه معتمة، إعادة اتصال متينة بصندوق صادر وACK وdedupe، التمييز/التجاهل المحلي المشفر، الرد التلقائي، الإشعارات المجمعة، النسخة الاحتياطية المشفرة، الروابط المباشرة، PiP وWake Lock — التفاصيل في [docs/roadmap.md](docs/roadmap.md §0.3) والتصاميم المعمارية المتبقية في [docs/design-f5-f6.md](docs/design-f5-f6.md).
 
 | المرحلة | المحتوى | الحالة |
 |---------|---------|--------|

@@ -343,6 +343,65 @@ app.get("/api/conversations/:id/key-state", authRequired, (req, res) => {
   });
 });
 
+// ===== F4-ت15: النسخ الاحتياطي المشفر (تصدير/استيراد بيانات المستخدم) =====
+// الخادم يرجع سجل المستخدم (نصوص معتمة E2EE كما هي)؛ العميل يشفر الملف بعبارة
+// PBKDF2-SHA256 600k + AES-GCM قبل حفظه — لا يرى الخادم العبارة ولا الملف المشفر.
+// الاستيراد أرشيفي: محادثات جديدة يملكها المستورد، الرسائل بنصوصها المعتمة وسلاسلها الزمنية المضببة.
+app.get("/api/backup/export", authRequired, (req, res) => {
+  const convs = stmts.convList.all(req.user.id, req.user.id, req.user.id, req.user.id, req.user.id);
+  const out = [];
+  for (const c of convs.slice(0, 50)) {
+    const hist = getHistory(c.id, 5000, null);
+    out.push({
+      type: c.type, name: c.name, keyVersion: c.keyVersion,
+      messages: hist.messages.map((m) => ({
+        type: m.type, ciphertext: m.ciphertext, iv: m.iv, time: m.time, key_version: m.key_version,
+      })),
+    });
+  }
+  res.json({
+    v: 1, exportedAt: Date.now(),
+    user: { username: req.user.username, public_key: req.user.public_key, address: req.user.address },
+    conversations: out,
+  });
+});
+
+app.post("/api/backup/import", authRequired, (req, res) => {
+  const { conversations } = req.body || {};
+  if (!Array.isArray(conversations) || !conversations.length) return res.status(400).json({ error: "conversations required" });
+  if (conversations.length > 50) return res.status(400).json({ error: "too many conversations (max 50)" });
+  let total = 0;
+  for (const c of conversations) total += Array.isArray(c && c.messages) ? c.messages.length : 0;
+  if (total > 5000) return res.status(400).json({ error: "too many messages (max 5000)" });
+
+  const created = [];
+  db.exec("BEGIN");
+  try {
+    for (const c of conversations.slice(0, 50)) {
+      const type = ["dm", "group", "channel"].includes(c && c.type) ? c.type : "group";
+      const name = typeof (c && c.name) === "string" ? c.name.slice(0, 80) : null;
+      const info = stmts.insertConv.run(type, name, req.user.id, Date.now());
+      const cid = info.lastInsertRowid;
+      stmts.addMember.run(cid, req.user.id, "owner", Date.now());
+      const msgs = Array.isArray(c.messages) ? c.messages : [];
+      let n = 0;
+      for (const m of msgs) {
+        if (!m || typeof m.ciphertext !== "string" || !m.ciphertext || typeof m.iv !== "string" || !m.iv) continue;
+        const time = Number.isInteger(m.time) && m.time > 0 ? m.time : Date.now();
+        const mtype = ["text", "file", "voice"].includes(m.type) ? m.type : "text";
+        stmts.insertMessage.run(cid, req.user.id, mtype, m.ciphertext.slice(0, 100000), m.iv.slice(0, 1000), 0, time, Number.isInteger(m.key_version) ? m.key_version : 1, null, null);
+        n++;
+      }
+      created.push({ id: cid, type, name, messages: n });
+    }
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    return res.status(500).json({ error: "import failed" });
+  }
+  res.json({ ok: true, created: created.length, conversations: created });
+});
+
 // ===== Stories =====
 app.post("/api/stories", authRequired, (req, res) => {
   const { ciphertext, iv, type, wrapped } = req.body || {};

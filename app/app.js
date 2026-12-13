@@ -633,7 +633,28 @@ async function enterApp() {
   await loadConversations();
   // WS-3.2b: بعد الدخول نغلّف مفاتيح الحساب لأي أجهزة جديدة سجّلت للمالك
   await syncDeviceKeys();
+  await handleDeepLink().catch(() => {});
 }
+
+// F4-ت27: فتح محادثة من رابط مشارك مباشر /?c=<رمز التوجيه> — العضوية مفروضة بالرمز
+async function handleDeepLink() {
+  try {
+    const q = new URLSearchParams(location.search);
+    const tk = q.get("c");
+    if (!tk) return;
+    const conv = state.convs.find((c) => c.token === tk);
+    if (conv) await openConversation(conv);
+    history.replaceState(null, "", location.pathname);
+  } catch { /* رابط غير صالح — الدخول العادي */ }
+}
+// F4-ت27: نسخ رابط المحادثة للمشاركة
+const copyLinkBtn = $("copy-link");
+if (copyLinkBtn) copyLinkBtn.addEventListener("click", () => {
+  const conv = state.activeConv;
+  if (!conv || !conv.token) return;
+  navigator.clipboard.writeText(location.origin + "/?c=" + conv.token);
+  flashStatus(t("linkCopied"));
+});
 
 function leaveApp() {
   endCall(false);
@@ -879,7 +900,43 @@ function connectSocket() {
     enrichSender(msg, env);
     renderEnvelope(msg, env);
     markRead();
+    autoReplyMaybe(msg, env, conv).catch(() => {});
   });
+
+  // F4-ت26: الرد التلقائي — عميل خالص، لا يُخبر الخادم بحالة المشغول أبدًا
+  async function autoReplyMaybe(msg, env, conv) {
+    try {
+      if (!env || !env.x || msg.mine) return;
+      if (typeof YijLocalRules === "undefined" || !rulesLoaded) return;
+      const rs = rulesState;
+      if (!rs.busy) return;
+      const win = YijLocalRules.parseWindow(rs.busyHours || "");
+      const minutes = new Date().getHours() * 60 + new Date().getMinutes();
+      const lastMap = JSON.parse(localStorage.getItem("yijeeb_autoreply_last") || "{}");
+      const decision = YijLocalRules.autoReplyDecision({
+        busy: rs.busy,
+        senderId: msg.senderId,
+        senderName: msg.senderName,
+        exceptions: rs.busyExceptions || [],
+        withinSchedule: YijLocalRules.withinWindow(minutes, win),
+        lastSentAt: lastMap[conv.id] || 0,
+        cooldownMs: 5 * 60 * 1000,
+      });
+      if (!decision) return;
+      const key = conv.type === "dm" && conv.peerPublicKey
+        ? await YijCrypto.deriveShared(state.myKeys.privateKey, conv.peerPublicKey)
+        : null;
+      if (!key) return;
+      lastMap[conv.id] = Date.now();
+      localStorage.setItem("yijeeb_autoreply_last", JSON.stringify(lastMap));
+      const replyEnv = { k: "text", x: rs.busyText || "أنا مشغول حاليًا — سأجيبك لاحقًا.", f: state.user.id };
+      const padded = YijCrypto.padToBucket(JSON.stringify(replyEnv), YijCrypto.PADDING_BUCKETS, 0).container;
+      const { ciphertext, iv } = await YijCrypto.encrypt(key, padded, null);
+      const wire = { localId: newLocalId(), ciphertext, iv, type: "text", ts: YijCrypto.obfuscateTs(Date.now()), key_version: 1 };
+      if (conv.token) wire.tk = conv.token; else wire.conversationId = conv.id;
+      await emitWithOutbox(wire);
+    } catch { /* الرد التلقائي اختياري — فشله لا يمنع الاستقبال */ }
+  }
 
   // F4-ت4: حل محادثة الوارد برمز التوجيه أو بالمعرف (توافق ترحيلي)
   function resolveIncomingConv(msg) {
@@ -1062,6 +1119,8 @@ async function openConversation(conv) {
   $("call-video").classList.toggle("hidden", conv.type !== "dm");
   // P0-1: رقم الأمان/QR للمحادثات الخاصة
   $("safety-btn").classList.toggle("hidden", conv.type !== "dm");
+  // F4-ت27: زر نسخ الرابط — للمحادثات ذات رمز توجيه
+  $("copy-link").classList.toggle("hidden", !conv.token);
   $("messages").innerHTML = "";
   $("typing").textContent = "";
   $("load-older").classList.add("hidden");
@@ -1215,6 +1274,27 @@ function appendText(m, env, prepend = false) {
   }
   addQuote(div, env);
   const span = document.createElement("span"); span.className = "text"; span.textContent = env.x || "";
+  // F4-ت6: التمييز/التجاهل — قواعد محلية خالصة، لا تعبر الخادم
+  if (!mine && typeof YijLocalRules !== "undefined" && rulesLoaded) {
+    const hitIgnore = YijLocalRules.matchKeyword(env.x || "", rulesState.ignores);
+    const userIgn = YijLocalRules.isUserIgnored(m.senderId, m.senderName, rulesState.ignores && rulesState.ignoreUsers);
+    if (hitIgnore || userIgn) {
+      const mute = document.createElement("span");
+      mute.className = "text muted-msg";
+      mute.textContent = t("mutedMsg");
+      mute.style.cursor = "pointer"; mute.style.opacity = "0.55";
+      let revealed = false;
+      mute.addEventListener("click", () => {
+        revealed = !revealed;
+        if (revealed) { mute.replaceWith(span); div.classList.add("muted-revealed"); }
+        else { span.replaceWith(mute); }
+      });
+      span.replaceWith(mute);
+    } else {
+      const hitMention = YijLocalRules.matchKeyword(env.x || "", rulesState.mentions);
+      if (hitMention) span.classList.add("mention-hit");
+    }
+  }
   const small = document.createElement("small");
   small.textContent = fmtTime(m.time) + (m.edited_at ? " • " + t("edited") : "") + (mine ? " ✓" : "");
   div.append(span, small);
@@ -1664,6 +1744,7 @@ $("settings-btn").addEventListener("click", () => {
   $("theme-select").value = document.documentElement.dataset.theme || "dark";
   updateLockUi();
   updateAddressUi();
+  initRulesUI().catch(() => {});
   $("settings-modal").classList.remove("hidden");
   loadSecurityPanel();
 });
@@ -1684,6 +1765,149 @@ if (copyAddrBtn) copyAddrBtn.addEventListener("click", () => {
   copyAddrBtn.textContent = t("addrCopied");
   setTimeout(() => (copyAddrBtn.textContent = t("addrCopy")), 1500);
 });
+
+// ===== F4-ت6 + ت26: القواعد المحلية المشفرة + وضع المشغول =====
+// مفتاح عشوائي للجهاز في IndexedDB (لا يغادر المتصفح) يشفّر القواعد — لا يعبر
+// أي حقل منها إلى الخادم حفاظًا على الميتاداتا.
+let rulesState = { mentions: [], ignores: [], busy: false, busyText: "", busyHours: "", busyExceptions: [], jitter: false };
+let rulesLoaded = false;
+async function rulesKeyPass() {
+  let pass = null;
+  try { pass = await idbGet("rulesKeyPass"); } catch { /* */ }
+  if (!pass) {
+    pass = YijCrypto.b64(crypto.getRandomValues(new Uint8Array(32)));
+    await idbPut("rulesKeyPass", pass);
+  }
+  return pass;
+}
+async function loadLocalRules() {
+  if (rulesLoaded) return rulesState;
+  try {
+    const blob = await idbGet("rulesBlob");
+    if (blob && blob.encrypted) {
+      const pass = await rulesKeyPass();
+      const key = await YijCrypto.derivePasswordKey(pass, blob.salt, blob.iterations || 600000);
+      rulesState = { ...rulesState, ...(await YijCrypto.decryptJson(key, blob)) };
+    } else {
+      // توافق: إعدادات بلا تشفير من نسخة سابقة — تُشفَّر عند أول حفظ
+      try {
+        const raw = localStorage.getItem("yijeeb_rules");
+        if (raw) rulesState = { ...rulesState, ...JSON.parse(raw) };
+      } catch { /* */ }
+    }
+  } catch { /* قواعد مفقودة = افتراضيات */ }
+  rulesLoaded = true;
+  return rulesState;
+}
+async function saveLocalRules(next) {
+  rulesState = { ...rulesState, ...next };
+  const pass = await rulesKeyPass();
+  const saltB64 = YijCrypto.b64(crypto.getRandomValues(new Uint8Array(16)));
+  const key = await YijCrypto.derivePasswordKey(pass, saltB64, 600000);
+  const payload = await YijCrypto.encryptJson(key, rulesState);
+  await idbPut("rulesBlob", { encrypted: true, salt: saltB64, iterations: 600000, ...payload });
+}
+async function initRulesUI() {
+  const rs = await loadLocalRules();
+  const mEl = $("mentions-rules"), iEl = $("ignores-rules"), bEl = $("busy-toggle"),
+        tEl = $("busy-text"), hEl = $("busy-hours"), xEl = $("busy-exceptions"), jEl = $("jitter-toggle");
+  if (mEl) mEl.value = rs.mentions.join(", ");
+  if (iEl) iEl.value = rs.ignores.join(", ");
+  if (bEl) bEl.checked = !!rs.busy;
+  if (tEl) tEl.value = rs.busyText || "";
+  if (hEl) hEl.value = rs.busyHours || "";
+  if (xEl) xEl.value = (rs.busyExceptions || []).join(", ");
+  if (jEl) jEl.checked = localStorage.getItem("yijeeb_jitter") === "1";
+}
+const saveRulesDebounced = (() => {
+  let t = null;
+  return () => {
+    clearTimeout(t);
+    t = setTimeout(async () => {
+      try {
+        await saveLocalRules({
+          mentions: (typeof YijLocalRules !== "undefined" ? YijLocalRules.parseKeywords($("mentions-rules").value) : []),
+          ignores: (typeof YijLocalRules !== "undefined" ? YijLocalRules.parseKeywords($("ignores-rules").value) : []),
+        });
+        $("rules-status").textContent = t("rulesSaved");
+      } catch { $("rules-status").textContent = "✗"; }
+    }, 600);
+  };
+})();
+["mentions-rules", "ignores-rules"].forEach((id) => {
+  const el = $(id);
+  if (el) el.addEventListener("input", saveRulesDebounced);
+});
+const jitterToggle = $("jitter-toggle");
+if (jitterToggle) jitterToggle.addEventListener("change", () => {
+  localStorage.setItem("yijeeb_jitter", jitterToggle.checked ? "1" : "0");
+});
+const busyToggle = $("busy-toggle");
+if (busyToggle) busyToggle.addEventListener("change", saveBusySettings);
+["busy-text", "busy-hours", "busy-exceptions"].forEach((id) => {
+  const el = $(id);
+  if (el) el.addEventListener("input", saveBusySettings);
+});
+async function saveBusySettings() {
+  try {
+    const hours = $("busy-hours").value.trim();
+    if (hours && typeof YijLocalRules !== "undefined" && !YijLocalRules.parseWindow(hours)) {
+      $("busy-status").textContent = t("busyHoursBad");
+      return;
+    }
+    await saveLocalRules({
+      busy: $("busy-toggle").checked,
+      busyText: $("busy-text").value.trim().slice(0, 300),
+      busyHours: hours,
+      busyExceptions: (typeof YijLocalRules !== "undefined" ? YijLocalRules.parseKeywords($("busy-exceptions").value) : []),
+    });
+    $("busy-status").textContent = t("busySaved");
+  } catch { $("busy-status").textContent = "✗"; }
+}
+
+// ===== F4-ت15: النسخة الاحتياطية المشفرة (تصدير/استيراد) =====
+const backupExportBtn = $("backup-export-btn");
+if (backupExportBtn) backupExportBtn.addEventListener("click", async () => {
+  const pass = prompt(t("backupPass"));
+  if (!pass) return;
+  $("backup-status").textContent = "…";
+  try {
+    const raw = await api("/api/backup/export");
+    // تشفير محلي بعبارة المستخدم: PBKDF2-SHA256 600k + AES-GCM (نمط T1)
+    const encrypted = await YijCrypto.createKeyBackup(pass, raw);
+    const blob = new Blob([JSON.stringify({ format: "yijeeb-backup", v: 1, ...encrypted })], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "yijeeb-backup-" + new Date().toISOString().slice(0, 10) + ".json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+    $("backup-status").textContent = t("backupDone");
+  } catch (e) { $("backup-status").textContent = "✗ " + (e && e.message || ""); }
+});
+const backupImportBtn = $("backup-import-btn");
+const backupFileInput = $("backup-file");
+if (backupImportBtn && backupFileInput) {
+  backupImportBtn.addEventListener("click", () => backupFileInput.click());
+  backupFileInput.addEventListener("change", async () => {
+    const file = backupFileInput.files && backupFileInput.files[0];
+    backupFileInput.value = "";
+    if (!file) return;
+    const pass = prompt(t("backupImportPass"));
+    if (!pass) return;
+    $("backup-status").textContent = "…";
+    try {
+      const blob = JSON.parse(await file.text());
+      const payload = await YijCrypto.restoreFromBackup(pass, blob);
+      if (!payload || !Array.isArray(payload.conversations)) throw new Error("bad payload");
+      const r = await api("/api/backup/import", { method: "POST", body: JSON.stringify({ conversations: payload.conversations }) });
+      if (!r || r.error) throw new Error(r && r.error || "import failed");
+      await loadConversations();
+      $("backup-status").textContent = t("backupImported") + ` (${r.created})`;
+    } catch (e) {
+      $("backup-status").textContent = t("backupBad") + (/passphrase| OperationError|bad/i.test(e && e.message || "") ? "" : " — " + (e && e.message || ""));
+    }
+  });
+}
 
 // التقنية 1: أزرار قفل الهوية المحلية
 const lockEnableBtn = $("lock-enable-btn");
@@ -1774,6 +1998,19 @@ async function getIceServers() {
 }
 const call = { pc: null, role: null, peerId: 0, video: false, local: null, pendingOffer: null,
   ringT: null, audioCtx: null, durT: null, timeout: null, accepted: false, connected: false };
+// F4-ت28: إبقاء الشاشة مضاءة أثناء المكالمة (Screen Wake Lock API)
+let wakeLockSentinel = null;
+async function acquireWakeLock() {
+  try {
+    if (navigator.wakeLock && !wakeLockSentinel) {
+      wakeLockSentinel = await navigator.wakeLock.request("screen");
+      wakeLockSentinel.addEventListener("release", () => { wakeLockSentinel = null; });
+    }
+  } catch { /* غير مدعوم */ }
+}
+function releaseWakeLock() {
+  try { if (wakeLockSentinel) { wakeLockSentinel.release().catch(() => {}); wakeLockSentinel = null; } } catch { /* */ }
+}
 
 function showCallUI(mode, name, statusKey) {
   $("call-ui").classList.remove("hidden");
@@ -1823,7 +2060,17 @@ function newPC(iceServers) {
   pc.onicecandidate = (e) => {
     if (e.candidate) state.socket.emit("call:ice", { to: call.peerId, candidate: e.candidate.toJSON() });
   };
-  pc.ontrack = (e) => { $("remote-video").srcObject = e.streams[0]; };
+  pc.ontrack = (e) => {
+    $("remote-video").srcObject = e.streams[0];
+    // F4-ت28: PiP تلقائي للفيديو الوارد أثناء المكالمة (إن دعمه المتصفح)
+    try {
+      const v = $("remote-video");
+      if (document.pictureInPictureEnabled && !document.pictureInPictureElement
+          && e.streams[0] && e.streams[0].getVideoTracks().length) {
+        if (v.requestPictureInPicture) v.requestPictureInPicture().catch(() => {});
+      }
+    } catch { /* PiP غير مدعوم */ }
+  };
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === "connected") onCallConnected();
     else if (pc.connectionState === "failed") { endCallLocal(); flashStatus(t("callFailed")); }
@@ -1917,6 +2164,7 @@ async function onCallIce({ from, candidate }) {
 function onCallConnected() {
   if (!call.pc || call.connected) return;
   call.connected = true;
+  acquireWakeLock().catch(() => {}); // F4-ت28: إبقاء الشاشة مضاءة أثناء المكالمة
   stopRing(); clearTimeout(call.timeout);
   showCallUI("active", $("call-name").textContent);
   let s = 0;
@@ -1935,6 +2183,7 @@ function resetCall() {
   call.pc = null; call.role = null; call.peerId = 0; call.video = false;
   call.local = null; call.pendingOffer = null; call.accepted = false; call.connected = false;
   mediaE2EE = null; // التقنية 4: تفريغ مفاتيح الوسائط عند الإنهاء
+  releaseWakeLock(); // F4-ت28: تحرير قفل الشاشة عند إنهاء المكالمة
   $("call-ui").classList.add("hidden");
   $("call-ui").classList.remove("active");
   $("remote-video").srcObject = null;
