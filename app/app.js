@@ -34,6 +34,8 @@ window.state = new Proxy({}, {
 });
 // علم جاهزية بلا بيانات حساسة — لاختبارات E2E
 window.__ready = { conv: false, key: false, socket: false };
+// F4-ت4: خريطة أعضاء المجموعات (معرف → اسم) لعرض المرسل من داخل الحمولة المشفرة
+state.membersMap = state.membersMap || {};
 applyI18n(state.locale);
 document.documentElement.dataset.theme = localStorage.getItem("yijeeb_theme") || "dark";
 
@@ -63,6 +65,65 @@ async function idbGet(key) {
     };
     req.onerror = () => rej(req.error);
   });
+}
+
+// ===== F4-ت5: صندوق صادر متين (IndexedDB) + ACK خادمي + إعادة إرسال عند العودة =====
+// كل رسالة تُسجّل قبل الإرسال؛ يُحذف منها عند وصول ACK بمعرف الخادم؛ عند القطع
+// تُدار إعادة الاتصال بتراجع مضاعف مع عشوائية (Socket.IO)، وعند العودة يُعاد إرسال
+// غير المؤكد ثم تُجلب ما فات خلال الانقطاع (تحديث المحادثة النشطة والقائمة).
+function newLocalId() {
+  return (crypto.randomUUID ? crypto.randomUUID() : "l" + Date.now().toString(36) + Math.random().toString(36).slice(2, 12));
+}
+async function outboxAll() {
+  try { return (await idbGet("outbox")) || []; } catch { return []; }
+}
+async function outboxSave(list) {
+  try { await idbPut("outbox", list); } catch { /* الصندوق اختياري — الإرسال لا يتوقف عنه */ }
+}
+async function outboxAdd(entry) {
+  const list = await outboxAll();
+  list.push(entry);
+  await outboxSave(list);
+}
+async function outboxRemove(localId) {
+  const list = (await outboxAll()).filter((e) => e.localId !== localId);
+  await outboxSave(list);
+}
+let outboxFlushing = false;
+async function flushOutbox() {
+  if (outboxFlushing || !state.socket || !state.socket.connected) return;
+  outboxFlushing = true;
+  try {
+    const list = await outboxAll();
+    const keep = [];
+    // إرسال متتابع بمسافة صغيرة — احترام حد المعدل الخادمي (20/10ث)
+    for (const e of list) {
+      if (!state.socket.connected) { keep.push(e); continue; }
+      e.tries = (e.tries || 0) + 1;
+      if (e.tries > 8) continue; // استسلام بعد 8 محاولات — مرفوضة حتميًا (مفتاح قديم مثلًا)
+      state.socket.emit("message", e.payload);
+      keep.push(e);
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    await outboxSave(keep); // المرسلة تبقى حتى ACK — إعادة الإرسال مكررة-آمنة (dedupe خادمي)
+  } finally {
+    outboxFlushing = false;
+  }
+}
+// F4-ت7: تأخير إرسال عشوائي اختياري (0–2 ث) خلف إعداد المستخدم — يكسر الارتباط الزمني
+function sendJitterMs() {
+  return localStorage.getItem("yijeeb_jitter") === "1" ? Math.floor(Math.random() * 2000) : 0;
+}
+// إرسال رسالة عبر الصندوق: تسجيل ← تأخير اختياري ← إرسال
+async function emitWithOutbox(payload) {
+  const entry = { localId: payload.localId, payload, createdAt: Date.now(), tries: 0 };
+  await outboxAdd(entry);
+  const wait = sendJitterMs();
+  const send = () => {
+    if (state.socket && state.socket.connected) state.socket.emit("message", payload);
+    // غير متصل؟ يبقى في الصندوق ويُعاد إرساله عند العودة (flushOutbox)
+  };
+  if (wait) setTimeout(send, wait); else send();
 }
 
 // ===== التقنية 1: قفل الهوية المحلية (تشفير التخزين المحلي) =====
@@ -240,7 +301,7 @@ async function openOwnRatchet(m, wire) {
     const hit = log.find((e) => e.t === wire.t && e.n === wire.rh.n && e.dh === wire.rh.dh);
     if (!hit) return null;
     const pt = await YijRatchet.decryptWithStoredMk(hit.mk, wire.ct, wire.iv, String(conv.id), wire.rh);
-    return JSON.parse(pt);
+    return parseEnvPlaintext(pt);
   } catch (e) {
     console.warn("own ratchet decrypt failed:", e && e.message);
     return null;
@@ -262,6 +323,12 @@ function recvLogPush(convId, entry) {
   } catch { /* سجل اختياري */ }
 }
 
+// F4-ت3: فك حاوية الحشو إن وُجدت — رسائل ما قبل F4 تُعاد كما هي (توافق تاريخي)
+function parseEnvPlaintext(pt) {
+  if (YijCrypto.isPaddedContainer(pt)) return JSON.parse(YijCrypto.unpadFromBucket(pt));
+  return JSON.parse(pt);
+}
+
 async function openRatchet(m, wire) {
   const conv = state.activeConv;
   if (!conv || conv.type !== "dm" || !state.myKeys || typeof YijRatchet === "undefined") return null;
@@ -271,7 +338,7 @@ async function openRatchet(m, wire) {
     const hit = recvLogGet(conv.id).find((e) => e.t === wire.t && e.n === wire.rh.n && e.dh === wire.rh.dh);
     if (hit) {
       const pt = await YijRatchet.decryptWithStoredMk(hit.mk, wire.ct, wire.iv, String(conv.id), wire.rh);
-      return JSON.parse(pt);
+      return parseEnvPlaintext(pt);
     }
     const sk = await ratchetSKFor(conv);
     let st = YijRatchet.loadState(conv.id, wire.t);
@@ -282,7 +349,7 @@ async function openRatchet(m, wire) {
     const pt = await YijRatchet.ratchetDecrypt(st, wire.t, wire.rh, wire.ct, wire.iv, String(conv.id), out);
     YijRatchet.saveState(conv.id, wire.t, st);
     if (out.mk) recvLogPush(conv.id, { t: wire.t, n: wire.rh.n, dh: wire.rh.dh, mk: out.mk });
-    return JSON.parse(pt);
+    return parseEnvPlaintext(pt);
   } catch (e) {
     console.warn("ratchet decrypt failed:", e && e.message);
     return null;
@@ -294,6 +361,10 @@ async function openRatchet(m, wire) {
 function legacyAad(m) {
   const conv = state.activeConv;
   if (!conv || !state.user) return null;
+  // F4-ت4: رسالة موجّهة برمز معتم — AAD الهدية (snd غير متاح على الطريق أصلًا)
+  if (m.tk || m.gift) {
+    return "yijeeb-gw|conv:" + conv.id + "|kv:" + (m.keyVersion != null ? m.keyVersion : 1);
+  }
   const parts = [
     "conv:" + conv.id,
     "snd:" + (m.senderId != null ? m.senderId : ""),
@@ -305,28 +376,31 @@ function legacyAad(m) {
 
 async function sealEnvelope(obj, type = "text") {
   const conv = state.activeConv;
+  // F4-ت3/ت7: الحشو على النص الصريح قبل التشفير — دلو حسب النوع (نص 512B، وسائط 16K)
+  const kindIdx = (obj && (obj.k === "voice" || obj.k === "file")) ? YijCrypto.PADDING_BUCKETS.length - 1 : 0;
+  const padded = YijCrypto.padToBucket(JSON.stringify(obj), YijCrypto.PADDING_BUCKETS, kindIdx).container;
   if (state.ratchetReady && conv && conv.type === "dm") {
     try {
-      const sealed = await sealRatchet(conv, obj);
+      const sealed = await sealRatchet(conv, padded);
       if (sealed) return sealed;
     } catch (e) {
       // فشل الرتشة لا يمنع الإرسال — سقوط آمن للمسار الثابت
       console.warn("ratchet seal failed, legacy fallback:", e && e.message);
     }
   }
+  // F4-ت4: محادثة برمز توجيه → مظروف الهدية: AAD بلا معرف المرسل ولا النوع
   const aad = conv && state.user
-    ? "yijeeb-v2|conv:" + conv.id + "|snd:" + state.user.id + "|kv:" + (conv.type === "dm" ? 1 : (state.activeKeyVersion || 1)) + "|t:" + type
+    ? (conv.token
+      ? "yijeeb-gw|conv:" + conv.id + "|kv:" + (conv.type === "dm" ? 1 : (state.activeKeyVersion || 1))
+      : "yijeeb-v2|conv:" + conv.id + "|snd:" + state.user.id + "|kv:" + (conv.type === "dm" ? 1 : (state.activeKeyVersion || 1)) + "|t:" + type)
     : null;
-  return YijCrypto.encrypt(state.activeKey, JSON.stringify(obj), aad);
+  return YijCrypto.encrypt(state.activeKey, padded, aad);
 }
 async function openEnvelope(m) {
   if (state.envCache.has(m.id)) return state.envCache.get(m.id);
-  // WS-3.4: نميّز رسائل الرتشة دون أي فك — حقل النص المعتم هو base64(JSON{v:2})
   try {
     const outer = JSON.parse(new TextDecoder().decode(YijCrypto.unb64(m.ciphertext)));
     if (outer && outer.v === 2 && outer.w && outer.w.rh) {
-      // رسالتي أنا → سجل المرسل المحلي؛ رسالة الطرف → حالة الرتشة.
-      // التمييز بمعرّف الخيط نفسه (t = جهازي) يحمي من صدى التعديلات (بلا senderId)
       // الذي كان سيخطو رتشة جهاز الطرف خطأً فيُفسد جلستها.
       const isMine = (m.senderId != null && state.user && m.senderId === state.user.id) || outer.w.t === myThreadId();
       const env = isMine ? await openOwnRatchet(m, outer.w) : await openRatchet(m, outer.w);
@@ -338,14 +412,14 @@ async function openEnvelope(m) {
   // WS-X: رسائل جديدة مربوطة بـ AAD — القديمة تُفك بلا AAD (توافق تاريخي)
   const aad = legacyAad(m);
   try {
-    const env = JSON.parse(await YijCrypto.decrypt(state.activeKey, m.ciphertext, m.iv, aad));
+    const env = parseEnvPlaintext(await YijCrypto.decrypt(state.activeKey, m.ciphertext, m.iv, aad));
     state.envCache.set(m.id, env);
     return env;
   } catch {
     if (!aad) return null;
   }
   try {
-    const env = JSON.parse(await YijCrypto.decrypt(state.activeKey, m.ciphertext, m.iv));
+    const env = parseEnvPlaintext(await YijCrypto.decrypt(state.activeKey, m.ciphertext, m.iv));
     state.envCache.set(m.id, env);
     return env;
   } catch { return null; }
@@ -765,9 +839,21 @@ function renderSessions(box, sessions) {
 // ===== SOCKET =====
 function connectSocket() {
   if (state.socket) state.socket.disconnect();
-  state.socket = io({ auth: { token: state.token } });
+  state.socket = io({
+    auth: { token: state.token },
+    // F4-ت5: تراجع مضاعف مع عشوائية (jitter) — لا عاصفة اتصال عند انقطاع الشبكة
+    reconnectionDelay: 1000,
+    reconnectionDelayMax: 15000,
+    randomizationFactor: 0.5,
+  });
 
-  state.socket.on("connect", () => { $("status").textContent = t("connected"); window.__ready.socket = true; });
+  state.socket.on("connect", async () => {
+    $("status").textContent = t("connected");
+    window.__ready.socket = true;
+    // F4-ت5: عند العودة — إعادة إرسال غير المؤكد ثم جلب ما فات خلال الانقطاع
+    flushOutbox().catch(() => {});
+    refreshMissed().catch(() => {});
+  });
   state.socket.on("connect_error", (err) => {
     if (err.message === "unauthorized") leaveApp();
     else $("status").textContent = t("connErr");
@@ -781,11 +867,40 @@ function connectSocket() {
   });
 
   state.socket.on("message", async (msg) => {
-    updateConvBump(msg);
-    if (!state.activeConv || msg.conversationId !== state.activeConv.id) return;
+    // F4-ت4: الوارد الموجّه برمز معتم — المحادثة تُحل برمزها لا بمعرفها
+    const conv = resolveIncomingConv(msg);
+    if (!conv) return;
+    msg._convId = conv.id;
+    msg.keyVersion = msg.key_version != null ? msg.key_version : msg.keyVersion;
+    if (msg.mine) msg.senderId = state.user.id;
+    updateConvBump(msg, conv);
+    if (!state.activeConv || conv.id !== state.activeConv.id) return;
     const env = await openEnvelope(msg);
+    enrichSender(msg, env);
     renderEnvelope(msg, env);
     markRead();
+  });
+
+  // F4-ت4: حل محادثة الوارد برمز التوجيه أو بالمعرف (توافق ترحيلي)
+  function resolveIncomingConv(msg) {
+    if (msg.tk) return state.convs.find((c) => c.token === msg.tk) || null;
+    const cid = msg.conversationId != null ? msg.conversationId : msg._convId;
+    return state.convs.find((c) => c.id === cid) || null;
+  }
+  // F4-ت4: هوية المرسل من داخل الحمولة المشفرة (env.f) — الاسم من خريطة الأعضاء المحلية
+  function enrichSender(m, env) {
+    if (env && env.f != null && m.senderId == null) m.senderId = env.f;
+    if (m.senderId === state.user.id) { m.senderName = state.user.username; return; }
+    if (m.senderName) return;
+    const conv = state.activeConv;
+    const map = conv && state.membersMap[conv.id];
+    m.senderName = (map && map[m.senderId])
+      || (conv && conv.type === "dm" ? convTitle(conv) : (m.senderId != null ? String(m.senderId) : "•"));
+  }
+
+  state.socket.on("message:ack", ({ localId }) => {
+    // F4-ت5: وصول مؤكد من الخادم — تُحذف من الصندوق الصادر
+    if (localId) outboxRemove(localId).catch(() => {});
   });
 
   state.socket.on("message:deleted", ({ id }) => {
@@ -797,7 +912,7 @@ function connectSocket() {
   state.socket.on("message:edited", async ({ id, ciphertext, iv, senderId, keyVersion }) => {
     const el = document.querySelector(`[data-mid="${id}"]`);
     if (!el || !state.activeConv) return;
-    const env = await openEnvelope({ id, ciphertext, iv, conversationId: state.activeConv.id, senderId, keyVersion, type: "text" });
+    const env = await openEnvelope({ id, ciphertext, iv, conversationId: state.activeConv.id, senderId, keyVersion, type: "text", gift: !!state.activeConv.token });
     if (!env) return;
     state.envCache.set(id, env);
     const span = el.querySelector(".text");
@@ -858,11 +973,12 @@ function updateDmStatus() {
   $("status").textContent = state.online.has(c.peerId) ? t("online") : t("offline");
 }
 
-function updateConvBump(msg) {
-  const conv = state.convs.find((c) => c.id === msg.conversationId);
+function updateConvBump(msg, convResolved) {
+  const conv = convResolved || state.convs.find((c) => c.id === (msg._convId || msg.conversationId));
   if (!conv) return;
   conv.lastTime = msg.time;
-  if (!state.activeConv || conv.id !== state.activeConv.id || msg.senderId === state.user.id) {
+  const isMine = msg.mine === true || msg.senderId === state.user.id;
+  if (!state.activeConv || conv.id !== state.activeConv.id || isMine) {
     conv.unread = (conv.unread || 0) + 1;
   }
   state.convs.sort((a, b) => (b.lastTime || b.createdAt) - (a.lastTime || a.createdAt));
@@ -874,6 +990,25 @@ async function loadConversations() {
   const { conversations } = await api("/api/conversations");
   state.convs = conversations;
   renderList();
+}
+
+// F4-ت5: جلب ما فات خلال الانقطاع — تحديث القائمة وإعادة عرض المحادثة النشطة من الخادم
+async function refreshMissed() {
+  try {
+    await loadConversations();
+    const conv = state.activeConv;
+    if (!conv) return;
+    const data = await api(`/api/conversations/${conv.id}/messages`);
+    $("messages").innerHTML = "";
+    state.hasMoreMessages = !!data.hasMore;
+    state.oldestId = data.messages.length ? data.messages[0].id : null;
+    $("load-older").classList.toggle("hidden", !state.hasMoreMessages);
+    for (const m of data.messages) {
+      const env = await openEnvelope(m);
+      renderEnvelope(m, env);
+    }
+    markRead();
+  } catch { /* فشل الجلب — المحاولة القادمة عند أي حدث تُصلح الحالة */ }
 }
 
 function convTitle(c) {
@@ -963,6 +1098,12 @@ async function openConversation(conv) {
   } else {
     $("status").textContent = t("membersCount", conv.members);
     await ensureGroupKey(conv);
+    // F4-ت4: خريطة الأعضاء لعرض المرسل — الاسم يأتي من الحمولة المشفرة لا من الطريق
+    try {
+      const { members } = await api(`/api/conversations/${conv.id}/members`);
+      state.membersMap[conv.id] = {};
+      for (const u of members || []) state.membersMap[conv.id][u.id] = u.username;
+    } catch { state.membersMap[conv.id] = {}; }
   }
 
   const data = await api(`/api/conversations/${conv.id}/messages`);
@@ -1246,12 +1387,19 @@ $("send-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const text = $("msg-input").value.trim();
   if (!text || !state.activeKey || !state.activeConv) return;
-  const env = { k: "text", x: text, r: state.replyTo || null };
+  // F4-ت4 (تحضير): هوية المرسل داخل الحمولة المشفرة — لا يراها الخادم في حقول الطريق
+  const env = { k: "text", x: text, r: state.replyTo || null, f: state.user.id };
   const { ciphertext, iv } = await sealEnvelope(env);
-  state.socket.emit("message", {
-    conversationId: state.activeConv.id, ciphertext, iv, type: "text",
+  // F4-ت1 + ت2 + ت4 + ت5: طابع مضبب + نوع خارجي ثابت نصي + توجيه برمز معتم + صندوق صادر
+  const wire = {
+    localId: newLocalId(),
+    ciphertext, iv, type: "text",
+    ts: YijCrypto.obfuscateTs(Date.now()),
     key_version: state.activeConv.type === "dm" ? 1 : (state.activeKeyVersion || 1),
-  });
+  };
+  if (state.activeConv.token) wire.tk = state.activeConv.token;
+  else wire.conversationId = state.activeConv.id; // مسار توافق — محادثات بلا رمز
+  await emitWithOutbox(wire);
   $("msg-input").value = "";
   state.replyTo = null;
   $("reply-bar").classList.add("hidden");
@@ -1320,13 +1468,19 @@ async function sendFile(file, kind, extra = {}) {
     const env = {
       k: kind, filename: file.name || (kind === "voice" ? "voice.webm" : "file"),
       mime: file.type || "application/octet-stream", size: file.size,
-      attachmentId, fileIv, ...extra,
+      attachmentId, fileIv, f: state.user.id, ...extra,
     };
     const { ciphertext: msgCt, iv: msgIv } = await sealEnvelope({ ...env, k: kind }, kind);
-    state.socket.emit("message", {
-      conversationId: state.activeConv.id, ciphertext: msgCt, iv: msgIv, type: kind,
+    // F4-ت2 + ت4: النوع الخارجي ثابت نصي والتوجيه برمز معتم — النوع الحقيقي داخل الحمولة المشفرة
+    const wire = {
+      localId: newLocalId(),
+      ciphertext: msgCt, iv: msgIv, type: "text",
+      ts: YijCrypto.obfuscateTs(Date.now()),
       attachmentId, key_version: state.activeConv.type === "dm" ? 1 : (state.activeKeyVersion || 1),
-    });
+    };
+    if (state.activeConv.token) wire.tk = state.activeConv.token;
+    else wire.conversationId = state.activeConv.id;
+    await emitWithOutbox(wire);
     $("upload-progress").style.width = "100%";
     setTimeout(() => $("upload-status").classList.add("hidden"), 400);
   } catch (err) {

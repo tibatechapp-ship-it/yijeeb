@@ -4,7 +4,7 @@ const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
 const { Server } = require("socket.io");
-const { db, dbPath, stmts, saveMessage, getHistory, stats } = require("./db");
+const { db, dbPath, stmts, saveMessage, getHistory, stats, ensureRoutingToken } = require("./db");
 const { router: authRouter, verifyToken, authRequired, sessionValid } = require("./auth");
 const { normalizeAddress } = require("./address");
 const security = require("./security");
@@ -186,8 +186,27 @@ if (process.env.BACKUP_DIR) {
 }
 
 // ===== المحادثات =====
+// F4-ت4: كل محادثة تحمل رمز توجيه معتمًا خاصًا بهذا المستخدم (يُنشأ بكسل للقدامى)
 app.get("/api/conversations", authRequired, (req, res) => {
-  res.json({ conversations: stmts.convList.all(req.user.id, req.user.id, req.user.id, req.user.id, req.user.id) });
+  const rows = stmts.convList.all(req.user.id, req.user.id, req.user.id, req.user.id, req.user.id);
+  for (const r of rows) {
+    if (!r.token) {
+      try { r.token = ensureRoutingToken(r.id, req.user.id); }
+      catch { r.token = null; } // فشل التوليد لا يمنع عرض القائمة — المسار القديم يعمل
+    }
+  }
+  res.json({ conversations: rows });
+});
+
+// F4-ت27: فتح محادثة برمز التوجيه من رابط مشارك مباشر — العضوية مفروضة بالتوجيه نفسه
+app.get("/api/conversations/by-token/:tk", authRequired, (req, res) => {
+  const hit = stmts.resolveRoutingToken.get(String(req.params.tk), req.user.id);
+  if (!hit) return res.status(404).json({ error: "not found" });
+  const conv = stmts.convById.get(hit.conversation_id);
+  if (!conv) return res.status(404).json({ error: "not found" });
+  const row = stmts.convList.all(req.user.id, req.user.id, req.user.id, req.user.id, req.user.id)
+    .find((c) => c.id === conv.id) || null;
+  res.json({ conversation: row });
 });
 
 // التقنية 2: عضو يمكن تحديده باسم المستخدم أو بالعنوان المشتق (YJ-…)
@@ -422,6 +441,14 @@ function checkSocketRate(socket) {
 function checkEphemeralOnlyRemoved() {} // إصلاح N-11: حذف الدالة الميتة — الاحتفاظ باسم موثق فارغ يمنع كسر أي مرجع قديم
 void checkEphemeralOnlyRemoved;
 
+// F4-ت1: تحقق الطابع المضبب من العميل — ضمن ±6 أيام من الآن وإلا زمن الخادم.
+// الخادم يخزن الطابع المضبب فقط؛ لا يتوفر عنده الزمن الحقيقي لإرسال الرسالة.
+const TS_WINDOW_MS = 6 * 86400000;
+function plausibleClientTs(ts, now) {
+  const t = Number(ts);
+  return Number.isInteger(t) && t > 0 && Math.abs(t - now) <= TS_WINDOW_MS;
+}
+
 const presence = new Map(); // userId -> Set(socketId)
 function broadcastPresence(userId, online) {
   const convs = db.prepare("SELECT conversation_id FROM conversation_members WHERE user_id = ?").all(userId);
@@ -489,7 +516,15 @@ io.on("connection", (socket) => {
 
   socket.on("message", (payload) => {
     if (!checkSocketRate(socket)) return;
-    const { conversationId, ciphertext, iv, type, ephemeral_ttl, key_version, attachmentId } = payload || {};
+    const { conversationId: convIdRaw, tk, ciphertext, iv, type, ephemeral_ttl, key_version, attachmentId, ts, localId } = payload || {};
+    // F4-ت4: التوجيه برمز معتم (tk) هو المسار الجديد؛ conversationId المباشر مسار توافق ترحيلي
+    let conversationId = null;
+    if (typeof tk === "string" && tk && tk.length <= 64 && /^[A-Za-z0-9_-]+$/.test(tk)) {
+      const hit = stmts.resolveRoutingToken.get(tk, uid);
+      if (hit) conversationId = hit.conversation_id;
+    } else if (Number.isInteger(convIdRaw)) {
+      conversationId = convIdRaw;
+    }
     if (!conversationId || !ciphertext || !iv) return;
     if (!stmts.isMember.get(conversationId, uid)) return;
 
@@ -512,41 +547,67 @@ io.on("connection", (socket) => {
       }
     }
 
+    // F4-ت5: dedupe — (المرسل، localId) موجود مسبقًا؟ ACK بمعرفه الأصلي بلا حفظ مكرر ولا بث ثاني
+    let cleanLocalId = null;
+    if (typeof localId === "string" && localId && localId.length <= 64 && /^[A-Za-z0-9_-]+$/.test(localId)) {
+      cleanLocalId = localId;
+      const dup = stmts.findMessageByLocal.get(uid, cleanLocalId);
+      if (dup) {
+        socket.emit("message:ack", { localId: cleanLocalId, id: dup.id, conversationId });
+        return;
+      }
+    }
+
+    // F4-ت1: الطابع المضبب من العميل إن كان معقولًا، وإلا زمن الخادم — لا زمن حقيقي آخر للإرسال
+    const now = Date.now();
+    const time = plausibleClientTs(ts, now) ? ts : now;
+
     const saved = saveMessage({
       conversationId, userId: uid, type: type || "text",
       ciphertext, iv, ephemeralTtl: ephemeral_ttl || 0,
-      time: Date.now(), keyVersion: key_version || 1, attachmentId,
+      time, keyVersion: key_version || 1, attachmentId, localId: cleanLocalId,
     });
     metrics.inc("messages");
-    saved.senderName = socket.user.username;
-    io.to("conv:" + conversationId).emit("message", saved);
+    // F4-ت4: بث لكل عضو برمز توجيهه الخاص — المظروف الخارجي {tk, ct, iv, id, time}
+    // بلا معرف محادثة ولا نوع ولا مرسل ولا اسم (كلها داخل الحمولة المشفرة أو عِندنا).
+    // المرسل نفسه يستلم نسخته (mine) ليظهر صدى رسالته كما قبل.
+    const memberRows = db.prepare(
+      "SELECT user_id FROM conversation_members WHERE conversation_id = ?"
+    ).all(conversationId);
+    const onlineUserIds = new Set();
+    for (const [, s] of io.sockets.sockets) {
+      if (s.user) onlineUserIds.add(s.user.id);
+    }
+    for (const mm of memberRows) {
+      const isSender = mm.user_id === uid;
+      let tkOut = null;
+      try { tkOut = ensureRoutingToken(conversationId, mm.user_id); } catch { tkOut = null; }
+      const wire = {
+        tk: tkOut,
+        ciphertext: saved.ciphertext, iv: saved.iv,
+        id: saved.id, time: saved.time,
+        ephemeral_ttl: saved.ephemeral_ttl, key_version: saved.key_version,
+        attachmentId: saved.attachmentId, mine: isSender,
+      };
+      if (onlineUserIds.has(mm.user_id)) {
+        emitToUser(mm.user_id, "message", wire);
+      } else if (!isSender) {
+        // F4-ت25: دفع مجمّع لغير المتصلين — نافذة زمنية قصيرة تجمع الرسائل في ملخص واحد
+        push.queueBatched(mm.user_id, {
+          title: "يجيب",
+          body: "رسالة جديدة",
+          data: { tk: tkOut ? String(tkOut) : "", messageId: String(saved.id) },
+        });
+      }
+    }
+    // F4-ت5: إشعار وصول مؤكد للمرسل — يُنظّف الصندوق الصادر عميليًا
+    if (cleanLocalId) socket.emit("message:ack", { localId: cleanLocalId, id: saved.id, conversationId });
 
     if (saved.ephemeral_ttl > 0) {
       setTimeout(() => {
         stmts.deleteMessage.run(saved.id);
         io.to("conv:" + conversationId).emit("message:deleted", { id: saved.id });
       }, saved.ephemeral_ttl * 1000);
-    }
-
-    // Push لغير المتصلين
-    const members = db.prepare(
-      "SELECT user_id FROM conversation_members WHERE conversation_id = ? AND user_id != ?"
-    ).all(conversationId, uid);
-    const onlineUserIds = new Set();
-    for (const [, s] of io.sockets.sockets) {
-      if (s.user) onlineUserIds.add(s.user.id);
-    }
-    for (const m of members) {
-      if (onlineUserIds.has(m.user_id)) continue;
-      // الدفع اختياري — فشله لا يُسقط حلقة الرسائل ولا ينتج وعدًا غير معالج
-      try {
-        const p = push.sendToUser(m.user_id, {
-          title: socket.user.username,
-          body: saved.type === "text" ? "أرسل رسالة جديدة" : "أرسل مرفقًا",
-          data: { conversationId: String(conversationId), messageId: String(saved.id) },
-        });
-        if (p && p.catch) p.catch(() => {});
-      } catch { /* الدفع اختياري */ }
     }
   });
 
