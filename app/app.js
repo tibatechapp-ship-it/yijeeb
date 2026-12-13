@@ -275,7 +275,8 @@ async function ensureRatchetThreads(conv) {
 async function sealRatchet(conv, obj) {
   const st = YijRatchet.loadState(conv.id, myThreadId());
   if (!st || !YijRatchet.canSend(st)) return null;
-  const wire = await YijRatchet.ratchetEncrypt(st, myThreadId(), JSON.stringify(obj), String(conv.id));
+  // obj هنا حاوية الحشو كسلسلة جاهزة — تُشفّر كما هي (بلا تغليف JSON إضافي)
+  const wire = await YijRatchet.ratchetEncrypt(st, myThreadId(), obj, String(conv.id));
   YijRatchet.saveState(conv.id, myThreadId(), st);
   // سجل المرسل: مفتاح هذه الرسالة محليًا فقط — لفك صدى رسالتك وتاريخك بعد التحديث.
   // لا يُرسل عبر الشبكة ولا يظهر في الحاوية المُرمّزة؛ الحد يمنع نمو المخزن بلا سقف.
@@ -324,9 +325,13 @@ function recvLogPush(convId, entry) {
 }
 
 // F4-ت3: فك حاوية الحشو إن وُجدت — رسائل ما قبل F4 تُعاد كما هي (توافق تاريخي)
-function parseEnvPlaintext(pt) {
-  if (YijCrypto.isPaddedContainer(pt)) return JSON.parse(YijCrypto.unpadFromBucket(pt));
-  return JSON.parse(pt);
+// ومعه توافق ترحيلي: رسائل أُرسلت بتغليف مزدوج (سلسلة داخل سلسلة) تُفك بالتكرار المحدود.
+function parseEnvPlaintext(pt, depth = 0) {
+  let out;
+  if (YijCrypto.isPaddedContainer(pt)) out = JSON.parse(YijCrypto.unpadFromBucket(pt));
+  else out = JSON.parse(pt);
+  if (typeof out === "string" && depth < 4) return parseEnvPlaintext(out, depth + 1);
+  return out;
 }
 
 async function openRatchet(m, wire) {
