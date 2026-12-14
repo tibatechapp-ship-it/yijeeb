@@ -289,6 +289,29 @@ const MIGRATIONS = [
       );
     },
   },
+  {
+    v: 3,
+    // G-1: الدخول عبر جوجل + الحفظ السحابي المشفر للمراسلات — هوية جوجل
+    // (google_sub/google_email) بفهرس فريد جزئي (الفراغ مسموح للقدامى)،
+    // وجدول النسخ السحابية: الخادم يخزن مغلّف AES-GCM معتمًا — العبارة
+    // عند العميل حصرًا فلا يفك الخادم المحتوى أبدًا (نمط النسخة الاحتياطية المشفرة F4-ت15).
+    up(db) {
+      db.exec("ALTER TABLE users ADD COLUMN google_sub TEXT");
+      db.exec("ALTER TABLE users ADD COLUMN google_email TEXT");
+      db.exec(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL"
+      );
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS cloud_backups (
+          user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+          blob TEXT NOT NULL,
+          size_bytes INTEGER NOT NULL,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+      `);
+    },
+  },
 ];
 
 function runMigrations() {
@@ -411,13 +434,28 @@ const stmts = {
   countConvs: db.prepare(`SELECT COUNT(*) AS c FROM conversations`),
   countMsgs24h: db.prepare(`SELECT COUNT(*) AS c FROM messages WHERE time > ?`),
   findUserByUsername: db.prepare(`SELECT * FROM users WHERE username = ?`),
-  findUserById: db.prepare(`SELECT id, username, email, locale, public_key, address, created_at, token_version, totp_enabled FROM users WHERE id = ?`),
+  findUserById: db.prepare(`SELECT id, username, email, locale, public_key, address, created_at, token_version, totp_enabled, google_sub, google_email FROM users WHERE id = ?`),
   findUserByAddress: db.prepare(`SELECT id, username, public_key, address, locale, created_at FROM users WHERE address = ?`),
   // بيانات 2FA فقط — لا تُعرض في أي واجهة عميلة
   findTotpById: db.prepare(`SELECT id, username, password_hash, totp_secret, totp_enabled FROM users WHERE id = ?`),
   insertUser: db.prepare(
     `INSERT INTO users (username, password_hash, public_key, address, locale, created_at) VALUES (?, ?, ?, ?, ?, ?)`
   ),
+  // G-1: حساب عبر جوجل — البريد والهوية يُسجلان مع المفتاح العام E2EE المطلوب كما في /register
+  insertGoogleUser: db.prepare(
+    `INSERT INTO users (username, email, google_sub, google_email, password_hash, public_key, address, locale, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ),
+  // G-1: البحث بهوية جوجل أو بالبريد الموثق (الربط) — تتضمن الأعمدة الحساسة لمسار 2FA
+  findUserByEmail: db.prepare(`SELECT id, username, email, locale, public_key, address, created_at, token_version, totp_enabled, totp_secret, password_hash, google_sub, google_email FROM users WHERE email = ?`),
+  findUserByGoogleSub: db.prepare(`SELECT id, username, email, locale, public_key, address, created_at, token_version, totp_enabled, totp_secret, password_hash, google_sub, google_email FROM users WHERE google_sub = ?`),
+  setGoogleIdentity: db.prepare(`UPDATE users SET google_sub = ?, google_email = ? WHERE id = ?`),
+  // G-1: النسخة السحابية المشفرة — نسخة واحدة لكل مستخدم (الأحدث تُعوض)
+  upsertCloudBackup: db.prepare(
+    `INSERT INTO cloud_backups (user_id, blob, size_bytes, created_at, updated_at) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET blob = excluded.blob, size_bytes = excluded.size_bytes, updated_at = excluded.updated_at`
+  ),
+  getCloudBackup: db.prepare(`SELECT blob, size_bytes, created_at, updated_at FROM cloud_backups WHERE user_id = ?`),
+  deleteCloudBackup: db.prepare(`DELETE FROM cloud_backups WHERE user_id = ?`),
   updatePublicKey: db.prepare(`UPDATE users SET public_key = ?, address = ? WHERE id = ?`),
   updatePassword: db.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`),
   convById: db.prepare(`SELECT * FROM conversations WHERE id = ?`),
@@ -688,6 +726,14 @@ stmts.setTotpSecret = { run: (secret, id) => _setTotpSecret.run(atRest.enc(secre
 // ===== التقنية 2: البحث بالعنوان — تطبيع الإدخال قبل البحث =====
 const _findUserByAddress = stmts.findUserByAddress;
 stmts.findUserByAddress = { get: (a) => { const n = normalizeAddress(a); return n ? _findUserByAddress.get(n) : undefined; } };
+
+// ===== G-1: صفوف المستخدم في مسارات جوجل تحمل أعمدة حساسة تُفك عند القراءة (نفس نمط findUserByUsername) =====
+const _findUserByEmail = stmts.findUserByEmail;
+stmts.findUserByEmail = { get: (e) => encRow(_findUserByEmail.get(e), ["password_hash", "totp_secret"]) };
+const _findUserByGoogleSub = stmts.findUserByGoogleSub;
+stmts.findUserByGoogleSub = { get: (s) => encRow(_findUserByGoogleSub.get(s), ["password_hash", "totp_secret"]) };
+const _insertGoogleUser = stmts.insertGoogleUser;
+stmts.insertGoogleUser = { run: (u, email, sub, gemail, hash, ...rest) => _insertGoogleUser.run(u, email, sub, gemail, atRest.enc(hash), ...rest) };
 
 // ===== واجهات عامة =====
 // F4-ت4: رمز توجيه لكل (محادثة، مستخدم) — يُنشأ بكسل عند أول طلب، عشوائي 128 بت

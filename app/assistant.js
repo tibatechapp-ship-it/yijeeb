@@ -656,16 +656,19 @@
 
   /* ================== 8) تركيب اللوحة ================== */
   function openPanel() {
-    $("asst-panel").classList.remove("hidden");
+    // G-2: المساعد نافذة كاملة الآن — الفتح بانتقال إلى نافذة AI
+    if (typeof window.showTab === "function") window.showTab("ai");
+    else $("asst-panel").classList.remove("hidden");
     $("asst-input").focus();
     if (!$("asst-msgs").children.length) bubble("assistant", T("asstHello") + "\n\n" + T("asstHelp"));
   }
-  function closePanel() { $("asst-panel").classList.add("hidden"); }
+  function closePanel() {
+    if (typeof window.showTab === "function") window.showTab("chats");
+    else $("asst-panel").classList.add("hidden");
+  }
 
   function mount() {
-    $("assistant-btn").addEventListener("click", () => {
-      $("asst-panel").classList.contains("hidden") ? openPanel() : closePanel();
-    });
+    $("assistant-btn").addEventListener("click", openPanel);
     $("asst-close").addEventListener("click", closePanel);
     $("asst-form").addEventListener("submit", (e) => {
       e.preventDefault();

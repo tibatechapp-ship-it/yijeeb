@@ -1,19 +1,28 @@
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
 
+// G-1: أصول Google Identity Services تُسمح فقط عند ضبط GOOGLE_CLIENT_ID —
+// بلا جوجل تبقى CSP كما هي حصيبة تمامًا (لا سكربتات خارجية إطلاقًا)
+const GSI_ORIGIN = process.env.GOOGLE_CLIENT_ID ? "https://accounts.google.com" : null;
+
 const securityHeaders = helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
       // إصلاح M-04: بلا 'unsafe-inline' في السكربتات — index.html لا يحتوي أي سكربت مضمن
-      scriptSrc: ["'self'"],
+      // G-1: سكربت GIS الوحيد المسموح خارجيًا عند تفعيل الدخول عبر جوجل
+      scriptSrc: GSI_ORIGIN ? ["'self'", GSI_ORIGIN] : ["'self'"],
       styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
       styleSrcElem: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
       fontSrc: ["'self'", "https://fonts.gstatic.com"],
       imgSrc: ["'self'", "blob:", "data:"],
       mediaSrc: ["'self'", "blob:"],
       // إصلاح N-08 (مراجعة v2.0): قصر connectSrc على الأصل نفسه — كان ws:/wss: لأي مضيف
-      connectSrc: ["'self'", "https://fonts.googleapis.com", "https://fonts.gstatic.com"],
+      connectSrc: GSI_ORIGIN
+        ? ["'self'", "https://fonts.googleapis.com", "https://fonts.gstatic.com", GSI_ORIGIN]
+        : ["'self'", "https://fonts.googleapis.com", "https://fonts.gstatic.com"],
+      // G-1: إطار اختيار One Tap/Tap لا يُفتح إلا عند التفعيل
+      ...(GSI_ORIGIN ? { frameSrc: ["'self'", GSI_ORIGIN] } : {}),
       objectSrc: ["'none'"],
       // F7-ت22: 'self' بدل 'none' — إطارات التطبيقات المصغرة نفس الأصل تُسمح،
       // والتأطير من أي أصل خارجي يبقى محجوبًا (مكافح اختطاف النقر محفوظ)

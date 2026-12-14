@@ -92,6 +92,9 @@ function publicUser(row) {
     public_key: row.public_key, address: row.address, created_at: row.created_at,
     token_version: row.token_version || 0,
     totp_enabled: !!row.totp_enabled,
+    // G-1: حالة الربط بجوجل — بلا أسماء حساسة، البريد يظهر لصاحبه فقط في واجهته
+    google_linked: !!row.google_sub,
+    google_email: row.google_email || null,
   };
 }
 
@@ -463,4 +466,8 @@ router.delete("/key-backup", authRequired, (req, res) => {
   res.json({ ok: true });
 });
 
-module.exports = { router, verifyToken, JWT_SECRET, authRequired, sessionValid, generateTotpCode, resolveDevice };
+module.exports = {
+  router, verifyToken, JWT_SECRET, authRequired, sessionValid, generateTotpCode, resolveDevice,
+  // G-1: مساعدات مسار جوجل (server/google.js) — نفس دلالات الدخول والجلسات
+  createSession, signToken, publicUser, verifySecondFactor, USERNAME_RE,
+};

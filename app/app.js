@@ -744,6 +744,7 @@ async function enterApp() {
   }
   if (!state.myKeys) state.myKeys = await loadKeypair();
   applyI18n(state.locale);
+  showTab("chats"); // G-2: نافذة الدردشة هي الافتراضي عند كل دخول
   connectSocket();
   await loadConversations();
   // WS-3.2b: بعد الدخول نغلّف مفاتيح الحساب لأي أجهزة جديدة سجّلت للمالك
@@ -1352,35 +1353,145 @@ function convTitle(c) {
   return c.type === "dm" ? (c.peerUsername || "DM") : (c.name || t("dm"));
 }
 
+function buildConvRow(c) {
+  const el = document.createElement("div");
+  el.className = "conv";
+  el.appendChild(makeAvatar(convTitle(c)));
+  const body = document.createElement("div");
+  body.className = "conv-body";
+  const top = document.createElement("div"); top.className = "conv-top";
+  const b = document.createElement("b"); b.textContent = (c.type === "channel" ? "📢 " : c.type === "group" ? "👥 " : "") + convTitle(c);
+  const time = document.createElement("time"); time.textContent = c.lastTime ? fmtTime(c.lastTime) : "";
+  top.append(b, time);
+  const bottom = document.createElement("div"); bottom.className = "conv-bottom";
+  const sub = document.createElement("small");
+  sub.textContent = c.type === "dm" ? t("dm") : t("membersCount", c.members);
+  bottom.appendChild(sub);
+  if (c.unread > 0 && c.id !== state.activeConv?.id) {
+    const bd = document.createElement("span"); bd.className = "badge"; bd.textContent = c.unread;
+    bottom.appendChild(bd);
+  }
+  body.append(top, bottom);
+  el.appendChild(body);
+  el.addEventListener("click", () => openConversation(c));
+  return el;
+}
+
 function renderList() {
   const list = $("list");
   list.innerHTML = "";
   if (!state.convs.length) {
     list.innerHTML = `<p class="empty">${t("emptyConvs")}</p>`;
+  } else {
+    for (const c of state.convs) list.appendChild(buildConvRow(c));
+  }
+  // G-2: شارة غير المقروء الإجمالية على نافذة دردشة
+  const tb = $("tab-chats-badge");
+  if (tb) {
+    const total = state.convs.reduce((s, c) => s + ((c.id !== state.activeConv?.id && c.unread > 0) ? c.unread : 0), 0);
+    tb.textContent = total > 99 ? "99+" : String(total);
+    tb.classList.toggle("hidden", total === 0);
+  }
+}
+
+/* ================== G-2: النوافذ الخمس — دردشة · مجموعات · حالات · المساعد · اتصال ==================
+   الترتيب من اليسار (شريط الشريط dir=ltr بإلزام): دردشة أول نافذة من اليسار عكس واتس،
+   ثم المجموعات ثم الحالات ثم المساعد الذكي (بتمييز تدرجي كالتطبيقات الكبيرة) ثم الاتصال. */
+const TAB_VIEWS = ["chats", "groups", "stories", "ai", "calls"];
+state.currentTab = "chats";
+function showTab(name) {
+  if (!TAB_VIEWS.includes(name)) name = "chats";
+  state.currentTab = name;
+  const map = { chats: $("list"), groups: $("list-groups"), stories: $("stories-view"), ai: $("asst-panel"), calls: $("calls-view") };
+  for (const n of TAB_VIEWS) {
+    if (map[n]) map[n].classList.toggle("hidden", n !== name);
+  }
+  document.querySelectorAll("#tabbar .tabbtn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+  if (name === "groups") renderGroups();
+  if (name === "stories") openStories();
+  if (name === "calls") renderCalls();
+}
+window.showTab = showTab; // وحدتا المساعد والوكلاء تفتحان نافذة AI
+
+document.querySelectorAll("#tabbar .tabbtn").forEach((b) => b.addEventListener("click", () => {
+  if (state.activeConv) return; // داخل محادثة مفتوحة — الشريط مخفي أصلاً
+  showTab(b.dataset.tab);
+}));
+
+function renderGroups() {
+  const box = $("groups-items");
+  if (!box) return;
+  box.innerHTML = "";
+  const groups = state.convs.filter((c) => c.type !== "dm");
+  if (!groups.length) {
+    box.innerHTML = `<p class="empty">${t("noGroups")}</p>`;
     return;
   }
-  for (const c of state.convs) {
+  for (const c of groups) box.appendChild(buildConvRow(c));
+}
+
+/* ================== G-3: المكالمات — اتصال سريع + سجل محلي على الجهاز فقط ================== */
+function callLogAll() {
+  try { const v = JSON.parse(localStorage.getItem("yijeeb_calllog") || "[]"); return Array.isArray(v) ? v : []; }
+  catch { return []; }
+}
+function callLogSave(list) {
+  try { localStorage.setItem("yijeeb_calllog", JSON.stringify(list.slice(0, 100))); } catch { /* اختياري */ }
+}
+function callLogPush(entry) {
+  const list = callLogAll();
+  list.unshift(entry);
+  callLogSave(list);
+  if (state.currentTab === "calls") renderCalls();
+}
+function renderCalls() {
+  const dmBox = $("calls-dm-list"), logBox = $("calls-log");
+  if (!dmBox || !logBox) return;
+  dmBox.innerHTML = "";
+  const dms = state.convs.filter((c) => c.type === "dm");
+  if (!dms.length) dmBox.innerHTML = `<p class="empty">${t("callQuickEmpty")}</p>`;
+  for (const c of dms) {
+    const row = document.createElement("div");
+    row.className = "conv";
+    row.appendChild(makeAvatar(convTitle(c)));
+    const body = document.createElement("div"); body.className = "conv-body";
+    const b = document.createElement("b"); b.textContent = convTitle(c);
+    const s = document.createElement("small"); s.textContent = t("dm");
+    body.append(b, s);
+    const btn = document.createElement("button");
+    btn.className = "icon call-now"; btn.textContent = "📞";
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      await openConversation(c);
+      startCall(false);
+    });
+    row.appendChild(body);
+    row.appendChild(btn);
+    dmBox.appendChild(row);
+  }
+  logBox.innerHTML = "";
+  const log = callLogAll();
+  if (!log.length) { logBox.innerHTML = `<p class="empty">${t("callLogEmpty")}</p>`; return; }
+  for (const e of log) {
+    const conv = state.convs.find((c) => c.type === "dm" && c.peerId === e.peer);
+    const name = conv ? convTitle(conv) : (e.name || "—");
     const el = document.createElement("div");
-    el.className = "conv";
-    el.appendChild(makeAvatar(convTitle(c)));
-    const body = document.createElement("div");
-    body.className = "conv-body";
+    el.className = "conv call-log-item" + (e.missed ? " missed" : "");
+    const ico = document.createElement("span");
+    ico.className = "cl-dir"; ico.textContent = e.missed ? "✕" : (e.dir === "out" ? "↗" : "↘");
+    const body = document.createElement("div"); body.className = "conv-body";
     const top = document.createElement("div"); top.className = "conv-top";
-    const b = document.createElement("b"); b.textContent = (c.type === "channel" ? "📢 " : c.type === "group" ? "👥 " : "") + convTitle(c);
-    const time = document.createElement("time"); time.textContent = c.lastTime ? fmtTime(c.lastTime) : "";
+    const b = document.createElement("b"); b.textContent = name;
+    const time = document.createElement("time"); time.textContent = fmtTime(e.at);
     top.append(b, time);
     const bottom = document.createElement("div"); bottom.className = "conv-bottom";
-    const sub = document.createElement("small");
-    sub.textContent = c.type === "dm" ? t("dm") : t("membersCount", c.members);
-    bottom.appendChild(sub);
-    if (c.unread > 0 && c.id !== state.activeConv?.id) {
-      const bd = document.createElement("span"); bd.className = "badge"; bd.textContent = c.unread;
-      bottom.appendChild(bd);
-    }
+    const s = document.createElement("small");
+    s.textContent = (e.missed ? t("callMissed") : e.dir === "out" ? t("callOut") : t("callIn"))
+      + (e.video ? " · " + t("callVideo") : "") + (e.dur > 0 ? " · " + fmtDur(e.dur) : "");
+    bottom.appendChild(s);
     body.append(top, bottom);
-    el.appendChild(body);
-    el.addEventListener("click", () => openConversation(c));
-    list.appendChild(el);
+    el.append(ico, makeAvatar(name), body);
+    logBox.appendChild(el);
   }
 }
 
@@ -1393,6 +1504,9 @@ async function openConversation(conv) {
   if (typeof YijWebXDC !== "undefined") YijWebXDC.clearConv(conv.id);
   $("reply-bar").classList.add("hidden");
   $("list").classList.add("hidden");
+  $("tabbar").classList.add("hidden"); // G-2: داخل محادثة — شريط النوافذ مخفي
+  // G-2: إخفاء بقية النوافذ إن فُتحت المحادثة من نافذة غير دردشة
+  for (const el of [$("list-groups"), $("stories-view"), $("calls-view"), $("asst-panel")]) if (el) el.classList.add("hidden");
   $("chat-area").classList.remove("hidden");
   $("back").classList.remove("hidden");
   $("room-title").textContent = convTitle(conv);
@@ -1972,6 +2086,9 @@ function stopRecording(send) {
 }
 
 // ===== NEW CHAT =====
+// G-2: زر مجموعة جديدة في نافذة المجموعات — يفتح نافذة الإنشاء نفسها
+$("new-group-btn").addEventListener("click", () => $("group-modal").classList.remove("hidden"));
+
 $("new-chat").addEventListener("click", () => {
   const choice = prompt(t("newChatQ"));
   if (choice === "1") {
@@ -2053,10 +2170,9 @@ $("rotate-key").addEventListener("click", async () => {
   } catch (e) { alert("✗ " + e.message); }
 });
 
-// ===== STORIES =====
+// ===== STORIES (G-2: نافذة الحالات — كانت نافذة منبثقة) =====
 // H-04 الجذري: القصة مشفرة بمفتاح عشوائي ويُغلَّف لكل مستلم (المؤلف + دائرة المشتركين)
-$("stories-btn").addEventListener("click", async () => {
-  $("stories-modal").classList.remove("hidden");
+async function openStories() {
   try {
     const { stories } = await api("/api/stories");
     const list = $("stories-list");
@@ -2080,7 +2196,7 @@ $("stories-btn").addEventListener("click", async () => {
       list.appendChild(el);
     }
   } catch {}
-});
+}
 $("story-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const text = $("story-input").value.trim();
@@ -2102,10 +2218,9 @@ $("story-form").addEventListener("submit", async (e) => {
     }
     await api("/api/stories", { method: "POST", body: JSON.stringify({ ciphertext, iv, type: "text", wrapped }) });
     $("story-input").value = "";
-    $("stories-btn").click();
+    openStories();
   } catch (err) { alert("✗ " + err.message); }
 });
-$("close-stories").addEventListener("click", () => $("stories-modal").classList.add("hidden"));
 
 // ===== SETTINGS =====
 $("settings-btn").addEventListener("click", () => {
@@ -2114,6 +2229,7 @@ $("settings-btn").addEventListener("click", () => {
   updateAppLockUi();
   updateAddressUi();
   initRulesUI().catch(() => {});
+  updateGoogleCloudUi().catch(() => {}); // G-1: حالة الربط بجوجل والحفظ السحابي
   $("settings-modal").classList.remove("hidden");
   loadSecurityPanel();
 });
@@ -2277,6 +2393,111 @@ if (backupImportBtn && backupFileInput) {
     }
   });
 }
+
+// ===== G-1: الدخول عبر جوجل + الحفظ السحابي المشفر للمراسلات =====
+async function handleGoogleCredential(credential) {
+  $("auth-error").textContent = "";
+  const gWrap = $("google-btn-wrap");
+  if (gWrap) gWrap.style.opacity = "0.5";
+  try {
+    state.locale = $("locale").value;
+    localStorage.setItem("yijeeb_locale", state.locale);
+    applyI18n(state.locale);
+    const body = { credential, device: await devicePayload(), locale: state.locale };
+    let data = await api("/api/auth/google", { method: "POST", body: JSON.stringify(body) });
+    if (data && data.totp_required) {
+      const code = prompt(t("twoFaPrompt"));
+      if (!code) throw new Error(t("twoFaRequired"));
+      data = await api("/api/auth/google", { method: "POST", body: JSON.stringify({ ...body, code: String(code).trim() }) });
+    }
+    let kp = null;
+    if (data && data.needs_keys) {
+      // حساب جديد عبر جوجل — توليد هوية E2EE جديدة (نفس مسار التسجيل تمامًا)
+      kp = await YijCrypto.genKeypair();
+      data = await api("/api/auth/google", { method: "POST", body: JSON.stringify({ ...body, publicKey: kp.publicKey }) });
+    }
+    state.token = data.token;
+    state.user = data.user;
+    saveSessionToken(data.token);
+    if (kp && data.user && data.user.public_key === kp.publicKey) {
+      // حساب أُنشئ الآن بمفاتيح هذا الجهاز — حفظ الهوية + رمز الاستعادة كما في التسجيل
+      state.myKeys = kp;
+      await storeKeypair(kp);
+      const code = YijCrypto.generateRecoveryCode();
+      const backup = await YijCrypto.createKeyBackup(code, kp);
+      await api("/api/auth/key-backup", { method: "POST", body: JSON.stringify(backup) });
+      showRecoveryCode(code);
+    } else {
+      kp = null;
+      const local = await loadKeypair();
+      const serverPk = data.user && data.user.public_key;
+      if (!local || !serverPk || local.publicKey !== serverPk) {
+        // WS-3.2b: جهاز بلا هوية محلية — النقل المشفر أولًا ثم رمز الاستعادة
+        const transferred = await tryDeviceKeyTransfer(serverPk);
+        if (!transferred) {
+          const restored = await promptRestore(serverPk);
+          if (!restored || !state.myKeys || !serverPk || state.myKeys.publicKey !== serverPk) {
+            clearSessionToken();
+            state.token = null;
+            throw new Error(t("restoreFail"));
+          }
+        }
+      } else {
+        state.myKeys = local;
+      }
+    }
+    await enterApp();
+  } catch (err) {
+    $("auth-error").textContent = trError(err.message);
+  } finally {
+    if (gWrap) gWrap.style.opacity = "";
+  }
+}
+if (typeof YijGoogle !== "undefined" && $("google-btn-wrap")) {
+  YijGoogle.init({ onCredential: handleGoogleCredential }).catch(() => {});
+}
+
+// G-1: الحفظ السحابي المشفر — نفس مغلّف ملف النسخة الاحتياطية تمامًا (PBKDF2 + AES-GCM)
+async function updateGoogleCloudUi() {
+  const st = $("google-status");
+  if (!st) return;
+  const linked = !!(state.user && state.user.google_linked);
+  st.textContent = linked
+    ? t("gCloudLinked") + (state.user.google_email ? " (" + state.user.google_email + ")" : "")
+    : t("gCloudNotLinked");
+  const saveBtn = $("gcloud-save-btn"), restoreBtn = $("gcloud-restore-btn");
+  if (saveBtn) saveBtn.disabled = !linked;
+  if (restoreBtn) restoreBtn.disabled = !linked;
+}
+const gcloudSaveBtn = $("gcloud-save-btn");
+if (gcloudSaveBtn) gcloudSaveBtn.addEventListener("click", async () => {
+  const pass = prompt(t("backupPass"));
+  if (!pass) return;
+  $("gcloud-status").textContent = "…";
+  try {
+    const raw = await api("/api/backup/export");
+    const encrypted = await YijCrypto.createKeyBackup(pass, raw);
+    await api("/api/backup/cloud", { method: "POST", body: JSON.stringify({ format: "yijeeb-backup", v: 1, ...encrypted }) });
+    $("gcloud-status").textContent = t("gCloudSaved");
+  } catch (e) { $("gcloud-status").textContent = "✗ " + (e && e.message || ""); }
+});
+const gcloudRestoreBtn = $("gcloud-restore-btn");
+if (gcloudRestoreBtn) gcloudRestoreBtn.addEventListener("click", async () => {
+  $("gcloud-status").textContent = "…";
+  try {
+    const r = await api("/api/backup/cloud");
+    const pass = prompt(t("backupImportPass"));
+    if (!pass) { $("gcloud-status").textContent = ""; return; }
+    const payload = await YijCrypto.restoreFromBackup(pass, r.blob);
+    if (!payload || !Array.isArray(payload.conversations)) throw new Error("bad payload");
+    const imp = await api("/api/backup/import", { method: "POST", body: JSON.stringify({ conversations: payload.conversations }) });
+    await loadConversations();
+    showTab("chats");
+    $("gcloud-status").textContent = t("backupImported") + ` (${imp.created})`;
+  } catch (e) {
+    $("gcloud-status").textContent = /no cloud backup/.test(e && e.message || "") ? t("gCloudNone") : "✗ " + (e && e.message || "");
+  }
+});
 
 // التقنية 1: أزرار قفل الهوية المحلية
 const lockEnableBtn = $("lock-enable-btn");
@@ -2571,6 +2792,8 @@ async function attachMediaE2EE(pc) {
 async function startCall(video) {
   if (call.pc || !state.activeConv || state.activeConv.type !== "dm" || !state.activeConv.peerId) return;
   call.role = "caller"; call.peerId = state.activeConv.peerId; call.video = !!video;
+  call._log = { peer: call.peerId, name: convTitle(state.activeConv), dir: "out", video: !!video, at: Date.now() }; // G-3
+  call._connectedAt = null;
   try {
     call.local = await navigator.mediaDevices.getUserMedia({ audio: true, video: video ? { facingMode: "user" } : false });
   } catch { resetCall(); return alert(t("callDenied")); }
@@ -2593,6 +2816,8 @@ async function startCall(video) {
 function onIncomingCall({ from, name, offer, video, sas }) {
   if (call.pc) return;
   call.role = "callee"; call.peerId = from; call.video = !!video;
+  call._log = { peer: from, name: name || "—", dir: "in", video: !!video, at: Date.now() }; // G-3
+  call._connectedAt = null;
   call.pendingOffer = offer; call.accepted = false; call.connected = false;
   call.remoteSASfp = sas || null; // ت21: بصمة الطرف المتصل للتحقق الآلي عند الاتصال
   showCallUI("incoming", name || "", call.video ? "incomingVideo" : "incomingAudio");
@@ -2640,6 +2865,7 @@ async function onCallIce({ from, candidate }) {
 function onCallConnected() {
   if (!call.pc || call.connected) return;
   call.connected = true;
+  call._connectedAt = Date.now(); // G-3: بداية المدة الفعلية للمكالمة
   acquireWakeLock().catch(() => {}); // F4-ت28: إبقاء الشاشة مضاءة أثناء المكالمة
   stopRing(); clearTimeout(call.timeout);
   showCallUI("active", $("call-name").textContent);
@@ -2676,6 +2902,15 @@ function updateCallSAS() {
 }
 
 function resetCall() {
+  // G-3: إقفال سجل المكالمة — المدة الفعلية، و«فائتة» لما لم يُجب
+  if (call._log) {
+    const dur = call._connectedAt ? Math.round((Date.now() - call._connectedAt) / 1000) : 0;
+    call._log.dur = dur;
+    call._log.missed = dur === 0 && (call._log.dir === "in" ? !call.accepted : !call.connected);
+    callLogPush(call._log);
+    call._log = null;
+    call._connectedAt = null;
+  }
   stopRing();
   clearTimeout(call.timeout); clearInterval(call.durT);
   if (call.local) call.local.getTracks().forEach((tr) => tr.stop());
@@ -2753,7 +2988,8 @@ $("back").addEventListener("click", () => {
   const rq = $("room-reqs");
   if (rq) { rq.classList.add("hidden"); rq.innerHTML = ""; }
   $("chat-area").classList.add("hidden");
-  $("list").classList.remove("hidden");
+  $("tabbar").classList.remove("hidden"); // G-2: عودة لشريط النوافذ على آخر نافذة
+  showTab(state.currentTab || "chats");
   $("back").classList.add("hidden");
   $("room-avatar").classList.add("hidden");
   $("room-title").textContent = t("appName");

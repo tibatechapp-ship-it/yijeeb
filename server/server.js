@@ -6,6 +6,8 @@ const crypto = require("crypto");
 const { Server } = require("socket.io");
 const { db, dbPath, stmts, saveMessage, getHistory, getHistoryAfter, stats, ensureRoutingToken } = require("./db");
 const { router: authRouter, verifyToken, authRequired, sessionValid } = require("./auth");
+// G-1: الدخول عبر جوجل + الحفظ السحابي المشفر للمراسلات (server/google.js)
+const { router: googleRouter } = require("./google");
 const { normalizeAddress } = require("./address");
 const security = require("./security");
 const push = require("./push");
@@ -48,6 +50,9 @@ app.use((req, res, next) => {
   next();
 });
 app.use(security.requireJson);
+// G-1: مُحلّل النسخة السحابية المشفرة (حتى 8MB) قبل المُحلّل العام — body-parser
+// يتخطى الجسم المُحلّل سابقًا (req._body) فلا تعارض ولا ازدواج
+app.use("/api/backup/cloud", express.json({ limit: "8mb" }));
 app.use(express.json({ limit: "64kb" }));
 // TWA (WS-3.1): Digital Asset Links لتطبيق أندرويد — قبل التوجيه الثابت لضمان الأولوية.
 // المسار الوحيد لهذا الملف — المعالج في server/twa.js (متغيرات ANDROID_PACKAGE_NAME /
@@ -67,9 +72,11 @@ app.use(express.static(path.join(__dirname, "..", "app"), { etag: true, lastModi
 // Rate limits
 app.use("/api/auth/login", security.authLimiter);
 app.use("/api/auth/register", security.authLimiter);
+app.use("/api/auth/google", security.authLimiter); // G-1: نفس حد محاولات الدخول
 app.use("/api/", security.apiLimiter);
 app.use("/api/attachments", security.uploadLimiter);
 app.use("/api/auth", authRouter);
+app.use("/api/auth", googleRouter); // G-1: /google/config و /google
 
 // ===== Health + Stats =====
 // إصلاح N-10 (مراجعة v2.0): بلا إحصاءات أعمال للعامة — العدود المحمية خلف /api/stats
@@ -442,6 +449,40 @@ app.post("/api/backup/import", authRequired, (req, res) => {
     return res.status(500).json({ error: "import failed" });
   }
   res.json({ ok: true, created: created.length, conversations: created });
+});
+
+// ===== G-1: الحفظ السحابي المشفر عبر جوجل — نسخة واحدة معتمة لكل مستخدم =====
+// العميل يشفر سجله ومفاتيحه بعبارة (PBKDF2 + AES-GCM) ثم يرفع الملف؛ الخادم
+// يخزنه معتمًا ولا يفكه أبدًا (نفس نمط key-backup F4-ت15). الرفع/الاستعادة
+// لمربوطي جوجل فقط — وظيفة الدخول عبر جوجل: «لمن يريد أن يحفظ دردشته أو مراسلاته».
+const CLOUD_BACKUP_MAX = 6 * 1024 * 1024;
+function validCloudBlob(b) {
+  if (!b || typeof b !== "object") return false;
+  if (b.format !== "yijeeb-backup" || b.v !== 1) return false;
+  const fields = ["salt", "iv", "ciphertext"];
+  return fields.every((k) => typeof b[k] === "string" && b[k].length > 0)
+    && Number.isInteger(b.iterations) && b.iterations >= 100000;
+}
+app.post("/api/backup/cloud", authRequired, (req, res) => {
+  if (!req.user.google_sub) return res.status(403).json({ error: "cloud_backup_requires_google" });
+  const blob = req.body;
+  if (!validCloudBlob(blob)) return res.status(400).json({ error: "invalid backup blob" });
+  const size = Buffer.byteLength(JSON.stringify(blob), "utf8");
+  if (size > CLOUD_BACKUP_MAX) return res.status(413).json({ error: "backup too large" });
+  const now = Date.now();
+  const prev = stmts.getCloudBackup.get(req.user.id);
+  stmts.upsertCloudBackup.run(req.user.id, JSON.stringify(blob), size, prev ? prev.created_at : now, now);
+  metrics.inc("cloud_backup_saves");
+  res.json({ ok: true, size, updated_at: now });
+});
+app.get("/api/backup/cloud", authRequired, (req, res) => {
+  const row = stmts.getCloudBackup.get(req.user.id);
+  if (!row) return res.status(404).json({ error: "no cloud backup" });
+  res.json({ blob: JSON.parse(row.blob), size_bytes: row.size_bytes, created_at: row.created_at, updated_at: row.updated_at });
+});
+app.delete("/api/backup/cloud", authRequired, (req, res) => {
+  const r = stmts.deleteCloudBackup.run(req.user.id);
+  res.json({ ok: true, deleted: r.changes > 0 });
 });
 
 // ===== Stories =====
