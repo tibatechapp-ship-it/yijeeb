@@ -26,6 +26,10 @@
   };
   const PAYLOAD_MAX = 8192;   // سقف الحمولة بعد التسلسل JSON (نمط الحشو: لا حمولات عملاقة)
   const UPDATES_MAX = 2000;   // سقف التحديثات المخزنة لكل مثيل (إعادة تشغيل محدودة)
+  // تحصين H3: سقف مجموعة التكرار — كانت تنمو بلا حد مع كل تحديث مستوعب.
+  // التفريغ عند السقف آمن: تطبيقات الطرف الأول طيّة بنمط آخر-كتابة-يفوز
+  // (config بحرس، vote بتعيين مباشر) فالإعادة اللاحقة لتحديث قديم لا تفسد الحالة
+  const SERIALS_MAX = 20000;
   const INSTANCE_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
   // convId → Map(instanceId → record)
@@ -81,6 +85,8 @@
     if (!Number.isFinite(serial) || serial <= 0) return null;
     const fresh = !r.serials.has(serial);
     if (fresh) {
+      // التفريغ بعد فحص fresh لا قبله — فحص التكرار لا يتأثر بالحد
+      if (r.serials.size >= SERIALS_MAX) r.serials.clear();
       r.serials.add(serial);
       const upd = { payload: env.p, serial };
       r.updates.push(upd);
@@ -147,6 +153,6 @@
   return {
     APPS, setEmit, setIdentity, isAppEnv, launch, ingest, attach,
     handleMessage, removeMessage, clearConv, recordsFor,
-    PAYLOAD_MAX, INSTANCE_RE,
+    PAYLOAD_MAX, INSTANCE_RE, SERIALS_MAX,
   };
 });

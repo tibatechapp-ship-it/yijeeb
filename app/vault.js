@@ -99,7 +99,10 @@
   async function enable(pass) {
     if (typeof pass !== "string" || pass.length < 4) throw new Error("weak passphrase");
     const meta = await storage.get(META_KEY);
-    if (meta && masterKey) return false; // مفعّلة ومفتوحة بالفعل
+    // تحصين H1: الخزنة المفعّلة لا تُفعَّل ثانيًا أبدًا حتى وهي مقفلة —
+    // كان الشرط القديم (meta && masterKey) يسمح بتفعيل ثانٍ فوق خزنة مقفلة
+    // فيستبدل المفتاح الرئيسي ويُتلف كل البنود المشفرة به صامتًا (بلا استرداد)
+    if (meta) return false;
     const salt = crypto.getRandomValues(new Uint8Array(16));
     const wrapKey = await deriveWrapKey(pass, salt);
     const raw = crypto.getRandomValues(new Uint8Array(32));

@@ -145,7 +145,12 @@ app.post(
   }
 );
 
+// تحصين H2: معرف المرفق hex-32 حصرًا — يُرفض قبل أي لمس للسجل أو القرص.
+// التخفيف القديم غير مباشر (السجل لن يوجد لمسار عدواني)، وهذا يحصن المستقبل
+// ضد أي مسار مستقبلي يُنشئ سجلات بمعرفات خارج التوليد الخادمي (اجتياز مسار)
+const ATTACH_ID_RE = /^[a-f0-9]{32}$/;
 app.get("/api/attachments/:id", authRequired, (req, res) => {
+  if (!ATTACH_ID_RE.test(String(req.params.id || ""))) return res.status(404).json({ error: "not found" });
   const row = stmts.getAttachment.get(req.params.id);
   if (!row) return res.status(404).json({ error: "not found" });
   if (!stmts.isMember.get(row.conversation_id, req.user.id)) return res.status(403).json({ error: "forbidden" });

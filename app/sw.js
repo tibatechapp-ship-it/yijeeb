@@ -40,8 +40,11 @@ self.addEventListener("push", (e) => {
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();
   const url = e.notification.data?.url || "/";
+  // تحصين H4: مسار نسبي على الأصل نفسه حصرًا — حمولة الدفع (مهما كان مصدرها)
+  // لا تفتح أبدًا عنوانًا خارجيًا عبر openWindow؛ أي شيء آخر يعود إلى "/"
+  const safe = typeof url === "string" && url.startsWith("/") && !url.startsWith("//") ? url : "/";
   e.waitUntil(clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
     for (const c of list) { if ("focus" in c) return c.focus(); }
-    return clients.openWindow(url);
+    return clients.openWindow(safe);
   }));
 });
