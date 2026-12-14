@@ -179,6 +179,37 @@ CREATE TABLE IF NOT EXISTS routing_tokens (
   created_at INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_rtoken_conv_user ON routing_tokens(conversation_id, user_id);
+-- F5-ت24: سجل أحداث الجهاز — فوق بنية تعدد الأجهزة (ت9). أحداث تشغيلية
+-- بلا محتوى رسائل: تسجيل/دخول/إبطال — لعرضها في لوحة إدارة الأجهزة.
+CREATE TABLE IF NOT EXISTS device_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  device_id TEXT,
+  event TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_devents_user ON device_events(user_id, at DESC);
+-- F5-ت19: غرف دائمة برابط — رابط واحد نشط لكل غرفة يبني على بنية رموز
+-- التوجيه (ت4): رمز عشوائي لا يُشتق، المضيف يجدّده فيموت الرابط القديم فورًا.
+CREATE TABLE IF NOT EXISTS room_links (
+  conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+  token TEXT UNIQUE NOT NULL,
+  owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  rotated_at INTEGER,
+  revoked_at INTEGER
+);
+-- F5-ت19: قائمة انتظار دخول الغرفة — الطلب يعتمده المضيف يدويًا؛
+-- لا انضمام صامت عبر الرابط إطلاقًا (قرار موثق في docs/design-f5-f6.md).
+CREATE TABLE IF NOT EXISTS room_join_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),
+  created_at INTEGER NOT NULL,
+  decided_at INTEGER,
+  UNIQUE(conversation_id, user_id)
+);
 `);
 
 // ترحيل H-05: إصدار الرموز — تغيير كلمة المرور يرفع الإصدار فتُرفض كل الجلسات القديمة
@@ -542,6 +573,54 @@ const stmts = {
   deleteDeviceKeyWrap: db.prepare(`DELETE FROM device_key_wraps WHERE device_id = ? AND user_id = ?`),
   // دوران هوية الحساب يجعل كل التغليفات القديمة ميتة (تغلّف مفتاحًا ملغى) — تُحذف
   deleteDeviceKeyWrapsForUser: db.prepare(`DELETE FROM device_key_wraps WHERE user_id = ?`),
+  /* ---------------- أحداث الأجهزة (F5-ت24) ---------------- */
+  insertDeviceEvent: db.prepare(
+    `INSERT INTO device_events (user_id, device_id, event, at) VALUES (?, ?, ?, ?)`
+  ),
+  listDeviceEvents: db.prepare(
+    `SELECT e.id, e.device_id, e.event, e.at, d.name AS device_name
+     FROM device_events e LEFT JOIN devices d ON d.id = e.device_id AND d.user_id = e.user_id
+     WHERE e.user_id = ? ORDER BY e.at DESC, e.id DESC LIMIT 100`
+  ),
+  touchDeviceSeen: db.prepare(
+    `UPDATE devices SET last_seen_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL`
+  ),
+  /* ---------------- الغرف الدائمة (F5-ت19) ---------------- */
+  insertRoomLink: db.prepare(
+    `INSERT INTO room_links (conversation_id, token, owner_id, created_at) VALUES (?, ?, ?, ?)`
+  ),
+  getRoomLinkByConv: db.prepare(
+    `SELECT conversation_id, token, owner_id, created_at, rotated_at FROM room_links
+     WHERE conversation_id = ? AND revoked_at IS NULL`
+  ),
+  getRoomLinkByToken: db.prepare(
+    `SELECT conversation_id, owner_id FROM room_links WHERE token = ? AND revoked_at IS NULL`
+  ),
+  rotateRoomLink: db.prepare(
+    `UPDATE room_links SET token = ?, rotated_at = ? WHERE conversation_id = ? AND revoked_at IS NULL`
+  ),
+  insertJoinRequest: db.prepare(
+    `INSERT INTO room_join_requests (conversation_id, user_id, status, created_at)
+     VALUES (?, ?, 'pending', ?)
+     ON CONFLICT(conversation_id, user_id) DO UPDATE SET
+       status = 'pending', created_at = excluded.created_at, decided_at = NULL
+     WHERE room_join_requests.status != 'pending'`
+  ),
+  getJoinRequest: db.prepare(`SELECT * FROM room_join_requests WHERE id = ? AND conversation_id = ?`),
+  pendingJoinRequests: db.prepare(
+    `SELECT r.id, r.user_id, r.created_at, u.username
+     FROM room_join_requests r JOIN users u ON u.id = r.user_id
+     WHERE r.conversation_id = ? AND r.status = 'pending' ORDER BY r.created_at ASC LIMIT 100`
+  ),
+  countPendingJoinRequests: db.prepare(
+    `SELECT COUNT(*) AS c FROM room_join_requests WHERE conversation_id = ? AND status = 'pending'`
+  ),
+  getJoinRequestForUser: db.prepare(
+    `SELECT id, status, created_at FROM room_join_requests WHERE conversation_id = ? AND user_id = ?`
+  ),
+  setJoinRequestStatus: db.prepare(
+    `UPDATE room_join_requests SET status = ?, decided_at = ? WHERE id = ?`
+  ),
 };
 
 // ===== تغليف شفاف للأعمدة الحساسة (تقنية 1) =====

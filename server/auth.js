@@ -96,6 +96,7 @@ function createSession(userId, req, deviceId = null) {
   const id = crypto.randomUUID();
   const now = Date.now();
   stmts.insertSession.run(id, userId, now, now, String(req.get("user-agent") || "").slice(0, 300), String(req.ip || ""), deviceId);
+  if (deviceId) logDeviceEvent(userId, deviceId, "login"); // F5-ت24
   return id;
 }
 
@@ -103,6 +104,10 @@ function createSession(userId, req, deviceId = null) {
 const DEVICE_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 // مفتاح عام للجهاز (WS-3.2b): base64 قياسي بطول معقول — يُرفض الصامت إن كان تالفًا
 const DEVICE_PK_RE = /^[A-Za-z0-9+/=]+$/;
+// F5-ت24: سجل أحداث الجهاز — أحداث تشغيلية بلا محتوى رسائل، تُعرض في لوحة الأمان
+function logDeviceEvent(userId, deviceId, event) {
+  try { stmts.insertDeviceEvent.run(userId, deviceId || null, event, Date.now()); } catch { /* السجل تحسين — فشله لا يمنع المسار */ }
+}
 function validDevicePublicKey(pk) {
   return typeof pk === "string" && pk.length >= 80 && pk.length <= 400 && DEVICE_PK_RE.test(pk);
 }
@@ -117,6 +122,7 @@ function evictOldestDeviceIfFull(userId, now) {
     stmts.revokeDevice.run(now, oldest.id, userId);
     stmts.deleteSessionsForDevice.run(userId, oldest.id);
     stmts.deleteDeviceKeyWrap.run(userId, oldest.id);
+    logDeviceEvent(userId, oldest.id, "revoked"); // إزاحة تلقائية بحد السقف
     metrics.inc("device_revocations");
   } catch { /* السقف تحسين سلامة — فشله لا يمنع التسجيل */ }
 }
@@ -138,6 +144,7 @@ function resolveDevice(userId, body) {
   }
   evictOldestDeviceIfFull(userId, now);
   stmts.insertDevice.run(d.id, userId, name, platform, publicKey, now, now);
+  logDeviceEvent(userId, d.id, "registered"); // F5-ت24
   metrics.inc("devices_registered");
   return d.id;
 }
@@ -156,8 +163,11 @@ function sessionValid(p, user) {
   if (!p || !p.jti) return true;
   const s = stmts.getSession.get(p.jti);
   if (!s || s.user_id !== user.id || s.revoked_at) return false;
-  // تحديث آخر نشاط بمعدل مخفَّض (لا كتابة مع كل طلب)
-  if (!s.last_seen_at || Date.now() - s.last_seen_at > 300000) stmts.touchSession.run(Date.now(), p.jti);
+  // تحديث آخر نشاط بمعدل مخفَّض (لا كتابة مع كل طلب) — وآخر ظهور للجهاز معه (F5-ت24)
+  if (!s.last_seen_at || Date.now() - s.last_seen_at > 300000) {
+    stmts.touchSession.run(Date.now(), p.jti);
+    if (s.device_id) stmts.touchDeviceSeen.run(Date.now(), s.device_id, user.id);
+  }
   return true;
 }
 function authRequired(req, res, next) {
@@ -329,8 +339,14 @@ router.delete("/devices/:id", authRequired, (req, res) => {
   const isCurrentDevice = !!(cur && cur.device_id === id);
   stmts.deleteSessionsForDevice.run(req.user.id, id);
   stmts.deleteDeviceKeyWrap.run(req.user.id, id);
+  logDeviceEvent(req.user.id, id, "revoked"); // F5-ت24
   metrics.inc("device_revocations");
   res.json({ ok: true, relogin: isCurrentDevice });
+});
+
+// F5-ت24: سجل أحداث الأجهزة — تشغيلي بلا محتوى رسائل، لصاحب الأجهزة فقط
+router.get("/devices/events", authRequired, (req, res) => {
+  res.json({ events: stmts.listDeviceEvents.all(req.user.id) });
 });
 
 /* ================== نقل المفاتيح بين الأجهزة (WS-3.2b) ==================

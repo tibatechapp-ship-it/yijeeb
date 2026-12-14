@@ -55,6 +55,8 @@
       <button id="call-video" class="icon hidden" title="🎥">🎥</button>
       <button id="safety-btn" class="icon hidden" title="🛡">🛡</button>
       <button id="copy-link" class="icon hidden" title="🔗">🔗</button>
+      <button id="room-link-btn" class="icon hidden" title="🏠">🏠</button>
+      <button id="room-rotate-btn" class="icon hidden" title="🔁">🔁</button>
       <button id="new-chat" class="icon" title="+">+</button>
       <button id="stories-btn" class="icon" title="◉">◉</button>
       <button id="assistant-btn" class="icon asst-btn" title="✦">✦</button>
@@ -67,6 +69,8 @@
   <section id="list" class="list"></section>
 
   <section id="chat-area" class="chat hidden">
+    <!-- F5-ت19: لوحة طلبات الانضمام للمضيف -->
+    <div id="room-reqs" class="hidden"></div>
     <div class="search-row">
       <input id="search" data-i18n-ph="search" placeholder="ابحث في الرسائل..." />
     </div>
@@ -307,6 +311,7 @@
 <script src="/identity.js?v=1"></script>
 <script src="/media-e2ee.js?v=1"></script>
 <script src="/ratchet.js?v=1"></script>
+<script src="/fanout.js?v=1"></script>
 <script src="/vault.js?v=1"></script>
 <script src="/vendor/qrcode.js?v=1"></script>
 <script src="/app.js?v=7"></script>

@@ -16,6 +16,9 @@ const state = {
   keyTransferDone: false, // WS-3.2b: هذا الجهاز استلم مفاتيح الحساب من جهاز آخر
   ratchetReady: false, // WS-3.4: خيط الرتشة للمحادثة الحالية جاهز للإرسال
 };
+// F5-ت9-ب: كياش تغليفات الأجهزة — أجهزتي (لكل جلسة) وأجهزة الطرف (لكل DM)
+state.ownDevKeys = null;
+state.peerDevKeys = {};
 // WS-X: بدل كشف window.state الكامل — واجهة قراءة فقط بحقول مسموحة تحديدًا.
 // الوحدات الأولى-party (assistant/agents) بحاجة فعلية إلى مفاتيح التشفير لتشفير
 // المسودة من الجهاز؛ التوكن مستبعد صراحة من الواجهة (مصدره localStorage فقط)،
@@ -288,8 +291,55 @@ async function sealRatchet(conv, obj) {
     localStorage.setItem(k, JSON.stringify(log));
   } catch { /* سجل اختياري — فشله لا يمنع الإرسال */ }
   // الحاوية الخارجية: JSON{v:2,w} مُرمّز base64 (بلا mk أبدًا) — b64 على بايتات لا سلسلة
-  const container = JSON.stringify({ v: 2, w: { t: wire.t, rh: wire.rh, ct: wire.ct, iv: wire.iv } });
+  // F5-ت9-ب: يُلحق حقل d (تغليفة mk لكل جهاز مستهدف) داخل الحاوية — يعيش داخل
+  // النص المشفر فلا يراه الخادم، ويتجاهله العميل القديم (نافذة توافق كاملة).
+  let containerObj = { v: 2, w: { t: wire.t, rh: wire.rh, ct: wire.ct, iv: wire.iv } };
+  try {
+    if (typeof YijFanout !== "undefined" && wire.mk) {
+      const devKp = await ensureDeviceKeypair();
+      const targets = await fanoutTargets(conv);
+      if (devKp && targets.length) {
+        const entries = [];
+        for (const d of targets.slice(0, YijFanout.MAX_DEVICE_ENTRIES)) {
+          try {
+            const wrapped = await YijCrypto.wrapForDevice(devKp.privateKey, devKp.publicKey, d.pk, wire.mk);
+            const e = YijFanout.buildEntry(d, wrapped);
+            if (e) entries.push(e);
+          } catch { /* جهاز واحد فاشل لا يفسد البقية */ }
+        }
+        containerObj = YijFanout.attach(containerObj, entries);
+      }
+    }
+  } catch { /* fanout تحسين — فشله لا يمنع الإرسال (المسار القديم يكفي) */ }
+  const container = JSON.stringify(containerObj);
   return { ciphertext: YijCrypto.b64(new TextEncoder().encode(container)), iv: wire.iv };
+}
+
+// F5-ت9-ب: أهداف التغليف — أجهزة الطرف الآخر (DM) + بقية أجهزتي (يفتح صدى رسايلي
+// على أجهزتي الأخرى). مكيّشة لكل جلسة/محادثة؛ فشل الجلب يعني بلا d وإرسال
+// بالمسار القديم (نافذة التوافق نفسها).
+async function fanoutTargets(conv) {
+  const targets = [];
+  try {
+    if (!state.ownDevKeys) {
+      const { devices } = await api("/api/auth/devices");
+      state.ownDevKeys = (devices || [])
+        .filter((d) => !d.current && d.device_public_key)
+        .map((d) => ({ id: d.id, pk: d.device_public_key }));
+    }
+    targets.push(...(state.ownDevKeys || []));
+  } catch { state.ownDevKeys = []; }
+  if (conv && conv.type === "dm") {
+    try {
+      if (!state.peerDevKeys) state.peerDevKeys = {};
+      if (!state.peerDevKeys[conv.id]) {
+        const r = await api(`/api/conversations/${conv.id}/devices`).catch(() => null);
+        state.peerDevKeys[conv.id] = r && Array.isArray(r.devices) ? r.devices : [];
+      }
+      targets.push(...(state.peerDevKeys[conv.id] || []));
+    } catch { /* بلا أجهزة الطرف — المسار القديم */ }
+  }
+  return targets;
 }
 
 // فك رسالة أرسلتها أنت (صدى أو تاريخ) من سجل المرسل المحلي — لا يمس حالة الرتشة إطلاقًا
@@ -408,6 +458,29 @@ async function openEnvelope(m) {
     if (outer && outer.v === 2 && outer.w && outer.w.rh) {
       // الذي كان سيخطو رتشة جهاز الطرف خطأً فيُفسد جلستها.
       const isMine = (m.senderId != null && state.user && m.senderId === state.user.id) || outer.w.t === myThreadId();
+      // F5-ت9-ب: مسار الجهاز أولًا — تغليفة ECDH مستقلة لجهازي تفتح الرسالة
+      // بلا مساس بسلاسل الرتشة (آمن تعدد الأجهزة: صدى رسايلي على أجهزتي
+      // الأخرى ورسائل الطرف على كل أجهزته). الفشل يسقط للمسار القديم.
+      if (typeof YijFanout !== "undefined" && typeof YijRatchet !== "undefined") {
+        const entry = YijFanout.findEntry(outer, myThreadId());
+        if (entry) {
+          try {
+            const devKp = await ensureDeviceKeypair();
+            const conv = state.activeConv;
+            if (devKp && conv) {
+              const mk = await YijCrypto.unwrapFromDevice(
+                { wrapped_key: entry.wk, iv: entry.iv, sender_public_key: entry.spk }, devKp.privateKey
+              );
+              const pt = await YijRatchet.decryptWithStoredMk(mk, outer.w.ct, outer.w.iv, String(conv.id), outer.w.rh);
+              const env = parseEnvPlaintext(pt);
+              state.envCache.set(m.id, env);
+              return env;
+            }
+          } catch (e) {
+            console.warn("device-entry decrypt failed, chain fallback:", e && e.message);
+          }
+        }
+      }
       const env = isMine ? await openOwnRatchet(m, outer.w) : await openRatchet(m, outer.w);
       if (env) state.envCache.set(m.id, env);
       return env;
@@ -645,12 +718,32 @@ async function enterApp() {
 async function handleDeepLink() {
   try {
     const q = new URLSearchParams(location.search);
+    // F5-ت19: رابط غرفة دائمة /?r=<رمز> — طلب انضمام ينتظر موافقة المضيف
+    const rtk = q.get("r");
+    if (rtk) {
+      history.replaceState(null, "", location.pathname);
+      await joinRoomByToken(rtk);
+      return;
+    }
     const tk = q.get("c");
     if (!tk) return;
     const conv = state.convs.find((c) => c.token === tk);
     if (conv) await openConversation(conv);
     history.replaceState(null, "", location.pathname);
   } catch { /* رابط غير صالح — الدخول العادي */ }
+}
+// F5-ت19: الانضمام عبر رابط غرفة — طلب في قائمة انتظار المضيف؛ القبول يصل فورًا عبر room:joined
+async function joinRoomByToken(tk) {
+  try {
+    const r = await api("/api/rooms/join/" + encodeURIComponent(tk), { method: "POST", body: JSON.stringify({}) });
+    if (r.status === "member") {
+      await loadConversations();
+      const c = state.convs.find((x) => x.id === r.conversationId);
+      if (c) await openConversation(c);
+    } else if (r.status === "pending") {
+      flashStatus(t("roomJoinSent"));
+    }
+  } catch { flashStatus(t("roomLinkBad")); }
 }
 // F4-ت27: نسخ رابط المحادثة للمشاركة
 const copyLinkBtn = $("copy-link");
@@ -660,6 +753,61 @@ if (copyLinkBtn) copyLinkBtn.addEventListener("click", () => {
   navigator.clipboard.writeText(location.origin + "/?c=" + conv.token);
   flashStatus(t("linkCopied"));
 });
+
+// F5-ت19: رابط الغرفة الدائمة — المضيف ينسخه ويشاركه؛ الانضمام يعتمد يدويًا من الانتظار
+const roomLinkBtn = $("room-link-btn");
+if (roomLinkBtn) roomLinkBtn.addEventListener("click", async () => {
+  const conv = state.activeConv;
+  if (!conv || conv.type === "dm") return;
+  try {
+    const r = await api(`/api/rooms/${conv.id}/link`, { method: "POST", body: JSON.stringify({}) });
+    prompt(t("roomLinkShow"), location.origin + "/?r=" + r.token);
+  } catch (e) { flashStatus(trError(e.message)); }
+});
+const roomRotateBtn = $("room-rotate-btn");
+if (roomRotateBtn) roomRotateBtn.addEventListener("click", async () => {
+  const conv = state.activeConv;
+  if (!conv || conv.type === "dm") return;
+  if (!confirm(t("roomRotateConfirm"))) return;
+  try {
+    const r = await api(`/api/rooms/${conv.id}/link/rotate`, { method: "POST", body: JSON.stringify({}) });
+    prompt(t("roomLinkShow"), location.origin + "/?r=" + r.token);
+  } catch (e) { flashStatus(trError(e.message)); }
+});
+
+// F5-ت19: لوحة طلبات الانضمام للمضيف — قبول/رفض لكل طلب
+async function renderRoomRequests() {
+  const box = $("room-reqs");
+  const conv = state.activeConv;
+  if (!box || !conv || conv.type === "dm" || conv.ownerId !== state.user.id) return;
+  box.innerHTML = "";
+  box.classList.add("hidden");
+  try {
+    const { requests } = await api(`/api/rooms/${conv.id}/requests`);
+    if (!requests || !requests.length) return;
+    box.classList.remove("hidden");
+    box.appendChild(mkEl("p", "hint", t("roomReqsTitle")));
+    for (const r of requests) {
+      const row = mkEl("div", "session-row");
+      const info = mkEl("div", "session-info");
+      info.appendChild(mkEl("b", null, r.username || String(r.user_id)));
+      info.appendChild(mkEl("small", null, new Date(r.created_at).toLocaleString(state.locale)));
+      row.appendChild(info);
+      const ok = mkEl("button", "ghost", t("roomApprove"));
+      ok.onclick = () => decideRoomRequest(conv.id, r.id, "approve");
+      const no = mkEl("button", "ghost danger", t("roomReject"));
+      no.onclick = () => decideRoomRequest(conv.id, r.id, "reject");
+      row.append(ok, no);
+      box.appendChild(row);
+    }
+  } catch { /* المضيف فقط — الفشل صامت */ }
+}
+async function decideRoomRequest(convId, reqId, decision) {
+  try {
+    await api(`/api/rooms/${convId}/requests/${reqId}`, { method: "POST", body: JSON.stringify({ decision }) });
+  } catch (e) { flashStatus(trError(e.message)); }
+  renderRoomRequests();
+}
 
 function leaveApp() {
   endCall(false);
@@ -748,6 +896,33 @@ async function loadSecurityPanel() {
     // WS-3.2b: فتح اللوحة فرصة لإعادة المزامنة (جهاز جديد ربما سجّل بعد آخر مزامنة)
     state.keyWrapSynced = false;
     syncDeviceKeys();
+    // F5-ت24: سجل أحداث الأجهزة — زر إظهار/إخفاء، الأحداث تشغيلية بلا محتوى رسائل
+    if (dev && !dev.querySelector(".dev-events-toggle")) {
+      const tgl = mkEl("button", "ghost dev-events-toggle", t("devEventsShow"));
+      const list = mkEl("div", "dev-events hidden");
+      tgl.onclick = async () => {
+        const show = list.classList.contains("hidden");
+        tgl.textContent = t(show ? "devEventsHide" : "devEventsShow");
+        list.classList.toggle("hidden", !show);
+        if (show && !list.childElementCount) {
+          list.appendChild(mkEl("p", "hint", t("devEventsTitle")));
+          try {
+            const { events } = await api("/api/auth/devices/events");
+            const map = { registered: "evRegistered", login: "evLogin", revoked: "evRevoked" };
+            for (const ev of (events || []).slice(0, 50)) {
+              const row = mkEl("div", "session-row");
+              const info = mkEl("div", "session-info");
+              info.appendChild(mkEl("b", null, t(map[ev.event] || ev.event)));
+              info.appendChild(mkEl("small", null, [ev.device_name, new Date(ev.at).toLocaleString(state.locale)].filter(Boolean).join(" · ")));
+              row.appendChild(info);
+              list.appendChild(row);
+            }
+          } catch { list.appendChild(mkEl("p", "hint", t("connErr"))); }
+        }
+      };
+      dev.appendChild(tgl);
+      dev.appendChild(list);
+    }
   } catch (e) { if (dev) dev.appendChild(mkEl("p", "hint", t("connErr"))); }
 }
 
@@ -1003,6 +1178,18 @@ function connectSocket() {
     if (conv && (conv.unread || 0) > 0) { conv.unread = 0; renderList(); }
   });
 
+  // F5-ت19: لوحة طلبات انضمام جديدة/قرارات — تحديث فوري للمضيف إن كانت المحادثة النشطة
+  state.socket.on("room:requests", ({ conversationId }) => {
+    if (state.activeConv && Number(conversationId) === state.activeConv.id) renderRoomRequests();
+  });
+  // F5-ت19: قبول المضيف لطلب الانضمام — الغرفة تُحمّل وتُفتح فورًا
+  state.socket.on("room:joined", async ({ conversationId }) => {
+    flashStatus(t("roomJoined"));
+    await loadConversations().catch(() => {});
+    const c = state.convs.find((x) => x.id === conversationId);
+    if (c) await openConversation(c);
+  });
+
   state.socket.on("message:rejected", async ({ reason }) => {
     if (reason === "key_version_mismatch" && state.activeConv) {
       state.activeKey = null;
@@ -1132,6 +1319,13 @@ async function openConversation(conv) {
   $("safety-btn").classList.toggle("hidden", conv.type !== "dm");
   // F4-ت27: زر نسخ الرابط — للمحادثات ذات رمز توجيه
   $("copy-link").classList.toggle("hidden", !conv.token);
+  // F5-ت19: أزرار الغرفة الدائمة + لوحة طلبات الانضمام — للمضيف فقط
+  const isRoomHost = conv.type !== "dm" && conv.ownerId === state.user.id;
+  $("room-link-btn").classList.toggle("hidden", !isRoomHost);
+  $("room-rotate-btn").classList.toggle("hidden", !isRoomHost);
+  const rqBox = $("room-reqs");
+  if (rqBox) { rqBox.classList.add("hidden"); rqBox.innerHTML = ""; }
+  if (isRoomHost) renderRoomRequests();
   $("messages").innerHTML = "";
   $("typing").textContent = "";
   $("load-older").classList.add("hidden");
@@ -1654,7 +1848,11 @@ $("group-form").addEventListener("submit", async (e) => {
   const type = $("group-type").value;
   $("group-modal").classList.add("hidden");
   try {
-    const { id } = await api("/api/conversations", { method: "POST", body: JSON.stringify({ type, name, members: [] }) });
+    // F5-ت19: المجموعات الجديدة غرف دائمة برابط مشاركة — القناة تبقى كما هي
+    const created = type === "group"
+      ? await api("/api/rooms", { method: "POST", body: JSON.stringify({ name, members: [] }) })
+      : await api("/api/conversations", { method: "POST", body: JSON.stringify({ type, name, members: [] }) });
+    const id = created.id;
     const added = [];
     for (const u of usernames) {
       try { const r = await api(`/api/conversations/${id}/members`, { method: "POST", body: JSON.stringify({ username: u }) }); added.push(r.member); } catch {}
@@ -2317,6 +2515,10 @@ $("back").addEventListener("click", () => {
   state.envCache.clear();
   $("load-older").classList.add("hidden");
   $("safety-btn").classList.add("hidden");
+  $("room-link-btn").classList.add("hidden");
+  $("room-rotate-btn").classList.add("hidden");
+  const rq = $("room-reqs");
+  if (rq) { rq.classList.add("hidden"); rq.innerHTML = ""; }
   $("chat-area").classList.add("hidden");
   $("list").classList.remove("hidden");
   $("back").classList.add("hidden");
