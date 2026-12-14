@@ -12,7 +12,7 @@ services:
     healthCheckPath: /health
     envVars:
       - key: NODE_VERSION
-        value: "22.14.0"
+        value: "24.23.0"
       - key: NODE_ENV
         value: production
       - key: JWT_SECRET
@@ -32,7 +32,7 @@ services:
 #      - key: DATA_DIR
 #        value: /var/data
 #      - key: NODE_VERSION
-#        value: "22.14.0"
+#        value: "24.23.0"
 #      - key: NODE_ENV
 #        value: production
 #      - key: JWT_SECRET

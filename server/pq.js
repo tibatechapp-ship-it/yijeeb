@@ -11,14 +11,21 @@
 const cryptoNode = require("node:crypto");
 const { promisify } = require("node:util");
 
-const encapsulateKem = promisify(cryptoNode.encapsulate);
-const decapsulateKem = promisify(cryptoNode.decapsulate);
+// TYB-8: فحص القدرة — ML-KEM يتطلب Node ≥ 24 (OpenSSL ≥ 3.5). الإصدارات الأقدم لا تملك
+// encapsulate/decapsulate وكان promisify(undefined) يعطل تحميل الوحدة نفسها حتى مع
+// PQ_ENABLED=0. الآن تُحمَّل الوحدة بأمان في أي إصدار وتُعطَّل PQ برسالة واضحة.
+function pqSupported() {
+  return typeof cryptoNode.encapsulate === "function" && typeof cryptoNode.decapsulate === "function";
+}
+const encapsulateKem = pqSupported() ? promisify(cryptoNode.encapsulate) : null;
+const decapsulateKem = pqSupported() ? promisify(cryptoNode.decapsulate) : null;
 
 function pqEnabled() {
-  return process.env.PQ_ENABLED === "1";
+  return process.env.PQ_ENABLED === "1" && pqSupported();
 }
 
 function mlKemKeypair() {
+  if (!pqSupported()) throw new Error("ML-KEM غير مدعوم في هذه البيئة — يتطلب Node ≥ 24 (OpenSSL ≥ 3.5)");
   const { publicKey, privateKey } = cryptoNode.generateKeyPairSync("ml-kem-768");
   return {
     publicKey: Buffer.from(publicKey.export({ format: "der", type: "spki" })),
@@ -28,12 +35,14 @@ function mlKemKeypair() {
 
 // تغليف سر مشترك تحت مفتاح KEM عام — يعيده المالك فقط بفك التغليف
 async function mlKemEncapsulate(publicKeyDer) {
+  if (!pqSupported()) throw new Error("ML-KEM غير مدعوم في هذه البيئة — يتطلب Node ≥ 24 (OpenSSL ≥ 3.5)");
   const pk = cryptoNode.createPublicKey({ key: publicKeyDer, format: "der", type: "spki" });
   const { sharedKey, ciphertext } = await encapsulateKem(pk);
   return { ss: Buffer.from(sharedKey), ct: Buffer.from(ciphertext) };
 }
 
 async function mlKemDecapsulate(privateKeyDer, ct) {
+  if (!pqSupported()) throw new Error("ML-KEM غير مدعوم في هذه البيئة — يتطلب Node ≥ 24 (OpenSSL ≥ 3.5)");
   const sk = cryptoNode.createPrivateKey({ key: privateKeyDer, format: "der", type: "pkcs8" });
   const sharedKey = await decapsulateKem(sk, Buffer.from(ct)); // التوقيع: (key, ciphertext)
   return Buffer.from(sharedKey);
@@ -69,6 +78,6 @@ async function hybridSessionOpen(myKemPrivDer, ct, ecdhSecret, infoStr) {
 }
 
 module.exports = {
-  pqEnabled, mlKemKeypair, mlKemEncapsulate, mlKemDecapsulate,
+  pqEnabled, pqSupported, mlKemKeypair, mlKemEncapsulate, mlKemDecapsulate,
   hybridCombine, hybridSession, hybridSessionOpen,
 };

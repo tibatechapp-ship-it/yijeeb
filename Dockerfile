@@ -5,7 +5,8 @@
 #   docker build -t yijeeb .
 #   docker run -d -p 3000:3000 -v yijeeb-data:/data --name yijeeb yijeeb
 # ============================================================
-FROM node:22-alpine
+# TYB-8: Node 24 موحّد مع CI — ML-KEM-768 (PQ_ENABLED=1) يتطلب Node ≥ 24 / OpenSSL ≥ 3.5
+FROM node:24-alpine
 
 ENV NODE_ENV=production
 
