@@ -14,6 +14,10 @@ const rtc = require("./rtc");
 const twa = require("./twa");
 const alerts = require("./alerts");
 
+// TYB-11: فهرس مركب لترحيل الجلب التزايدي (WHERE conversation_id = ? AND id > ?)
+// — يخدم getHistoryAfter في الباكفيل ت9-ج بدل مسح كامل للمحادثة
+db.exec("CREATE INDEX IF NOT EXISTS idx_messages_conv_id ON messages(conversation_id, id)");
+
 push.init();
 
 const app = express();
@@ -500,9 +504,6 @@ app.post("/api/push/unsubscribe", authRequired, (req, res) => {
   res.json({ ok: true });
 });
 
-// error handler أخيرًا
-app.use(security.errorHandler);
-
 // ===== F5-ت19: الغرف الدائمة برابط =====
 // قرار موثق (docs/design-f5-f6.md): الرابط دائم بلا انتهاء زمني، والمضيف
 // يجدّده فيميت القديم فورًا، والانضمام عبر قائمة انتظار يعتمدها المضيف
@@ -614,6 +615,10 @@ app.post("/api/rooms/:id/requests/:reqId", authRequired, (req, res) => {
   res.json({ ok: true });
 });
 
+// TYB-6: معالج الأخطاء بعد كل المسارات — كان مسجلًا قبل مسارات /api/rooms/* فتجاوزتها
+// أخطاؤها إلى المعالج الافتراضي لـExpress (يسرب كومة التتبع في الإنتاج)
+app.use(security.errorHandler);
+
 // ===== Socket.IO =====
 io.use((socket, next) => {
   const token = socket.handshake.auth?.token;
@@ -671,14 +676,16 @@ function broadcastPresence(userId, online) {
 // ===== Calls (WebRTC signaling) — الوسائط تُنقل طرف-لططف عبر DTLS-SRTP، الخادم يمرر الإشارات فقط =====
 const activeCalls = new Map(); // userId -> peerUserId
 
+// TYB-11: غرفة "user:<id>" لكل مستخدم عند الاتصال — توجيه O(1) عبر غرف Socket.IO
+// بدل مسح كل المقابس المتصلة في كل إرسال (كان O(M×N): رسائل × مقابس)
 function emitToUser(userId, event, payload, exceptSocketId = null) {
-  for (const [, s] of io.sockets.sockets) {
-    if (s.user && s.user.id === userId && s.id !== exceptSocketId) s.emit(event, payload);
-  }
+  const room = "user:" + userId;
+  if (exceptSocketId) io.to(room).except(exceptSocketId).emit(event, payload);
+  else io.to(room).emit(event, payload);
 }
 function userOnline(userId) {
-  for (const [, s] of io.sockets.sockets) if (s.user && s.user.id === userId) return true;
-  return false;
+  const room = io.sockets.adapter.rooms.get("user:" + userId);
+  return Boolean(room && room.size > 0);
 }
 function usersShareConversation(a, b) {
   const row = db.prepare(
@@ -712,6 +719,7 @@ io.on("connection", (socket) => {
   if (agentsRuntime) agentsRuntime.attach(socket); // أحداث الوكلاء: agent:run / agent:decide / agent:approvals
   if (!presence.has(uid)) presence.set(uid, new Set());
   presence.get(uid).add(socket.id);
+  socket.join("user:" + uid); // TYB-11: غرفة المستخدم — أساس التوجيه O(1) في emitToUser/userOnline
   broadcastPresence(uid, true);
 
   const convs = db.prepare("SELECT conversation_id FROM conversation_members WHERE user_id = ?").all(uid);
@@ -791,10 +799,8 @@ io.on("connection", (socket) => {
     const memberRows = db.prepare(
       "SELECT user_id FROM conversation_members WHERE conversation_id = ?"
     ).all(conversationId);
-    const onlineUserIds = new Set();
-    for (const [, s] of io.sockets.sockets) {
-      if (s.user) onlineUserIds.add(s.user.id);
-    }
+    // TYB-11: فحص الاتصال عبر غرفة المستخدم — بلا مسح شامل للمقابس في كل رسالة
+    const isOnline = (id) => { const r = io.sockets.adapter.rooms.get("user:" + id); return !!(r && r.size > 0); };
     for (const mm of memberRows) {
       const isSender = mm.user_id === uid;
       let tkOut = null;
@@ -806,7 +812,7 @@ io.on("connection", (socket) => {
         ephemeral_ttl: saved.ephemeral_ttl, key_version: saved.key_version,
         attachmentId: saved.attachmentId, mine: isSender,
       };
-      if (onlineUserIds.has(mm.user_id)) {
+      if (isOnline(mm.user_id)) {
         emitToUser(mm.user_id, "message", wire);
       } else if (!isSender) {
         // F4-ت25: دفع مجمّع لغير المتصلين — نافذة زمنية قصيرة تجمع الرسائل في ملخص واحد
@@ -823,6 +829,7 @@ io.on("connection", (socket) => {
     if (saved.ephemeral_ttl > 0) {
       setTimeout(() => {
         stmts.deleteMessage.run(saved.id);
+        purgeOrphanAttachments([saved.attachmentId]); // TYB-10: مرفق الزوالية لا يبقى يتيمًا
         io.to("conv:" + conversationId).emit("message:deleted", { id: saved.id });
       }, saved.ephemeral_ttl * 1000);
     }
@@ -837,6 +844,7 @@ io.on("connection", (socket) => {
       return;
     }
     stmts.deleteMessage.run(messageId);
+    purgeOrphanAttachments([row.attachment_id]); // TYB-10: مرفق الرسالة المحذوفة لا يبقى يتيمًا
     io.to("conv:" + row.conversation_id).emit("message:deleted", { id: messageId });
   });
 
@@ -947,11 +955,28 @@ if ((process.env.ALERTS_ENABLED || "1") !== "0") {
 
 // إصلاح H-03/M-08: مسح دوري — رسائل زوالية منتهية وقصص منتهية تُحذف من القاعدة
 // حتى بعد إعادة التشغيل (المؤقت في الذاكرة وحده يفقد المهام عند restart فتنجو الزوالية)
+// TYB-10: تنظيف المرفقات اليتيمة — حذف صف الرسالة لا يحذف صف المرفق ولا الملف على القرص
+// (حتى 30MB لكل مرفق يتيمة تبقى للأبد). يُحذف المرفق فقط إن لم يعد أي رسالة تشير إليه
+// (مرفق مشترك بين رسالتين ينجو)، ومعرفات خارج نمط hex-32 تُتجاهل (تحصين H2).
+function purgeOrphanAttachments(attachmentIds) {
+  const ids = [...new Set((Array.isArray(attachmentIds) ? attachmentIds : [attachmentIds])
+    .filter((x) => typeof x === "string" && ATTACH_ID_RE.test(x)))];
+  for (const id of ids) {
+    try {
+      if (db.prepare("SELECT 1 FROM messages WHERE attachment_id = ? LIMIT 1").get(id)) continue;
+      db.prepare("DELETE FROM attachments WHERE id = ?").run(id);
+      fs.promises.unlink(path.join(UPLOAD_DIR, id + ".bin")).catch(() => {});
+    } catch (e) { console.error("[attachments-purge]", e.message); }
+  }
+}
+
 const SWEEP_MS = 10 * 60 * 1000;
 setInterval(() => {
   try {
+    const expired = db.prepare("SELECT attachment_id FROM messages WHERE ephemeral_ttl > 0 AND time + ephemeral_ttl * 1000 <= ?").all(Date.now());
     db.prepare("DELETE FROM messages WHERE ephemeral_ttl > 0 AND time + ephemeral_ttl * 1000 <= ?").run(Date.now());
     db.prepare("DELETE FROM stories WHERE expires_at <= ?").run(Date.now());
+    purgeOrphanAttachments(expired.map((r) => r.attachment_id)); // TYB-10: مرفقات الزوالية الممسوحة
   } catch (e) { console.error("[sweep]", e.message); }
 }, SWEEP_MS).unref();
 
@@ -967,4 +992,4 @@ process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
 process.on("SIGINT", () => gracefulShutdown("SIGINT"));
 
 // تصدير للاختبارات التكاملية (node --test) — لا يؤثر على التشغيل المباشر
-module.exports = { app, server, io };
+module.exports = { app, server, io, purgeOrphanAttachments }; // الأخيرة: TYB-10 للاختبارات

@@ -1,6 +1,15 @@
-const CACHE = "yijeeb-v10";
-// أصول التطبيق — تُطابق بتجاهل سلسلة الاستعلام (?v=) حتى لا تفوت نسخة مُسمّاة
-const ASSETS = ["/", "/index.html", "/style.css", "/app.js", "/i18n.js", "/crypto.js", "/ratchet.js", "/vendor/qrcode.js", "/assistant.js", "/agents.js", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
+const CACHE = "yijeeb-v11";
+// أصول التطبيق تُسبق التخزين عند التثبيت — TYB-7: كانت القائمة ناقصة 8 ملفات (identity،
+// media-e2ee، fanout، webxdc، vault، applock، local-rules، words-ar) وتطبيقات webxdc
+// نفسها، فكان أول تحميل أوفلاين يفشل. الطلبات ذات ?v= تُخزَّن بمفتاحها الكامل.
+const ASSETS = [
+  "/", "/index.html", "/style.css", "/app.js", "/i18n.js", "/crypto.js", "/ratchet.js",
+  "/vendor/qrcode.js", "/assistant.js", "/agents.js", "/local-rules.js", "/words-ar.js",
+  "/identity.js", "/media-e2ee.js", "/fanout.js", "/webxdc.js", "/vault.js", "/applock.js",
+  "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png",
+  "/webxdc/xdc-bridge.js", "/webxdc/poll/index.html", "/webxdc/poll/app.js",
+  "/webxdc/list/index.html", "/webxdc/list/app.js",
+];
 
 self.addEventListener("install", (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting())));
 self.addEventListener("activate", (e) => e.waitUntil(
@@ -13,15 +22,27 @@ self.addEventListener("fetch", (e) => {
   if (e.request.method !== "GET") return;
   // طلبات الشبكة للـ API والـ socket تمر مباشرة
   if (e.request.url.includes("/api/") || e.request.url.includes("/socket.io")) return;
-  e.respondWith(caches.match(e.request, { ignoreSearch: true }).then((r) => r || fetch(e.request).then((res) => {
-    const clone = res.clone();
-    caches.open(CACHE).then((c) => c.put(e.request, clone));
-    return res;
-  }).catch(() => {
-    // لا تُعَد صفحة HTML لطلب سكربت/نمط — كان الاستدلال يعيد index.html فيُكسر التطبيق أوفلاين
+  // TYB-7: Stale-While-Revalidate بمفتاح كامل يشمل ?v= — كان Cache-First مع
+  // ignoreSearch يخدم النسخة القديمة للأبد مهما رُفع رقم الإصدار (الإبطال بـ?v= معطَّل).
+  // الآن: الرابط الجديد (?v=N) لا يطابق مفاتيح النسخ القديمة فيجلب طازجًا أولًا،
+  // والزيارة التالية لنفس الرابط تُخدم فورًا مع تحديث خلفي، وأوفلاين يُجرَّب المسمّى
+  // فقط كملجأ أخير ثم صفحة التنقل.
+  e.respondWith((async () => {
+    const cache = await caches.open(CACHE);
+    const cached = await cache.match(e.request); // مطابقة تامة — بلا تجاهل لسلسلة الاستعلام
+    const refresh = fetch(e.request).then((res) => {
+      if (res && res.ok) cache.put(e.request, res.clone());
+      return res;
+    }).catch(() => null);
+    if (cached) return cached; // SWR: عرض فوري والتحديث خلفي جارٍ
+    const net = await refresh;
+    if (net) return net;
+    // أوفلاين: آخر ملجأ — مطابقة بالمسمّى فقط ثم صفحة التنقل
+    const stale = await cache.match(e.request, { ignoreSearch: true });
+    if (stale) return stale;
     if (e.request.mode === "navigate") return caches.match("/index.html");
     return Response.error();
-  })));
+  })());
 });
 
 // ===== Web Push =====
