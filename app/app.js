@@ -2349,7 +2349,9 @@ if (vaultEnableBtn) vaultEnableBtn.addEventListener("click", async () => {
   const p2 = prompt(t("vaultConfirmPass"));
   if (p1 !== p2) { $("vault-status").textContent = t("vaultMismatch"); return; }
   try {
-    await YijVault.enable(p1);
+    // تحصين H1: enable يعيد false لخزنة مفعّلة (حتى المقفلة) — لا تفعيل ثانٍ أبدًا
+    const ok = await YijVault.enable(p1);
+    if (ok === false) throw new Error("already enabled");
     const migrated = await vaultMigrateIn();
     localStorage.setItem("yijeeb_vault_on", "1");
     await vaultUpdateUi();
