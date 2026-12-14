@@ -393,6 +393,18 @@ const stmts = {
        AND (m.ephemeral_ttl = 0 OR (m.time + m.ephemeral_ttl * 1000) > ?)
      ORDER BY time DESC, id DESC LIMIT ?`
   ),
+  // ت9-ج: باكفيل عودة الاتصال — ما بعد معرف رسالة بترتيب تصاعدي (نفس مرشح الزوالية H-03)
+  historyAfter: db.prepare(
+    `SELECT id, conversation_id AS conversationId, sender_id AS senderId,
+            (SELECT username FROM users WHERE id = m.sender_id) AS senderName,
+            type, ciphertext, iv, ephemeral_ttl, time, key_version, attachment_id AS attachmentId,
+            deleted, edited_at
+     FROM messages m
+     WHERE conversation_id = ?
+       AND id > ?
+       AND (m.ephemeral_ttl = 0 OR (m.time + m.ephemeral_ttl * 1000) > ?)
+     ORDER BY id ASC LIMIT ?`
+  ),
   lastMsgId: db.prepare(`SELECT MAX(id) AS m FROM messages WHERE conversation_id = ?`),
   countMsgs: db.prepare(`SELECT COUNT(*) AS c FROM messages`),
   countUsers: db.prepare(`SELECT COUNT(*) AS c FROM users`),
@@ -713,6 +725,17 @@ function getHistory(conversationId, limit = 100, beforeId = null) {
   return { messages: encRows(rows.slice(0, limit).reverse(), ["ciphertext", "iv"]), hasMore };
 }
 
+// ت9-ج (نمط TangSengDaoDao المُكيّف): باكفيل تصاعدي — الرسائل الأحدث من مؤشر،
+// بنفس مرشح الزوالية ونفس شكل الاستجابة تمامًا ({messages, hasMore}) — صفر
+// حقول جديدة في السلك: المؤشر هو معرف الرسالة الخادمي الموجود أصلًا.
+function getHistoryAfter(conversationId, limit = 100, afterId = null) {
+  if (afterId == null) return { messages: [], hasMore: false };
+  // جلب حد + 1 لمعرفة وجود رسائل أحدث دون طلب إضافي — الترتيب تصاعدي فلا عكس
+  const rows = stmts.historyAfter.all(conversationId, Number(afterId), Date.now(), limit + 1);
+  const hasMore = rows.length > limit;
+  return { messages: encRows(rows.slice(0, limit), ["ciphertext", "iv"]), hasMore };
+}
+
 function stats() {
   return {
     totalUsers: stmts.countUsers.get().c,
@@ -724,6 +747,6 @@ function stats() {
 
 module.exports = {
   db, dbPath, stmts, atRest,
-  saveMessage, getHistory, stats, ensureRoutingToken,
+  saveMessage, getHistory, getHistoryAfter, stats, ensureRoutingToken,
   close: () => { try { db.close(); } catch { /* أُغلق سابقًا */ } },
 };
