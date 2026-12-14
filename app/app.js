@@ -43,9 +43,12 @@ applyI18n(state.locale);
 document.documentElement.dataset.theme = localStorage.getItem("yijeeb_theme") || "dark";
 
 // ===== IndexedDB =====
+// ت17: اسم القاعدة قابل للتبديل — الجلسة المخادعة تعمل على قاعدة مستقلة (yijeeb-decoy)
+// فلا يُقرأ أي بيانات الحساب الحقيقي فيها ولا العكس
+let idbDbName = "yijeeb";
 async function idbPut(key, val) {
   return new Promise((res, rej) => {
-    const req = indexedDB.open("yijeeb", 1);
+    const req = indexedDB.open(idbDbName, 1);
     req.onupgradeneeded = () => req.result.createObjectStore("kv");
     req.onsuccess = () => {
       const tx = req.result.transaction("kv", "readwrite");
@@ -58,7 +61,7 @@ async function idbPut(key, val) {
 }
 async function idbGet(key) {
   return new Promise((res, rej) => {
-    const req = indexedDB.open("yijeeb", 1);
+    const req = indexedDB.open(idbDbName, 1);
     req.onupgradeneeded = () => req.result.createObjectStore("kv");
     req.onsuccess = () => {
       const tx = req.result.transaction("kv", "readonly");
@@ -69,7 +72,31 @@ async function idbGet(key) {
     req.onerror = () => rej(req.error);
   });
 }
+async function idbDel(key) {
+  return new Promise((res, rej) => {
+    const req = indexedDB.open(idbDbName, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore("kv");
+    req.onsuccess = () => {
+      const tx = req.result.transaction("kv", "readwrite");
+      tx.objectStore("kv").delete(key);
+      tx.oncomplete = res;
+      tx.onerror = () => rej(tx.error);
+    };
+    req.onerror = () => rej(req.error);
+  });
+}
 
+// ت17: تخزين الجلسة حسب النطاق — الحقيقي في localStorage، والمخادع في قاعدته المستقلة
+// (لا تلامس بين الرموز — وإلا فسد الغرض)
+let appScope = null; // null = الحساب الحقيقي | "decoy" = الجلسة المخادعة
+function saveSessionToken(tk) {
+  if (appScope === "decoy") idbPut("decoyToken", tk).catch(() => {});
+  else localStorage.setItem("yijeeb_token", tk);
+}
+function clearSessionToken() {
+  if (appScope === "decoy") idbDel("decoyToken").catch(() => {});
+  else localStorage.removeItem("yijeeb_token");
+}
 // ===== F4-ت5: صندوق صادر متين (IndexedDB) + ACK خادمي + إعادة إرسال عند العودة =====
 // كل رسالة تُسجّل قبل الإرسال؛ يُحذف منها عند وصول ACK بمعرف الخادم؛ عند القطع
 // تُدار إعادة الاتصال بتراجع مضاعف مع عشوائية (Socket.IO)، وعند العودة يُعاد إرسال
@@ -616,7 +643,7 @@ $("auth-form").addEventListener("submit", async (e) => {
     }
     state.token = data.token;
     state.user = data.user;
-    localStorage.setItem("yijeeb_token", data.token);
+    saveSessionToken(data.token);
     if (isRegister) {
       state.myKeys = kp;
       await storeKeypair(kp);
@@ -634,7 +661,7 @@ $("auth-form").addEventListener("submit", async (e) => {
         if (!transferred) {
           const restored = await promptRestore(serverPk);
           if (!restored || !state.myKeys || !serverPk || state.myKeys.publicKey !== serverPk) {
-            localStorage.removeItem("yijeeb_token");
+            clearSessionToken();
             state.token = null;
             throw new Error(t("restoreFail"));
           }
@@ -815,7 +842,7 @@ function leaveApp() {
   state.socket = null; state.token = null; state.user = null;
   state.envCache.clear(); state.online.clear();
   state.keyWrapSynced = false; state.keyTransferDone = false;
-  localStorage.removeItem("yijeeb_token");
+  clearSessionToken();
   $("messages").innerHTML = "";
   $("chat").classList.add("hidden");
   $("auth").classList.remove("hidden");
@@ -1952,6 +1979,7 @@ $("close-stories").addEventListener("click", () => $("stories-modal").classList.
 $("settings-btn").addEventListener("click", () => {
   $("theme-select").value = document.documentElement.dataset.theme || "dark";
   updateLockUi();
+  updateAppLockUi();
   updateAddressUi();
   initRulesUI().catch(() => {});
   $("settings-modal").classList.remove("hidden");
@@ -2205,6 +2233,45 @@ if (vaultLockBtn) vaultLockBtn.addEventListener("click", async () => {
   await vaultUpdateUi();
 });
 
+// ===== F6-ت17: إعدادات قفل التطبيق (ثلاثة رموز) =====
+async function updateAppLockUi() {
+  if (typeof YijAppLock === "undefined") return;
+  try {
+    YijAppLock.useIdb();
+    const st = await YijAppLock.status();
+    const on = !!(st && st.configured);
+    $("applock-setup").classList.toggle("hidden", on);
+    $("applock-disable-btn").classList.toggle("hidden", !on);
+    $("applock-status").textContent = t(on ? "applockOn" : "applockOff");
+  } catch { /* */ }
+}
+const applockEnableBtn = $("applock-enable-btn");
+if (applockEnableBtn) applockEnableBtn.addEventListener("click", async () => {
+  try {
+    YijAppLock.useIdb();
+    const ok = await YijAppLock.enable({
+      real: $("applock-real").value,
+      decoy: $("applock-decoy").value,
+      wipe: $("applock-wipe").value,
+    });
+    if (ok === false) throw new Error("already enabled");
+    for (const id of ["applock-real", "applock-decoy", "applock-wipe"]) $(id).value = "";
+    $("applock-status").textContent = "✓ " + t("applockOn");
+    updateAppLockUi();
+  } catch { $("applock-status").textContent = "✗ " + t("applockWeak"); }
+});
+const applockDisableBtn = $("applock-disable-btn");
+if (applockDisableBtn) applockDisableBtn.addEventListener("click", async () => {
+  const pin = prompt(t("applockAskReal"));
+  if (!pin) return;
+  try {
+    YijAppLock.useIdb();
+    const ok = await YijAppLock.disable(pin);
+    if (ok) updateAppLockUi();
+    else $("applock-status").textContent = "✗ " + t("lockWrongPin");
+  } catch { $("applock-status").textContent = "✗ " + t("lockWrongPin"); }
+});
+
 $("close-settings").addEventListener("click", () => $("settings-modal").classList.add("hidden"));
 $("security-details").addEventListener("toggle", (e) => {
   if (e.target.open) loadSecurityPanel();
@@ -2267,7 +2334,7 @@ async function getIceServers() {
   return rtcConfig;
 }
 const call = { pc: null, role: null, peerId: 0, video: false, local: null, pendingOffer: null,
-  ringT: null, audioCtx: null, durT: null, timeout: null, accepted: false, connected: false };
+  ringT: null, audioCtx: null, durT: null, timeout: null, accepted: false, connected: false, remoteSASfp: null };
 // F4-ت28: إبقاء الشاشة مضاءة أثناء المكالمة (Screen Wake Lock API)
 let wakeLockSentinel = null;
 async function acquireWakeLock() {
@@ -2352,12 +2419,15 @@ function newPC(iceServers) {
 // المفتاح مشتق من سر ECDH مع الطرف (المفتاح العام من محادثة DM) — الخادم
 // يمرر إشارات فقط ولا يرى الإطارات، وحتى وسيط DTLS لا يفكها.
 let mediaE2EE = null;
+let mediaSAS = null; // ت21: {code, fp} — الرمز للعرض والمقارنة، البصمة فقط تعبر الإشارات
 async function attachMediaE2EE(pc) {
   try {
     const conv = state.convs.find((c) => c.type === "dm" && c.peerId === call.peerId);
     const peerPub = (conv && conv.peerPublicKey) || null;
     if (!peerPub || !state.myKeys || typeof YijMedia === "undefined" || !YijMedia.supported(pc)) return;
     const raw = await YijCrypto.deriveSharedBits(state.myKeys.privateKey, peerPub);
+    // ت21: SAS من السر نفسه — يُشتق محليًا ولا يُرسل؛ فشله لا يمنع طبقة الإطارات
+    try { mediaSAS = await YijMedia.deriveSAS(raw); } catch { mediaSAS = null; }
     const keys = await YijMedia.deriveKeys(raw);
     mediaE2EE = YijMedia.createMediaE2EE({ role: call.role, keys });
     YijMedia.attach(pc, mediaE2EE);
@@ -2380,16 +2450,17 @@ async function startCall(video) {
   try {
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    state.socket.emit("call:offer", { to: call.peerId, offer: pc.localDescription, video: call.video });
+    state.socket.emit("call:offer", { to: call.peerId, offer: pc.localDescription, video: call.video, sas: mediaSAS && mediaSAS.fp });
   } catch { endCallLocal(); return flashStatus(t("callFailed")); }
   clearTimeout(call.timeout);
   call.timeout = setTimeout(() => endCall(true), 45000);
 }
 
-function onIncomingCall({ from, name, offer, video }) {
+function onIncomingCall({ from, name, offer, video, sas }) {
   if (call.pc) return;
   call.role = "callee"; call.peerId = from; call.video = !!video;
   call.pendingOffer = offer; call.accepted = false; call.connected = false;
+  call.remoteSASfp = sas || null; // ت21: بصمة الطرف المتصل للتحقق الآلي عند الاتصال
   showCallUI("incoming", name || "", call.video ? "incomingVideo" : "incomingAudio");
   startRing("in");
   clearTimeout(call.timeout);
@@ -2412,14 +2483,15 @@ async function acceptCall() {
     await pc.setRemoteDescription(call.pendingOffer);
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
-    state.socket.emit("call:answer", { to: call.peerId, answer: pc.localDescription });
+    state.socket.emit("call:answer", { to: call.peerId, answer: pc.localDescription, sas: mediaSAS && mediaSAS.fp });
   } catch { endCall(true); return flashStatus(t("callFailed")); }
   showLocalPip();
 }
 
-async function onCallAnswered({ from, answer }) {
+async function onCallAnswered({ from, answer, sas }) {
   if (call.role !== "caller" || call.peerId !== from || !call.pc) return;
   if (call.pc.signalingState === "stable") return;
+  if (sas) call.remoteSASfp = sas; // ت21: بصمة المستقبل
   clearTimeout(call.timeout);
   stopRing();
   try { await call.pc.setRemoteDescription(answer); }
@@ -2437,6 +2509,7 @@ function onCallConnected() {
   acquireWakeLock().catch(() => {}); // F4-ت28: إبقاء الشاشة مضاءة أثناء المكالمة
   stopRing(); clearTimeout(call.timeout);
   showCallUI("active", $("call-name").textContent);
+  updateCallSAS(); // ت21: عرض رمز التحقق عند بدء المكالمة الفعلية
   let s = 0;
   $("call-status").textContent = fmtDur(0);
   clearInterval(call.durT);
@@ -2444,6 +2517,29 @@ function onCallConnected() {
 }
 
 function endCallLocal() { resetCall(); }
+
+// ت21: عرض رمز التحقق أثناء المكالمة — قرار UX الموثق: كتلة مدمجة دائمة داخل
+// لوحة المكالمة (وليس شاشة مستقلة) مع زر إخفاء؛ ✓ آلي عند تطابق البصمتين،
+// ⚠ عند اختلافهما (قارن الرمزين بصريًا)، وبلا شارة لعميل قديم (نافذة توافق).
+function updateCallSAS() {
+  const box = $("call-sas");
+  if (!box) return;
+  if (!call.connected || !mediaSAS || !mediaSAS.code) { box.classList.add("hidden"); return; }
+  $("call-sas-code").textContent = mediaSAS.code;
+  const badge = $("call-sas-badge");
+  const fp = call.remoteSASfp || null;
+  if (fp) {
+    const match = fp === mediaSAS.fp;
+    badge.textContent = match ? "✓" : "⚠";
+    badge.className = "sas-badge " + (match ? "ok" : "bad");
+    badge.title = t(match ? "sasVerified" : "sasMismatch");
+  } else {
+    badge.textContent = "";
+    badge.className = "sas-badge";
+    badge.title = t("sasOldPeer");
+  }
+  box.classList.remove("hidden");
+}
 
 function resetCall() {
   stopRing();
@@ -2453,6 +2549,8 @@ function resetCall() {
   call.pc = null; call.role = null; call.peerId = 0; call.video = false;
   call.local = null; call.pendingOffer = null; call.accepted = false; call.connected = false;
   mediaE2EE = null; // التقنية 4: تفريغ مفاتيح الوسائط عند الإنهاء
+  mediaSAS = null; call.remoteSASfp = null; // ت21: تفريغ رمز التحقق وبصمة الطرف
+  $("call-sas").classList.add("hidden");
   releaseWakeLock(); // F4-ت28: تحرير قفل الشاشة عند إنهاء المكالمة
   $("call-ui").classList.add("hidden");
   $("call-ui").classList.remove("active");
@@ -2503,6 +2601,7 @@ $("call-accept").addEventListener("click", acceptCall);
 $("call-hangup").addEventListener("click", () => endCall(true));
 $("call-audio").addEventListener("click", () => startCall(false));
 $("call-video").addEventListener("click", () => startCall(true));
+$("call-sas-hide").addEventListener("click", () => $("call-sas").classList.add("hidden"));
 
 // ===== BACK / LOGOUT =====
 $("back").addEventListener("click", () => {
@@ -2529,8 +2628,65 @@ $("back").addEventListener("click", () => {
 });
 $("logout").addEventListener("click", leaveApp);
 
+// ===== ت17: بوابة قفل التطبيق — شاشة واحدة للثلاثة، رسالة خطأ واحدة بلا تمييز بين الرموز.
+// تعمل قبل أي قراءة بيانات، وتعيد "real"|"decoy"|"wipe" أو null إن لم يكن القفل مفعّلاً.
+function appLockGate() {
+  return new Promise((resolve) => {
+    YijAppLock.status().then((st) => {
+      if (!st || !st.configured) return resolve(null);
+      const screen = $("lock-screen"), pinEl = $("lock-pin"), errEl = $("lock-error"), form = $("lock-form");
+      $("auth").classList.add("hidden"); // لا تُظهر شاشة الحساب خلف البوابة
+      screen.classList.remove("hidden");
+      pinEl.value = ""; errEl.textContent = "";
+      setTimeout(() => { try { pinEl.focus(); } catch { /* */ } }, 60);
+      const submit = async (e) => {
+        e.preventDefault();
+        const pin = pinEl.value;
+        if (!pin) return;
+        errEl.textContent = "";
+        try {
+          const mode = await YijAppLock.unlock(pin);
+          if (!mode) { errEl.textContent = t("lockWrongPin"); pinEl.value = ""; return; }
+          form.removeEventListener("submit", submit);
+          screen.classList.add("hidden");
+          resolve(mode);
+        } catch (err) {
+          errEl.textContent = String(err && err.message) === "locked out"
+            ? t("lockWait") + (err.until ? " " + new Date(err.until).toLocaleTimeString() : "")
+            : t("lockWrongPin");
+          pinEl.value = "";
+        }
+      };
+      form.addEventListener("submit", submit);
+    }).catch(() => resolve(null));
+  });
+}
+
 // ===== BOOT =====
 (async function boot() {
+  // ت17: بوابة القفل أولًا — قبل أي قراءة للجلسة أو المفاتيح
+  let lockMode = null;
+  try {
+    if (typeof YijAppLock !== "undefined") {
+      YijAppLock.useIdb();
+      lockMode = await appLockGate();
+    }
+  } catch { lockMode = null; }
+  if (lockMode === "wipe") {
+    // رمز المسح: محو فوري لكل البيانات المحلية ثم إعادة تحميل — بلا استرداد (سلوك مقصود)
+    try { await YijAppLock.wipeAll(); } catch { /* */ }
+    location.reload();
+    return;
+  }
+  if (lockMode === "decoy") {
+    // الجلسة المخادعة: قاعدة تخزين مستقلة تمامًا — لا لمس لبيانات الحساب الحقيقي،
+    // والخزنة (خاصة بالحساب الحقيقي) لا تُفتح هنا إطلاقًا
+    appScope = "decoy";
+    idbDbName = YijAppLock.DECOY_DB;
+    state.token = (await idbGet("decoyToken").catch(() => null)) || null;
+  } else {
+    state.token = localStorage.getItem("yijeeb_token");
+  }
   if (!state.token) return;
   try {
     const { user } = await api("/api/auth/me");
@@ -2552,8 +2708,9 @@ $("logout").addEventListener("click", leaveApp);
       await tryDeviceKeyTransfer(serverPk);
     }
     // F5-ت13: فتح الخزنة واستعادة حالة الرتشة إذا كانت مفعلة (اختيارية — فشلها لا يمنع الإقلاع)
+    // ت17: في الجلسة المخادعة تُتخطى الخزنة — إنها خاصة بالحساب الحقيقي وفتحها هنا يكسر العزل
     try {
-      if (vaultActive() && typeof YijVault !== "undefined") {
+      if (appScope !== "decoy" && vaultActive() && typeof YijVault !== "undefined") {
         YijVault.useIdb();
         if (await YijVault.isConfigured() && !YijVault.isUnlocked()) {
           const pass = prompt(t("vaultUnlockPass"));
@@ -2569,7 +2726,7 @@ $("logout").addEventListener("click", leaveApp);
     // إصلاح: لا يُحذف الرمز إلا عند انتهاء الجلسة فعليًا — كان خطأ شبكة عابرًا
     // (خادم مغلق/انقطاع) يخرج المستخدم من حسابه ويبدد جلسته
     const msg = String(err && err.message || "");
-    if (/unauthorized|HTTP 401/i.test(msg)) localStorage.removeItem("yijeeb_token");
+    if (/unauthorized|HTTP 401/i.test(msg)) clearSessionToken();
     else $("auth-error").textContent = t("connErr");
   }
 })();

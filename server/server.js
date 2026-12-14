@@ -666,6 +666,10 @@ function usersShareConversation(a, b) {
   ).get(a, b);
   return row.n > 0;
 }
+// ت21: بصمة SAS تعبر الإشارات معتمة — سدس عشري 64 حرفًا أو undefined (التالفة تُقذف لا تُسقط المكالمة)
+function validSas(sas) {
+  return (typeof sas === "string" && /^[0-9a-f]{64}$/.test(sas)) ? sas : undefined;
+}
 function callBusyCheck(socket, to) {
   if (activeCalls.has(socket.user.id) || activeCalls.has(to)) {
     socket.emit("call:error", { reason: "busy" });
@@ -854,7 +858,7 @@ io.on("connection", (socket) => {
   });
 
   // ===== Call signaling =====
-  socket.on("call:offer", ({ to, offer, video }) => {
+  socket.on("call:offer", ({ to, offer, video, sas }) => {
     if (!checkCallRate(socket)) return;
     if (!Number.isInteger(to) || to === uid || !offer || offer.type !== "offer" || typeof offer.sdp !== "string") return;
     if (!usersShareConversation(uid, to)) return socket.emit("call:error", { reason: "forbidden" });
@@ -862,14 +866,14 @@ io.on("connection", (socket) => {
     if (!userOnline(to)) return socket.emit("call:error", { reason: "offline" });
     activeCalls.set(uid, to);
     activeCalls.set(to, uid);
-    emitToUser(to, "call:incoming", { from: uid, name: socket.user.username, offer, video: !!video });
+    emitToUser(to, "call:incoming", { from: uid, name: socket.user.username, offer, video: !!video, sas: validSas(sas) });
   });
 
-  socket.on("call:answer", ({ to, answer }) => {
+  socket.on("call:answer", ({ to, answer, sas }) => {
     if (!checkCallRate(socket)) return;
     if (activeCalls.get(uid) !== to) return;
     if (!answer || answer.type !== "answer" || typeof answer.sdp !== "string") return;
-    emitToUser(to, "call:answered", { from: uid, answer });
+    emitToUser(to, "call:answered", { from: uid, answer, sas: validSas(sas) });
     // مزامنة بقية نوافذ نفس المستخدم (قبلت من نافذة — أغلق الرنين في الأخرى)
     emitToUser(uid, "call:taken", { from: uid }, socket.id);
   });
