@@ -315,6 +315,37 @@ function totp(secret) {
       return cnt.length === 2 && cnt[1].textContent === "1";
     }, { timeout: 20000 });
 
+    // ===== F5-ت9-ج: الباكفيل التزايدي عند الانقطاع (نمط TangSengDaoDao المشفّر) =====
+    // A يفقد الاتصال داخل الصفحة — B يرسل رسالتين — A يعود: الرسالتان تظهران مرة
+    // واحدة بالضبط دون مسح DOM (عقدة قديمة معلّمة تبقى حية)، ثم رسالة ثالثة تصل
+    // حيًّا (إعادة الانضمام للغرفة عند connect — بغيرها تضيع الرسائل الحية بعد القطع)
+    await page.evaluate(() => { const el = document.querySelector("#messages .msg"); if (el) el.dataset.keep = "1"; });
+    await page.evaluate(() => state.socket.disconnect());
+    await page.waitForFunction(() => window.__ready.socket === false, { timeout: 10000 });
+    const off1 = "فاتت أثناء القطع ١ " + Date.now();
+    const off2 = "فاتت أثناء القطع ٢ " + Date.now();
+    await page2.fill("#msg-input", off1);
+    await page2.click('#send-form button[type="submit"]');
+    await wait(400);
+    await page2.fill("#msg-input", off2);
+    await page2.click('#send-form button[type="submit"]');
+    // العودة: socket.io يعيد الاتصال → connect → إعادة الانضمام + الباكفيل التزايدي
+    await page.evaluate(() => state.socket.connect());
+    await page.waitForFunction((s) => document.querySelector("#messages")?.textContent.includes(s), off1, { timeout: 25000 });
+    await page.waitForFunction((s) => document.querySelector("#messages")?.textContent.includes(s), off2);
+    // بلا مسح DOM: العقدة المعلّمة ما تزال نفسها، والرسالتان بمرة واحدة لكل منهما
+    const keepAlive = await page.evaluate(() => document.querySelector("#messages .msg[data-keep='1']") != null);
+    if (!keepAlive) throw new Error("backfill wiped the DOM (full rebuild) instead of incremental append");
+    for (const s of [off1, off2]) {
+      const cnt = await page.evaluate((txt) => [...document.querySelectorAll("#messages .msg")].filter((el) => el.textContent.includes(txt)).length, s);
+      if (cnt !== 1) throw new Error("backfilled message rendered " + cnt + " times");
+    }
+    // hybrid: رسالة حية تصل بعد العودة — إعادة الانضمام عند connect فعلت
+    const live3 = "حية بعد العودة " + Date.now();
+    await page2.fill("#msg-input", live3);
+    await page2.click('#send-form button[type="submit"]');
+    await page.waitForFunction((s) => document.querySelector("#messages")?.textContent.includes(s), live3, { timeout: 15000 });
+
     await page2.close();
 
     // عودة A لقائمة المحادثات حتى يتابع قسم 2FA من الواجهة الرئيسية
@@ -332,7 +363,7 @@ function totp(secret) {
     await page.click("#twofa-box button:has-text('تفعيل الرمز')");
     await page.waitForFunction(() => document.querySelectorAll("#twofa-box .recovery-line").length === 8);
 
-    console.log("E2E PASS — register, sessions, safety/QR, agents, device key transfer, 2FA, double ratchet, webxdc poll");
+    console.log("E2E PASS — register, sessions, safety/QR, agents, device key transfer, 2FA, double ratchet, webxdc poll, offline backfill");
     await browser.close();
   } catch (e) {
     console.error("E2E FAIL:", e.message);

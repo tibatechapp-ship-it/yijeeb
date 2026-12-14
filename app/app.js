@@ -1088,6 +1088,10 @@ function connectSocket() {
   state.socket.on("connect", async () => {
     $("status").textContent = t("connected");
     window.__ready.socket = true;
+    // ت9-ج: إعادة الانضمام لغرفة المحادثة النشطة — الاتصال الجديد يبدأ بلا غرف
+    // خادمية، وبغيرها تضيع الرسائل الحية بعد كل إعادة اتصال حتى إعادة فتح
+    // المحادثة يدويًا (الفقرة الثانية من الإصلاح إلى جانب الباكفيل التزايدي)
+    if (state.activeConv) state.socket.emit("join", { conversationId: state.activeConv.id });
     // F4-ت5: عند العودة — إعادة إرسال غير المؤكد ثم جلب ما فات خلال الانقطاع
     flushOutbox().catch(() => {});
     refreshMissed().catch(() => {});
@@ -1286,12 +1290,14 @@ async function loadConversations() {
   renderList();
 }
 
-// F4-ت5: جلب ما فات خلال الانقطاع — تحديث القائمة وإعادة عرض المحادثة النشطة من الخادم
+// F4-ت5: جلب ما فات خلال الانقطاع — تحديث القائمة ثم الباكفيل التزايدي (ت9-ج)؛
+// والاحتياط بلا مؤشر معروف: إعادة بناء كاملة كما في الأصل
 async function refreshMissed() {
   try {
     await loadConversations();
     const conv = state.activeConv;
     if (!conv) return;
+    if (await backfillMissed()) return;
     const data = await api(`/api/conversations/${conv.id}/messages`);
     $("messages").innerHTML = "";
     state.hasMoreMessages = !!data.hasMore;
@@ -1303,6 +1309,43 @@ async function refreshMissed() {
     }
     markRead();
   } catch { /* فشل الجلب — المحاولة القادمة عند أي حدث تُصلح الحالة */ }
+}
+
+// ت9-ج (نمط TangSengDaoDao المُكيّف): باكفيل تزايدي للمحادثة النشطة من آخر
+// معرف معروض — المؤشر معرف الرسالة الخادمي الموجود أصلًا، يُشتق من DOM
+// الجهاز ولا يُخزن لدى الخادم، ويُرسل فقط كمعامل استعلام في نقطة التاريخ
+// القائمة (صفر ميتاداتا جديدة). إزالة تكرار مضاعفة: envCache (فك) +
+// data-mid (عرض) — الرسالة التي وصلت حيًّا لا تُرسم مرة ثانية من الباكفيل.
+// يعيد true إن نجح المسار التزايدي (حتى بلا رسائل فائتة) — فيتخطى المسح الكامل.
+function lastRenderedMid() {
+  let best = 0;
+  for (const el of document.querySelectorAll("#messages .msg[data-mid]")) {
+    const n = Number(el.dataset.mid);
+    if (Number.isFinite(n) && n > best) best = n;
+  }
+  return best || null;
+}
+async function backfillMissed() {
+  const conv = state.activeConv;
+  if (!conv) return false;
+  const cursor = lastRenderedMid();
+  if (!cursor) return false; // لا شيء معروض — مسار الاحتياط (إعادة البناء)
+  let after = cursor, pages = 0, added = false;
+  while (pages < 5) {
+    const data = await api(`/api/conversations/${conv.id}/messages?after=${after}`);
+    const rows = data.messages || [];
+    for (const m of rows) {
+      if (document.querySelector(`[data-mid="${m.id}"]`)) continue;
+      const env = await openEnvelope(m);
+      renderEnvelope(m, env);
+      added = true;
+    }
+    if (!data.hasMore || !rows.length) break;
+    after = rows[rows.length - 1].id;
+    pages++;
+  }
+  if (added) markRead();
+  return true;
 }
 
 function convTitle(c) {

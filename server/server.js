@@ -4,7 +4,7 @@ const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
 const { Server } = require("socket.io");
-const { db, dbPath, stmts, saveMessage, getHistory, stats, ensureRoutingToken } = require("./db");
+const { db, dbPath, stmts, saveMessage, getHistory, getHistoryAfter, stats, ensureRoutingToken } = require("./db");
 const { router: authRouter, verifyToken, authRequired, sessionValid } = require("./auth");
 const { normalizeAddress } = require("./address");
 const security = require("./security");
@@ -245,12 +245,20 @@ app.post("/api/conversations", authRequired, (req, res) => {
 app.get("/api/conversations/:id/messages", authRequired, (req, res) => {
   if (!stmts.isMember.get(req.params.id, req.user.id)) return res.status(403).json({ error: "forbidden" });
   // ترقيم مؤشري (P0-5): `before` = معرّف أقدم رسالة معروضة — بلا OFFSET
-  let before = null;
+  // ت9-ج: `after` = معرّف آخر رسالة معروضة (باكفيل تصاعدي للعودة بعد انقطاع)
+  let before = null, after = null;
   if (req.query.before != null) {
     before = Number(req.query.before);
     if (!Number.isInteger(before) || before <= 0) return res.status(400).json({ error: "bad cursor" });
   }
-  const { messages, hasMore } = getHistory(req.params.id, 100, before);
+  if (req.query.after != null) {
+    after = Number(req.query.after);
+    if (!Number.isInteger(after) || after <= 0) return res.status(400).json({ error: "bad cursor" });
+  }
+  if (before != null && after != null) return res.status(400).json({ error: "one cursor only" });
+  const { messages, hasMore } = after != null
+    ? getHistoryAfter(req.params.id, 100, after)
+    : getHistory(req.params.id, 100, before);
   res.json({ messages, hasMore });
 });
 
