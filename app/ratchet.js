@@ -212,9 +212,23 @@
   }
 
   // ---- تخزين الحالة (localStorage — لا يغادر الجهاز أبدًا) ----
+  // TYB-9: فشل الحفظ كان يُبتلع بصمت — امتلاء حصة localStorage يعني فقدان حالة
+  // الرتشة وفقدان فك كل الرسائل اللاحقة بلا أي إشعار. الآن الفشل يُسجَّل ويُبَثَّ حدثًا
+  // مخصصًا (yijeeb:ratchet-storage-error) لتعرضه الواجهة. التشفير على السكون يوفره
+  // F5-ت13 عبر الخزنة (vaultMigrateIn/vaultRestoreOut تنقلان بنود الرتشة بين التخزين
+  // والخزنة المشفرة) — والعقد هنا localStorage حصرًا لأن تغيير الوعاء يكسر تدفق الخزنة الموثق.
   const keyOf = (convId, threadId) => `yijeeb-dr:${convId}:${threadId}`;
+  function notifyStorageError(op, err) {
+    try { console.error("[ratchet] فشل " + op + " حالة الرتشة:", (err && err.message) || err); } catch { /* */ }
+    try {
+      if (typeof self !== "undefined" && self.dispatchEvent) {
+        self.dispatchEvent(new CustomEvent("yijeeb:ratchet-storage-error", { detail: { op, message: String((err && err.message) || err) } }));
+      }
+    } catch { /* */ }
+  }
   function saveState(convId, threadId, st) {
-    try { localStorage.setItem(keyOf(convId, threadId), JSON.stringify(st)); } catch { /* ممتلئ؟ نتجاهل بأمان */ }
+    try { localStorage.setItem(keyOf(convId, threadId), JSON.stringify(st)); }
+    catch (e) { notifyStorageError("حفظ", e); } // TYB-9: لا ابتلاع صامت — الفشل مرئي
   }
   function loadState(convId, threadId) {
     try {

@@ -31,7 +31,16 @@ class PolicyGuard {
       return new GuardDecision(false, false, reasons);
     }
 
-    return new GuardDecision(true, contract.requires_approval === true, reasons);
+    // TYB-12: استثناء قراءة محدود ومحفور في البوابة الحتمية نفسها — schedule.manage بعملية
+    // list نقية (بلا نص/وقت/إجراء/معرف إلغاء) استعلام قراءة للمُجيب نفسه فلا موافقة عليه؛
+    // create/cancel يبقيان خلف الموافقة الإلزامية كما هما.
+    const args = _args && typeof _args === "object" ? _args : null;
+    const pureList = contract.name === "schedule.manage"
+      && String((args && args.op) || "list") === "list"
+      && !(args && (args.text || args.at_ms || args.action || args.schedule_id));
+    const needsApproval = pureList ? false : contract.requires_approval === true;
+
+    return new GuardDecision(true, needsApproval, reasons);
   }
 
   // شرح قراري (للوكيل التقريري policy) — وصف العقد بلا أي تنفيذ
@@ -46,6 +55,7 @@ class PolicyGuard {
         description: c.description,
         permission: c.permission,
         requires_approval: c.requires_approval === true,
+        approval_note: c.name === "schedule.manage" ? "استثناء TYB-12: op=list النقية بلا موافقة — create/cancel بالموافقة الإلزامية" : undefined,
         input_schema: c.input_schema,
         result_display: c.result_display,
         note: "بوابة حتمية: الصلاحية تُفحص قبل التنفيذ، والموافقة تُفرض من العقد لا من اقتراح الوكيل.",
