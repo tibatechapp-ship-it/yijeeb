@@ -732,6 +732,16 @@ async function enterApp() {
   $("auth").classList.add("hidden");
   $("chat").classList.remove("hidden");
   $("me").textContent = "@" + state.user.username;
+  // F7-ت22: تهيئة مضيف التطبيقات المصغرة — الإرسال عبر مسار sealEnvelope الرسمي،
+  // والهوية تُمرر للإطارات (selfAddr/selfName)، ومصادر postMessage تُتحقق بالتسجيل
+  if (typeof YijWebXDC !== "undefined") {
+    YijWebXDC.setIdentity(state.user.id, state.user.username);
+    YijWebXDC.setEmit((env) => {
+      env.f = state.user ? state.user.id : env.f;
+      launchApp(env.a, env).catch(() => {});
+    });
+    window.addEventListener("message", (e) => YijWebXDC.handleMessage(e));
+  }
   if (!state.myKeys) state.myKeys = await loadKeypair();
   applyI18n(state.locale);
   connectSocket();
@@ -1171,6 +1181,8 @@ function connectSocket() {
     const el = document.querySelector(`[data-mid="${id}"]`);
     if (el) { el.style.opacity = "0"; setTimeout(() => el.remove(), 250); }
     state.envCache.delete(id);
+    // F7-ت22: حذف الرسالة الجذرية يميت مثيل التطبيق
+    if (typeof YijWebXDC !== "undefined" && state.activeConv) YijWebXDC.removeMessage(state.activeConv.id, id);
   });
 
   state.socket.on("message:edited", async ({ id, ciphertext, iv, senderId, keyVersion }) => {
@@ -1334,6 +1346,8 @@ async function openConversation(conv) {
   state.activeKey = null;
   state.ratchetReady = false;
   state.replyTo = null;
+  // F7-ت22: سجل مثيلات التطبيقات للمحادثة القديمة يُمسح — تاريخ جديد يُعاد بناؤه من الصفر
+  if (typeof YijWebXDC !== "undefined") YijWebXDC.clearConv(conv.id);
   $("reply-bar").classList.add("hidden");
   $("list").classList.add("hidden");
   $("chat-area").classList.remove("hidden");
@@ -1458,6 +1472,11 @@ async function ensureGroupKey(conv) {
 // ===== RENDER =====
 function renderEnvelope(m, env, prepend = false) {
   if (!env) { appendLocked(m, prepend); return; }
+  // F7-ت22: بطاقة تطبيق مصغّر للجذري — والتحديثات تُبتلع صامتًا (لا فقاعات) وتُمرر للإطار
+  if (typeof YijWebXDC !== "undefined" && YijWebXDC.isAppEnv(env)) {
+    if (YijWebXDC.ingest(state.activeConv?.id, env, m.id) === "card") appendAppCard(m, env, prepend);
+    return;
+  }
   if (env.k === "voice") appendVoice(m, env, prepend);
   else if (env.k === "file") appendFile(m, env, prepend);
   else appendText(m, env, prepend);
@@ -1605,6 +1624,38 @@ function appendVoice(m, env, prepend = false) {
   });
 }
 
+// F7-ت22: بطاقة تطبيق مصغّر — رأس بأيقونة/اسم + iframe sandbox (allow-scripts فقط)
+// بلا أصل خاص (opaque origin) فلا يلمس تخزين الصفحة ولا شبكتها، والاتصال postMessage فقط
+function appendAppCard(m, env, prepend = false) {
+  const mine = m.senderId === state.user.id;
+  const div = document.createElement("div");
+  div.className = "msg " + (mine ? "mine" : "other");
+  div.dataset.mid = m.id;
+  if (!mine) {
+    const who = document.createElement("div"); who.className = "who"; who.textContent = m.senderName;
+    div.appendChild(who);
+  }
+  const app = YijWebXDC.APPS[env.a];
+  const titleKey = APP_TITLES[env.a] || env.a;
+  const card = document.createElement("div"); card.className = "app-card";
+  const head = document.createElement("div"); head.className = "app-head";
+  const ico = document.createElement("span"); ico.textContent = app.icon;
+  const ttl = document.createElement("b"); ttl.textContent = t(titleKey);
+  head.append(ico, ttl);
+  const frame = document.createElement("iframe");
+  frame.className = "app-frame";
+  frame.setAttribute("sandbox", "allow-scripts");
+  frame.setAttribute("title", t(titleKey));
+  frame.src = app.src;
+  card.append(head, frame);
+  const small = document.createElement("small"); small.textContent = fmtTime(m.time) + (mine ? " ✓" : "");
+  div.append(card, small);
+  if (prepend) $("messages").prepend(div); else $("messages").appendChild(div);
+  if (!prepend) $("messages").scrollTop = $("messages").scrollHeight;
+  // تسجيل الإطار لدى المضيف — الجسر يعلن جاهزيته بنفسه فتعاد التهيئة والتحديثات المخزنة
+  if (state.activeConv) YijWebXDC.attach(state.activeConv.id, env, frame.contentWindow);
+}
+
 async function loadAttachment(env, container, onBuf) {
   const res = await fetch(`/api/attachments/${env.attachmentId}`, { headers: { Authorization: "Bearer " + state.token } });
   if (!res.ok) throw new Error("HTTP " + res.status);
@@ -1746,6 +1797,44 @@ $("file-input").addEventListener("change", (e) => {
   $("file-input").value = "";
   if (file) sendFile(file, "file");
 });
+
+// ===== WEBXDC — ت22: إطلاق تطبيق مصغّر من القائمة المسموحة =====
+// مفاتيح العناوين كاملة الحرفية عبر متغير — التوافق مع فاحص i18n على المفاتيح الديناميكية
+const APP_TITLES = { poll: "webxdc_poll", list: "webxdc_list" };
+$("app-btn").addEventListener("click", () => showAppPicker());
+function showAppPicker() {
+  if (!state.activeKey || !state.activeConv) return alert(t("keyNotReady"));
+  document.querySelectorAll(".msg-menu").forEach((e) => e.remove());
+  const menu = document.createElement("div"); menu.className = "msg-menu";
+  const title = document.createElement("button");
+  title.textContent = "🧩 " + t("webxdcPick");
+  title.disabled = true; title.style.opacity = "0.6";
+  menu.appendChild(title);
+  for (const [id, app] of Object.entries(YijWebXDC.APPS)) {
+    const btn = document.createElement("button");
+    btn.textContent = app.icon + " " + t(APP_TITLES[id] || id);
+    btn.onclick = () => { menu.remove(); launchApp(id); };
+    menu.appendChild(btn);
+  }
+  placeMenu(menu, $("app-btn"));
+}
+async function launchApp(appId, envIn = null) {
+  if (!state.activeKey || !state.activeConv) return;
+  // إما غلاف جاهز من المضيف (تحديث من إطار تطبيق) أو إطلاق مثيل جذري جديد
+  const env = envIn && YijWebXDC.isAppEnv(envIn) && YijWebXDC.INSTANCE_RE.test(String(envIn.i || "")) ? envIn : YijWebXDC.launch(appId);
+  if (!env) return;
+  env.f = state.user.id;
+  const { ciphertext, iv } = await sealEnvelope(env);
+  const wire = {
+    localId: newLocalId(),
+    ciphertext, iv, type: "text", // النوع الخارجي يبقى نصًا — الخادم لا يميز رسائل التطبيقات (zero metadata)
+    ts: YijCrypto.obfuscateTs(Date.now()),
+    key_version: state.activeConv.type === "dm" ? 1 : (state.activeKeyVersion || 1),
+  };
+  if (state.activeConv.token) wire.tk = state.activeConv.token;
+  else wire.conversationId = state.activeConv.id;
+  await emitWithOutbox(wire);
+}
 
 async function sendFile(file, kind, extra = {}) {
   if (!state.activeKey || !state.activeConv) return alert(t("keyNotReady"));

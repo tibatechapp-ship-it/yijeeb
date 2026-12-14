@@ -15,7 +15,9 @@ const securityHeaders = helmet({
       // إصلاح N-08 (مراجعة v2.0): قصر connectSrc على الأصل نفسه — كان ws:/wss: لأي مضيف
       connectSrc: ["'self'", "https://fonts.googleapis.com", "https://fonts.gstatic.com"],
       objectSrc: ["'none'"],
-      frameAncestors: ["'none'"],
+      // F7-ت22: 'self' بدل 'none' — إطارات التطبيقات المصغرة نفس الأصل تُسمح،
+      // والتأطير من أي أصل خارجي يبقى محجوبًا (مكافح اختطاف النقر محفوظ)
+      frameAncestors: ["'self'"],
       // تحصين إضافي: قصر إرسال النماذج والعناوين الأساسية على الأصل نفسه
       formAction: ["'self'"],
       baseUri: ["'self'"],

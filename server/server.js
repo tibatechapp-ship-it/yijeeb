@@ -27,6 +27,13 @@ const io = new Server(server, {
 
 app.set("trust proxy", (process.env.TRUST_PROXY === "1" || process.env.TRUST_PROXY === "true") ? 1 : 0);
 app.use(security.securityHeaders);
+// F7-ت22: أصول التطبيقات المصغرة (/webxdc/*) تُحمَّل داخل إطارات sandbox بلا
+// allow-same-origin — أصلها معتم فيحجب CORP same-origin سكربتاتها. التجاوز
+// cross-origin هنا مقصود وموثق: أصول ثابتة عامة بلا أسرار ولا جلسات.
+app.use((req, res, next) => {
+  if (req.path.startsWith("/webxdc/")) res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+  next();
+});
 // مراقبة HTTP — عدّادات فقط، لا محتوى
 app.use((req, res, next) => {
   metrics.inc("http_requests");

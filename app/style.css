@@ -172,6 +172,11 @@ header{display:flex;align-items:center;padding:10px 14px;background:var(--panel-
 .ctrl.accept{background:var(--teal);color:#fff;font-size:25px}
 .ctrl.danger{background:var(--err);color:#fff;font-size:23px}
 
+/* ===== WEBXDC — تطبيقات مصغرة (ت22) ===== */
+.app-card{background:var(--panel-2);border:1px solid var(--line);border-radius:14px;overflow:hidden;max-width:340px}
+.app-head{display:flex;align-items:center;gap:8px;padding:8px 12px;background:var(--panel);border-bottom:1px solid var(--line);font-size:13.5px;font-weight:800;color:var(--mint)}
+.app-frame{display:block;width:100%;height:250px;border:0;background:transparent}
+
 @media (max-width:600px){
   .app{max-width:100%}
   .msg{max-width:88%}
