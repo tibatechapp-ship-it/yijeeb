@@ -223,7 +223,15 @@ window.I18N = {
     agtTimeout: "انتهى انتظار الرد — تأكد من اتصال الخادم وحاول مجددًا.",
     agtChipTasks: "مهامي", agtChipPlan: "خطة", agtChipStats: "إحصائيات", agtChipAudit: "التدقيق", agtChipHelp: "مساعدة",
     agtNoTasks: "لا مهام بعد — أنشئ واحدة: «أنشئ مهمة: …».",
-    agtSchedFired: "نُفّذت جدولة مستحقة"
+    agtSchedFired: "نُفّذت جدولة مستحقة",
+    // ن2/ن3/ن4: وضع التاجر — طلب مشفر + تذكير محلي + لوحة تاجر
+    orderTitle: "طلب", orderNew: "طلب جديد",
+    ordReceived: "استُلم", ordPreparing: "يُجهَّز", ordOnway: "في الطريق", ordDelivered: "تم التسليم",
+    orderRemindBar: "طلب {sid} بانتظار الرد منذ {min}", orderWaitMin: "{n} دقيقة", orderWaitHour: "{n} ساعة",
+    orderSendNudge: "أرسل تذكيرًا", orderNudgeText: "متابعة لطلبك: استلمناه وبدأنا العمل عليه — سنخبرك فور أي تحديث.",
+    mDashTitle: "لوحة التاجر", mDashHint: "تُحسب محليًا على جهازك من رسائلك المفكوكة — الخادم لا يرى شيئًا.",
+    mDashOrders: "طلبات اليوم", mDashUnanswered: "غير مُجابة", mDashAvg: "متوسط أول رد", mDashDone: "سُلّمت اليوم",
+    mDashFollow: "تحتاج متابعة", mDashNone: "لا شيء متأخر — عمل ممتاز.", mDashOpen: "فتح المحادثة"
   },
   en: {
     appName: "Yijeeb",
@@ -449,7 +457,15 @@ window.I18N = {
     agtTimeout: "Timed out waiting for reply — check the server and retry.",
     agtChipTasks: "My tasks", agtChipPlan: "Plan", agtChipStats: "Stats", agtChipAudit: "Audit", agtChipHelp: "Help",
     agtNoTasks: "No tasks yet — create one: «create task: …».",
-    agtSchedFired: "Due schedule executed"
+    agtSchedFired: "Due schedule executed",
+    // N2/N3/N4: merchant mode — encrypted order + local reminder + merchant dashboard
+    orderTitle: "Order", orderNew: "New order",
+    ordReceived: "Received", ordPreparing: "Preparing", ordOnway: "On the way", ordDelivered: "Delivered",
+    orderRemindBar: "Order {sid} waiting for your reply for {min}", orderWaitMin: "{n} min", orderWaitHour: "{n} h",
+    orderSendNudge: "Send a nudge", orderNudgeText: "Following up on your order: we received it and started working on it — we will update you shortly.",
+    mDashTitle: "Merchant dashboard", mDashHint: "Computed locally on your device from your decrypted messages — the server sees nothing.",
+    mDashOrders: "Orders today", mDashUnanswered: "Unanswered", mDashAvg: "Avg. first reply", mDashDone: "Delivered today",
+    mDashFollow: "Needs follow-up", mDashNone: "Nothing overdue — great job.", mDashOpen: "Open chat"
   },
   fr: {
     appName: "Yijeeb",
@@ -675,7 +691,15 @@ window.I18N = {
     agtTimeout: "Délai d'attente dépassé — vérifiez le serveur et réessayez.",
     agtChipTasks: "Mes tâches", agtChipPlan: "Plan", agtChipStats: "Stats", agtChipAudit: "Audit", agtChipHelp: "Aide",
     agtNoTasks: "Aucune tâche — créez-en une : « créer tâche : … ».",
-    agtSchedFired: "Planification exécutée"
+    agtSchedFired: "Planification exécutée",
+    // N2/N3/N4 : mode marchand — commande chiffrée + rappel local + tableau de bord
+    orderTitle: "Commande", orderNew: "Nouvelle commande",
+    ordReceived: "Reçu", ordPreparing: "En préparation", ordOnway: "En route", ordDelivered: "Livré",
+    orderRemindBar: "Commande {sid} attend une réponse depuis {min}", orderWaitMin: "{n} min", orderWaitHour: "{n} h",
+    orderSendNudge: "Envoyer un rappel", orderNudgeText: "Suivi de votre commande : nous l'avons reçue et avons commencé à la préparer — nous vous informerons bientôt.",
+    mDashTitle: "Tableau de bord marchand", mDashHint: "Calculé localement sur votre appareil à partir de vos messages déchiffrés — le serveur ne voit rien.",
+    mDashOrders: "Commandes du jour", mDashUnanswered: "Sans réponse", mDashAvg: "Première réponse moy.", mDashDone: "Livré aujourd'hui",
+    mDashFollow: "À suivre", mDashNone: "Rien en retard — beau travail.", mDashOpen: "Ouvrir la discussion"
   },
 };
 

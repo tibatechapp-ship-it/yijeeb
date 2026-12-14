@@ -317,3 +317,30 @@ header{display:flex;align-items:center;padding:10px 14px;background:var(--panel-
 #google-btn{min-height:44px;display:flex;justify-content:center;width:100%}
 #google-btn-wrap .hint{margin:0;text-align:center}
 .ghost:disabled{opacity:.4;cursor:default}
+
+/* ===== N2/N3/N4: وضع التاجر — بطاقة الطلب، شريط التذكير، لوحة التاجر (محلي خالص) ===== */
+.order-card{display:flex;flex-direction:column;gap:6px;background:rgba(13,148,136,.08);border:1px solid rgba(13,148,136,.35);border-radius:12px;padding:10px 12px;max-width:100%}
+.ord-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ord-head b{font-size:.95rem}
+.ord-chip{font-size:.72rem;padding:2px 9px;border-radius:999px;background:var(--teal);color:#fff;font-weight:700}
+.ord-chip.ord-delivered{background:#16a34a}
+.ord-steps{display:flex;gap:4px;flex-wrap:wrap}
+.ord-step{font-size:.68rem;padding:3px 8px;border-radius:999px;border:1px solid var(--line);opacity:.55;color:var(--txt)}
+.ord-step.done{opacity:1;border-color:var(--mint);color:var(--mint)}
+.ord-step.cur{opacity:1;background:rgba(13,148,136,.25);border-color:var(--teal);font-weight:700}
+.ord-note{font-size:.78rem;opacity:.75}
+.ord-advance{align-self:flex-start;font-size:.8rem;padding:5px 12px;border-radius:8px;border:1px solid var(--mint);background:transparent;color:inherit;cursor:pointer}
+.ord-advance:hover{background:rgba(94,234,212,.15)}
+.order-remind{display:flex;align-items:center;gap:8px;padding:8px 12px;margin:0 12px 6px;border-radius:10px;background:rgba(250,204,21,.12);border:1px solid rgba(250,204,21,.45);font-size:.82rem;color:var(--txt)}
+.or-txt{flex:1}
+.or-nudge{font-size:.78rem;padding:4px 10px;border-radius:8px;border:1px solid var(--mint);background:transparent;color:inherit;cursor:pointer}
+.dash-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(80px,1fr));gap:8px;margin:10px 0}
+.dash-tiles .tile{display:flex;flex-direction:column;align-items:center;gap:4px;padding:10px 6px;border-radius:10px;background:rgba(13,148,136,.08);border:1px solid rgba(13,148,136,.3)}
+.dash-tiles .tile b{font-size:1.25rem;color:var(--mint)}
+.dash-tiles .tile small{font-size:.7rem;opacity:.8;text-align:center}
+.dash-h{margin:12px 0 6px;font-size:.9rem}
+.dash-row{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:10px;border:1px solid var(--line);margin-bottom:6px}
+.dash-row.late{border-color:rgba(250,204,21,.6);background:rgba(250,204,21,.08)}
+.dash-row small{flex:1;opacity:.8}
+#merchant-btn.has-alert{color:#facc15;animation:yijpulse 1.6s infinite}
+@keyframes yijpulse{50%{opacity:.45}}

@@ -747,6 +747,12 @@ async function enterApp() {
   showTab("chats"); // G-2: نافذة الدردشة هي الافتراضي عند كل دخول
   connectSocket();
   await loadConversations();
+  // N2/N3/N4: سجل التاجر المحلي — يُحمّل بعد معرفة الهوية، والفحص الدوري للتذكير كل دقيقة
+  mLedgerLoad();
+  if (!merchantTimerStarted) {
+    merchantTimerStarted = true;
+    setInterval(updateOrderRemindBar, 60 * 1000);
+  }
   // WS-3.2b: بعد الدخول نغلّف مفاتيح الحساب لأي أجهزة جديدة سجّلت للمالك
   await syncDeviceKeys();
   await handleDeepLink().catch(() => {});
@@ -1495,6 +1501,221 @@ function renderCalls() {
   }
 }
 
+/* ================== N2/N3/N4: وضع التاجر — طلب مشفر + تذكير محلي + لوحة تاجر ==================
+   الحاوية الذهبية: حمولة الطلب {k:"order"} داخل التشفير نفسه، والنوع الخارجي يبقى نصًا —
+   لا نوع خادمي جديد. السجل والإحصاءات والتذكيرات كلها على الجهاز: الخادم أعمى حتى في التجارة. */
+const ORD_I18N = { received: "ordReceived", preparing: "ordPreparing", onway: "ordOnway", delivered: "ordDelivered" };
+let mLedger = {};
+let mLedgerReady = false;
+let merchantTimerStarted = false;
+const remindDismissed = {}; // صرف التذكير لكل جلسة — لا يُعاد إزعاج طلب صُرف
+function mLedgerKey() {
+  return "yijeeb_mledger_" + (state.user ? state.user.id : "x");
+}
+function mLedgerLoad() {
+  if (typeof YijMerchant === "undefined") return;
+  try {
+    const v = JSON.parse(localStorage.getItem(mLedgerKey()) || "{}");
+    if (v && typeof v === "object" && !Array.isArray(v)) mLedger = v;
+  } catch { mLedger = {}; }
+  mLedgerReady = true;
+  refreshMerchantAlerts();
+}
+function mLedgerSave() {
+  try {
+    if (typeof YijMerchant !== "undefined") YijMerchant.trimLedger(mLedger);
+    localStorage.setItem(mLedgerKey(), JSON.stringify(mLedger));
+  } catch { /* السجل اختياري — لا يمنع الإرسال */ }
+}
+function mLedgerFeed(m, env, mine) {
+  if (!mLedgerReady || typeof YijMerchant === "undefined") return;
+  const o = YijMerchant.isOrderEnv(env);
+  if (!o) return;
+  YijMerchant.applyEvent(mLedger, {
+    sid: o.sid, state: o.state, ts: Number(m.time) || Date.now(), mine,
+    convId: m.conversationId != null ? m.conversationId : (state.activeConv && state.activeConv.id),
+  });
+  mLedgerSave();
+  refreshMerchantAlerts();
+  updateOrderRemindBar();
+  const modal = $("merchant-modal");
+  if (modal && !modal.classList.contains("hidden")) renderMerchantDash();
+}
+function dispSid(sid) {
+  return "#" + String(sid).slice(-4).toUpperCase();
+}
+function fmtWait(ms) {
+  const min = Math.max(1, Math.round(ms / 60000));
+  if (min < 60) return t("orderWaitMin").replace("{n}", min);
+  return t("orderWaitHour").replace("{n}", Math.round(min / 60));
+}
+function newOrderId() {
+  return "o" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+function lastOpenOrderForConv(convId) {
+  let best = null;
+  for (const e of Object.values(mLedger)) {
+    if (!e || String(e.convId) !== String(convId)) continue;
+    if (e.state === "delivered") continue;
+    if (!best || (e.createdAt || 0) > (best.createdAt || 0)) best = e;
+  }
+  return best;
+}
+async function sendOrderStatus(sid, stateName) {
+  if (!state.activeKey || !state.activeConv) return alert(t("keyNotReady"));
+  const env = YijMerchant.orderEnv(sid, stateName);
+  if (!env) return;
+  env.f = state.user.id;
+  const { ciphertext, iv } = await sealEnvelope(env);
+  const wire = {
+    localId: newLocalId(),
+    ciphertext, iv, type: "text", // النوع الخارجي ثابت نصي — الخادم لا يميز الطلبات (zero metadata)
+    ts: YijCrypto.obfuscateTs(Date.now()),
+    key_version: state.activeConv.type === "dm" ? 1 : (state.activeKeyVersion || 1),
+  };
+  if (state.activeConv.token) wire.tk = state.activeConv.token;
+  else wire.conversationId = state.activeConv.id;
+  await emitWithOutbox(wire);
+}
+// N2: قائمة زر الطلب — طلب جديد أو تقدم الحالة الحالية للمحادثة
+function showOrderPicker() {
+  if (!state.activeKey || !state.activeConv) return alert(t("keyNotReady"));
+  document.querySelectorAll(".msg-menu").forEach((e) => e.remove());
+  const menu = document.createElement("div"); menu.className = "msg-menu";
+  const active = lastOpenOrderForConv(state.activeConv.id);
+  const title = document.createElement("button");
+  title.disabled = true; title.style.opacity = "0.6";
+  title.textContent = active
+    ? "📋 " + t("orderTitle") + " " + dispSid(active.sid) + " — " + t(ORD_I18N[active.state] || active.state)
+    : "📋 " + t("orderNew");
+  menu.appendChild(title);
+  if (active) {
+    const cur = YijMerchant.stateIndex(active.state);
+    for (let i = cur + 1; i < YijMerchant.ORDER_STATES.length; i++) {
+      const s = YijMerchant.ORDER_STATES[i];
+      const btn = document.createElement("button");
+      btn.textContent = "→ " + t(ORD_I18N[s] || s);
+      btn.onclick = () => { menu.remove(); sendOrderStatus(active.sid, s); };
+      menu.appendChild(btn);
+    }
+    const nb = document.createElement("button");
+    nb.textContent = "+ " + t("orderNew");
+    nb.onclick = () => { menu.remove(); sendOrderStatus(newOrderId(), "received"); };
+    menu.appendChild(nb);
+  } else {
+    const btn = document.createElement("button");
+    btn.textContent = "→ " + t("ordReceived");
+    btn.onclick = () => { menu.remove(); sendOrderStatus(newOrderId(), "received"); };
+    menu.appendChild(btn);
+  }
+  placeMenu(menu, $("order-btn"));
+}
+// N2: بطاقة الطلب — رأس بحالة + خطوات تقدم + زر الانتقال للحالة التالية (لطرفَي المحادثة)
+function appendOrderCard(m, env, prepend = false) {
+  const mine = m.senderId === state.user.id;
+  const div = document.createElement("div");
+  div.className = "msg " + (mine ? "mine" : "other");
+  div.dataset.mid = m.id;
+  if (!mine) {
+    const who = document.createElement("div"); who.className = "who"; who.textContent = m.senderName;
+    div.appendChild(who);
+  }
+  const card = document.createElement("div"); card.className = "order-card";
+  const head = document.createElement("div"); head.className = "ord-head";
+  const b = document.createElement("b"); b.textContent = t("orderTitle") + " " + dispSid(env.o.sid);
+  const chip = document.createElement("span"); chip.className = "ord-chip ord-" + env.o.s;
+  chip.textContent = t(ORD_I18N[env.o.s] || env.o.s);
+  head.append(b, chip);
+  const steps = document.createElement("div"); steps.className = "ord-steps";
+  const cur = YijMerchant.stateIndex(env.o.s);
+  for (let i = 0; i < YijMerchant.ORDER_STATES.length; i++) {
+    const st = document.createElement("span");
+    st.className = "ord-step" + (i < cur ? " done" : i === cur ? " cur" : "");
+    st.textContent = t(ORD_I18N[YijMerchant.ORDER_STATES[i]]);
+    steps.appendChild(st);
+  }
+  card.append(head, steps);
+  if (env.o.n) {
+    const note = document.createElement("small"); note.className = "ord-note"; note.textContent = env.o.n;
+    card.appendChild(note);
+  }
+  const nxt = YijMerchant.nextState(env.o.s);
+  if (nxt) {
+    const adv = document.createElement("button"); adv.className = "ord-advance";
+    adv.textContent = "→ " + t(ORD_I18N[nxt] || nxt);
+    adv.addEventListener("click", () => sendOrderStatus(env.o.sid, nxt));
+    card.appendChild(adv);
+  }
+  const small = document.createElement("small");
+  small.textContent = fmtTime(m.time) + (mine ? " ✓" : "");
+  div.append(card, small);
+  if (prepend) $("messages").prepend(div); else $("messages").appendChild(div);
+  if (!prepend) $("messages").scrollTop = $("messages").scrollHeight;
+}
+// N4: شريط التذكير — يظهر داخل المحادثة على جهاز التاجر لطلب تجاوز زمن الرد المقرر
+function updateOrderRemindBar() {
+  const bar = $("order-remind");
+  if (!bar) return;
+  if (!state.activeConv || typeof YijMerchant === "undefined") { bar.classList.add("hidden"); return; }
+  const due = YijMerchant.dueFollowups(mLedger, { now: Date.now(), slaMs: YijMerchant.ORDER_DEFAULT_SLA_MS })
+    .filter((d) => String(d.convId) === String(state.activeConv.id) && !remindDismissed[d.sid]);
+  bar.innerHTML = "";
+  if (!due.length) { bar.classList.add("hidden"); return; }
+  bar.classList.remove("hidden");
+  const d = due[0];
+  const txt = document.createElement("span"); txt.className = "or-txt";
+  txt.textContent = t("orderRemindBar").replace("{sid}", dispSid(d.sid)).replace("{min}", fmtWait(Date.now() - d.createdAt));
+  const nudge = document.createElement("button"); nudge.className = "or-nudge";
+  nudge.textContent = t("orderSendNudge");
+  nudge.addEventListener("click", () => {
+    $("msg-input").value = t("orderNudgeText");
+    $("msg-input").focus();
+  });
+  const x = document.createElement("button"); x.className = "icon"; x.textContent = "✕";
+  x.addEventListener("click", () => { remindDismissed[d.sid] = true; updateOrderRemindBar(); });
+  bar.append(txt, nudge, x);
+}
+// N3: لوحة التاجر — عدّادات محلية خالصة + قائمة المتابعة، ولا نداء شبكي واحد
+function refreshMerchantAlerts() {
+  const btn = $("merchant-btn");
+  if (!btn || typeof YijMerchant === "undefined") return;
+  const due = YijMerchant.dueFollowups(mLedger, { now: Date.now(), slaMs: YijMerchant.ORDER_DEFAULT_SLA_MS });
+  btn.classList.toggle("has-alert", due.length > 0);
+}
+function renderMerchantDash() {
+  if (typeof YijMerchant === "undefined") return;
+  const s = YijMerchant.merchantStats(mLedger, { now: Date.now(), slaMs: YijMerchant.ORDER_DEFAULT_SLA_MS });
+  $("dash-orders").textContent = s.ordersToday;
+  $("dash-unanswered").textContent = s.unansweredCount;
+  $("dash-avg").textContent = s.avgFirstReplyMs != null ? fmtWait(s.avgFirstReplyMs) : "—";
+  $("dash-done").textContent = s.deliveredToday;
+  const box = $("dash-follow");
+  box.innerHTML = "";
+  if (!s.unansweredCount) { box.innerHTML = `<p class="empty">${t("mDashNone")}</p>`; return; }
+  for (const u of s.unanswered) {
+    const row = document.createElement("div");
+    row.className = "dash-row" + (u.waitingMs >= YijMerchant.ORDER_DEFAULT_SLA_MS ? " late" : "");
+    const b = document.createElement("b"); b.textContent = dispSid(u.sid);
+    const conv = state.convs.find((c) => String(c.id) === String(u.convId));
+    const name = document.createElement("small");
+    name.textContent = (conv ? convTitle(conv) : "—") + " · " + fmtWait(u.waitingMs);
+    const open = document.createElement("button"); open.className = "ghost"; open.textContent = t("mDashOpen");
+    open.addEventListener("click", async () => {
+      $("merchant-modal").classList.add("hidden");
+      const c = state.convs.find((x) => String(x.id) === String(u.convId));
+      if (c) await openConversation(c);
+    });
+    row.append(b, name, open);
+    box.appendChild(row);
+  }
+}
+$("merchant-btn").addEventListener("click", () => {
+  renderMerchantDash();
+  $("merchant-modal").classList.remove("hidden");
+});
+$("close-merchant").addEventListener("click", () => $("merchant-modal").classList.add("hidden"));
+$("order-btn").addEventListener("click", showOrderPicker);
+
 async function openConversation(conv) {
   state.activeConv = conv;
   state.activeKey = null;
@@ -1577,6 +1798,7 @@ async function openConversation(conv) {
     renderEnvelope(m, env);
   }
   markRead();
+  updateOrderRemindBar(); // N4: تذكير الطلب المتأخر يفحص بعد تحميل التاريخ
   $("msg-input").focus();
 }
 
@@ -1632,6 +1854,12 @@ function renderEnvelope(m, env, prepend = false) {
   // F7-ت22: بطاقة تطبيق مصغّر للجذري — والتحديثات تُبتلع صامتًا (لا فقاعات) وتُمرر للإطار
   if (typeof YijWebXDC !== "undefined" && YijWebXDC.isAppEnv(env)) {
     if (YijWebXDC.ingest(state.activeConv?.id, env, m.id) === "card") appendAppCard(m, env, prepend);
+    return;
+  }
+  // N2: بطاقة الطلب — الحمولة داخل الحاوية المشفرة، والتغذية للسجل المحلي هنا فقط
+  if (env.k === "order") {
+    appendOrderCard(m, env, prepend);
+    mLedgerFeed(m, env, m.senderId === state.user.id);
     return;
   }
   if (env.k === "voice") appendVoice(m, env, prepend);

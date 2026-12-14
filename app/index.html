@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/style.css?v=8" />
+  <link rel="stylesheet" href="/style.css?v=9" />
   <title>يجيب — دردشة</title>
 </head>
 <body>
@@ -79,6 +79,7 @@
       <button id="room-link-btn" class="icon hidden" title="🏠">🏠</button>
       <button id="room-rotate-btn" class="icon hidden" title="🔁">🔁</button>
       <button id="new-chat" class="icon" title="+">+</button>
+      <button id="merchant-btn" class="icon" title="📊">📊</button>
       <button id="assistant-btn" class="icon asst-btn" title="✦">✦</button>
       <button id="settings-btn" class="icon" title="⚙">⚙</button>
       <button id="rotate-key" class="icon hidden" title="🔄">🔄</button>
@@ -123,6 +124,8 @@
     <button id="load-older" class="load-older hidden" data-i18n="loadOlder">تحميل أقدم</button>
     <div id="messages" class="messages"></div>
     <p id="typing" class="typing"></p>
+    <!-- N4: شريط تذكير الطلب غير المُجاب — محلي خالص، يظهر على جهاز التاجر فقط -->
+    <div id="order-remind" class="order-remind hidden"></div>
     <div id="reply-bar" class="reply-bar hidden">
       <div class="reply-chip">
         <small id="reply-name"></small>
@@ -141,6 +144,7 @@
       <button type="button" id="attach-btn" class="icon round">📎</button>
       <input type="file" id="file-input" hidden />
       <button type="button" id="app-btn" class="icon round" title="تطبيق مصغّر">🧩</button>
+      <button type="button" id="order-btn" class="icon round" title="طلب">📋</button>
       <button type="button" id="mic-btn" class="icon round">🎤</button>
       <input id="msg-input" autocomplete="off" data-i18n-ph="writeMsg" placeholder="اكتب رسالة..." />
       <button type="submit" class="send">➤</button>
@@ -357,6 +361,23 @@
   </div>
 </section>
 
+<!-- ===== N3: لوحة التاجر — عدّادات محلية خالصة لا تصل الخادم ===== -->
+<section id="merchant-modal" class="modal hidden">
+  <div class="modal-card">
+    <h3 data-i18n="mDashTitle">لوحة التاجر</h3>
+    <p class="hint" data-i18n="mDashHint">تُحسب محليًا على جهازك من رسائلك المفكوكة — الخادم لا يرى شيئًا.</p>
+    <div class="dash-tiles">
+      <div class="tile"><b id="dash-orders">0</b><small data-i18n="mDashOrders">طلبات اليوم</small></div>
+      <div class="tile"><b id="dash-unanswered">0</b><small data-i18n="mDashUnanswered">غير مُجابة</small></div>
+      <div class="tile"><b id="dash-avg">—</b><small data-i18n="mDashAvg">متوسط أول رد</small></div>
+      <div class="tile"><b id="dash-done">0</b><small data-i18n="mDashDone">سُلّمت اليوم</small></div>
+    </div>
+    <h4 class="dash-h" data-i18n="mDashFollow">تحتاج متابعة</h4>
+    <div id="dash-follow"></div>
+    <button id="close-merchant" class="ghost" data-i18n="close">إغلاق</button>
+  </div>
+</section>
+
 <div id="upload-status" class="upload-status hidden">
   <div class="upload-bar"><div id="upload-progress"></div></div>
   <span id="upload-label">جاري الرفع...</span>
@@ -387,7 +408,7 @@
 </section>
 
 <script src="/socket.io/socket.io.js"></script>
-<script src="/i18n.js?v=9"></script>
+<script src="/i18n.js?v=10"></script>
 <script src="/crypto.js?v=7"></script>
 <script src="/words-ar.js?v=1"></script>
 <script src="/identity.js?v=1"></script>
@@ -397,9 +418,10 @@
 <script src="/webxdc.js?v=1"></script>
 <script src="/vault.js?v=1"></script>
 <script src="/applock.js?v=1"></script>
+<script src="/merchant.js?v=1"></script>
 <script src="/vendor/qrcode.js?v=1"></script>
 <script src="/google.js?v=1"></script>
-<script src="/app.js?v=9"></script>
+<script src="/app.js?v=10"></script>
 <script src="/assistant.js?v=6"></script>
 <script src="/agents.js?v=6"></script>
 </body>
