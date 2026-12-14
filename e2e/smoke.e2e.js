@@ -267,6 +267,54 @@ function totp(secret) {
     await page2.click("#list .conv");
     await page2.waitForFunction((s) => document.querySelector("#messages")?.textContent.includes(s), secretA);
     await page2.waitForFunction((s) => document.querySelector("#messages")?.textContent.includes(s), secretB);
+
+    // ===== F7-ت22: WebXDC — استفتاء مشفر عبر مسار الرسائل (متصفحان حقيقيان) =====
+    // A يطلق استفتاء من القائمة المسموحة → بطاقة مع iframe sandbox عند الطرفين،
+    // A ينشئ السؤال من داخل الإطار → يعبر الرتشة إلى B، B يصوت → العد يتحدث لدى A
+    const waitFrame = async (p, urlPart, timeout = 15000) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < timeout) {
+        const f = p.frames().find((f) => f.url().includes(urlPart));
+        if (f) return f;
+        await wait(150);
+      }
+      throw new Error("frame not found: " + urlPart);
+    };
+    await page.click("#app-btn");
+    await page.click('.msg-menu button:has-text("استفتاء")');
+    // بطاقة التطبيق عند A وB (التحديثات تصل عبر صدى البث) — والإطار بانتظار تنقله
+    await page.waitForSelector(".app-card .app-frame");
+    const frameA = await waitFrame(page, "/webxdc/poll/");
+    await frameA.waitForSelector("#setup", { state: "visible", timeout: 15000 });
+    // A ينشئ الاستفتاء من داخل الإطار (postMessage → مضيف → مسار الرسائل المشفر)
+    await frameA.fill("#q", "أفضل وقت للاجتماع؟");
+    await frameA.fill(".o >> nth=0", "صباحًا");
+    await frameA.fill(".o >> nth=1", "مساءً");
+    await frameA.click("#publish");
+    // B: بطاقة + إطار + السؤال يظهر بعد عبور الرتشة
+    await page2.waitForSelector(".app-card .app-frame");
+    const frameB = await waitFrame(page2, "/webxdc/poll/");
+    await frameB.waitForSelector("#poll-q:not(:empty)", { timeout: 20000 });
+    const qAtB = await frameB.textContent("#poll-q");
+    if (!qAtB || !qAtB.includes("أفضل وقت")) throw new Error("poll config did not cross the message path to B");
+    // B يصوت "مساءً" (الخيار الثاني)
+    await frameB.click('.opt:has-text("مساءً") button');
+    // A يرى التصويت — العد يتحدث عند المرسل (تطابق الحالة عبر المسار المشفر)
+    await frameA.waitForFunction(() => {
+      const cnt = document.querySelectorAll("#poll-opts .cnt");
+      return cnt.length === 2 && cnt[1].textContent === "1";
+    }, { timeout: 20000 });
+    // استمرارية: إعادة تحميل A — التاريخ يعاد ويُبنى الاستفتاء من التحديثات المخزنة
+    await page.reload();
+    await page.waitForSelector("#list .conv");
+    await page.click(`#list .conv:has-text("${rts}")`);
+    await page.waitForSelector(".app-card .app-frame");
+    const frameA2 = await waitFrame(page, "/webxdc/poll/");
+    await frameA2.waitForFunction(() => {
+      const cnt = document.querySelectorAll("#poll-opts .cnt");
+      return cnt.length === 2 && cnt[1].textContent === "1";
+    }, { timeout: 20000 });
+
     await page2.close();
 
     // عودة A لقائمة المحادثات حتى يتابع قسم 2FA من الواجهة الرئيسية
@@ -284,7 +332,7 @@ function totp(secret) {
     await page.click("#twofa-box button:has-text('تفعيل الرمز')");
     await page.waitForFunction(() => document.querySelectorAll("#twofa-box .recovery-line").length === 8);
 
-    console.log("E2E PASS — register, sessions, safety/QR, agents, device key transfer, 2FA, double ratchet");
+    console.log("E2E PASS — register, sessions, safety/QR, agents, device key transfer, 2FA, double ratchet, webxdc poll");
     await browser.close();
   } catch (e) {
     console.error("E2E FAIL:", e.message);
