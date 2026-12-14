@@ -22,6 +22,10 @@ if (!process.env.JWT_SECRET) {
 
 const USERNAME_RE = /^[a-zA-Z0-9_]{3,24}$/;
 
+// TYB-12: مقارنة وهمية عند غياب الحساب — توحيد زمن الاستجابة بين «مستخدم غير موجود»
+// و«كلمة مرور خاطئة» يمنع تعداد أسماء المستخدمين عبر قياس التوقيت (المقارنة غالبة بنفس التكلفة)
+const DUMMY_HASH = bcrypt.hashSync("yijeeb-timing-equalizer:" + crypto.randomBytes(24).toString("base64"), 10);
+
 /* ================== Base32 / TOTP (بدون اعتماديات) ================== */
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 function base32Encode(buf) {
@@ -163,7 +167,7 @@ function sessionValid(p, user) {
   if (!p || !p.jti) return true;
   const s = stmts.getSession.get(p.jti);
   if (!s || s.user_id !== user.id || s.revoked_at) return false;
-  // تحديث آخر نشاط بمعدل مخفَّض (لا كتابة مع كل طلب) — وآخر ظهور للجهاز معه (F5-ت24)
+  // تحديث آخر نشاط بمعدل مخفّض (لا كتابة مع كل طلب) — وآخر ظهور للجهاز معه (F5-ت24)
   if (!s.last_seen_at || Date.now() - s.last_seen_at > 300000) {
     stmts.touchSession.run(Date.now(), p.jti);
     if (s.device_id) stmts.touchDeviceSeen.run(Date.now(), s.device_id, user.id);
@@ -233,8 +237,10 @@ router.post("/login", async (req, res) => {
     return res.status(400).json({ error: "invalid payload" });
   }
   const row = stmts.findUserByUsername.get(username.trim());
-  if (!row) return res.status(401).json({ error: "wrong credentials" });
-  const ok = await bcrypt.compare(password, row.password_hash);
+  // TYB-12: المسار بلا حساب يجري نفس مقارنة bcrypt قبل الرفض — زمن الاستجابة موحد فلا تعداد بالتوقيت
+  let ok = false;
+  if (row) ok = await bcrypt.compare(password, row.password_hash);
+  else await bcrypt.compare(password, DUMMY_HASH);
   if (!ok) return res.status(401).json({ error: "wrong credentials" });
   // إصلاح H-05 (تكميل): كائن المستخدم يجب أن يحمل token_version — كان تسجيل الدخول
   // يصدر رمزًا بـ tv=0 بعد أي رفع للإصدار فيفشل الدخول التالي
