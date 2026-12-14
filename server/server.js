@@ -252,6 +252,24 @@ app.get("/api/conversations/:id/members", authRequired, (req, res) => {
   res.json({ members: stmts.membersOf.all(req.params.id) });
 });
 
+// F5-ت9-ب: مفاتيح أجهزة الطرف الآخر في DM — لتغليف مفتاح الرسالة لكل جهاز
+// (fan-out بجلسة ECDH مستقلة لكل جهاز). الحد الأدنى من المعلومات فقط:
+// id + مفتاح عام — بلا أسماء ولا منصات، وللـDM وللعضو نفسه حصرًا.
+app.get("/api/conversations/:id/devices", authRequired, (req, res) => {
+  const conv = stmts.convById.get(req.params.id);
+  if (!conv) return res.status(404).json({ error: "not found" });
+  if (!stmts.isMember.get(req.params.id, req.user.id)) return res.status(403).json({ error: "forbidden" });
+  if (conv.type !== "dm") return res.status(400).json({ error: "dm only" });
+  const rows = db.prepare(
+    `SELECT d.id, d.device_public_key AS pk FROM devices d
+     JOIN conversation_members cm ON cm.user_id = d.user_id
+     WHERE cm.conversation_id = ? AND cm.user_id != ? AND d.revoked_at IS NULL
+       AND d.device_public_key IS NOT NULL
+     ORDER BY d.last_seen_at DESC LIMIT 12`
+  ).all(req.params.id, req.user.id);
+  res.json({ devices: rows });
+});
+
 app.post("/api/conversations/:id/members", authRequired, (req, res) => {
   const { username } = req.body || {};
   if (!username) return res.status(400).json({ error: "username required" });
@@ -465,6 +483,117 @@ app.post("/api/push/unsubscribe", authRequired, (req, res) => {
 // error handler أخيرًا
 app.use(security.errorHandler);
 
+// ===== F5-ت19: الغرف الدائمة برابط =====
+// قرار موثق (docs/design-f5-f6.md): الرابط دائم بلا انتهاء زمني، والمضيف
+// يجدّده فيميت القديم فورًا، والانضمام عبر قائمة انتظار يعتمدها المضيف
+// يدويًا — لا انضمام صامت عبر الرابط إطلاقًا.
+function roomHostRole(convId, userId) {
+  const role = stmts.memberRole.get(convId, userId);
+  return role && ["owner", "admin"].includes(role.role) ? role.role : null;
+}
+const ROOM_TOKEN_RE = /^[a-f0-9]{32}$/;
+
+// إنشاء غرفة دائمة (مجموعة برابط مشاركة) — المالك يصبح المضيف
+app.post("/api/rooms", authRequired, (req, res) => {
+  const { name, members } = req.body || {};
+  const roomName = typeof name === "string" ? name.trim().slice(0, 80) : "";
+  if (!roomName) return res.status(400).json({ error: "name required" });
+  const memberList = Array.isArray(members)
+    ? members.filter((u) => typeof u === "string" && u).slice(0, 50)
+    : [];
+  const info = stmts.insertConv.run("group", roomName, req.user.id, Date.now());
+  const cid = info.lastInsertRowid;
+  stmts.addMember.run(cid, req.user.id, "owner", Date.now());
+  for (const entry of memberList) {
+    const u = findMember(entry);
+    if (u) stmts.addMember.run(cid, u.id, "member", Date.now());
+  }
+  const token = crypto.randomBytes(16).toString("hex");
+  try { stmts.insertRoomLink.run(cid, token, req.user.id, Date.now()); }
+  catch { return res.status(500).json({ error: "room link failed" }); }
+  res.json({ id: cid, token });
+});
+
+// قراءة الرابط الحالي — للمضيف/المدير فقط
+app.get("/api/rooms/:id/link", authRequired, (req, res) => {
+  if (!roomHostRole(req.params.id, req.user.id)) return res.status(403).json({ error: "not allowed" });
+  const link = stmts.getRoomLinkByConv.get(req.params.id);
+  if (!link) return res.status(404).json({ error: "no room link" });
+  res.json({ token: link.token, created_at: link.created_at, rotated_at: link.rotated_at });
+});
+
+// ضمان وجود رابط — يُنشئه للمجموعات القديمة التي أُنشئت قبل ت19، ويعيد الموجود كما هو
+app.post("/api/rooms/:id/link", authRequired, (req, res) => {
+  if (!roomHostRole(req.params.id, req.user.id)) return res.status(403).json({ error: "not allowed" });
+  const conv = stmts.convById.get(req.params.id);
+  if (!conv || conv.type === "dm") return res.status(400).json({ error: "bad room" });
+  const existing = stmts.getRoomLinkByConv.get(req.params.id);
+  if (existing) return res.json({ token: existing.token, existed: true });
+  const token = crypto.randomBytes(16).toString("hex");
+  try { stmts.insertRoomLink.run(req.params.id, token, req.user.id, Date.now()); }
+  catch { return res.status(500).json({ error: "room link failed" }); }
+  res.json({ token, existed: false });
+});
+
+// تجديد الرابط — القديم يموت فورًا (سياسة الإبطال الفوري الموثقة)
+app.post("/api/rooms/:id/link/rotate", authRequired, (req, res) => {
+  if (!roomHostRole(req.params.id, req.user.id)) return res.status(403).json({ error: "not allowed" });
+  const link = stmts.getRoomLinkByConv.get(req.params.id);
+  if (!link) return res.status(404).json({ error: "no room link" });
+  const token = crypto.randomBytes(16).toString("hex");
+  stmts.rotateRoomLink.run(token, Date.now(), req.params.id);
+  res.json({ token });
+});
+
+// الانضمام عبر رابط غرفة — ينشئ طلبًا في قائمة انتظار المضيف (لا انضمام صامت)
+app.post("/api/rooms/join/:token", authRequired, (req, res) => {
+  const tk = String(req.params.token || "");
+  if (!ROOM_TOKEN_RE.test(tk)) return res.status(404).json({ error: "not found" });
+  const link = stmts.getRoomLinkByToken.get(tk);
+  if (!link) return res.status(404).json({ error: "not found" });
+  if (stmts.isMember.get(link.conversation_id, req.user.id)) {
+    return res.json({ status: "member", conversationId: link.conversation_id });
+  }
+  // سقف الطلبات المعلقة — منع الإغراق
+  if (stmts.countPendingJoinRequests.get(link.conversation_id).c >= 100) {
+    return res.status(409).json({ error: "queue full" });
+  }
+  // طلب مرفوض سابقًا يُعاد تقديمه (المضيف ربما رفض بالخطأ) — طلب معلق يبقى كما هو
+  stmts.insertJoinRequest.run(link.conversation_id, req.user.id, Date.now());
+  // المضيفون المتصلون يرون الطلب فورًا
+  io.to("conv:" + link.conversation_id).emit("room:requests", { conversationId: link.conversation_id });
+  res.json({ status: "pending", conversationId: link.conversation_id });
+});
+
+// قائمة الطلبات المعلقة — للمضيف/المدير فقط
+app.get("/api/rooms/:id/requests", authRequired, (req, res) => {
+  if (!roomHostRole(req.params.id, req.user.id)) return res.status(403).json({ error: "not allowed" });
+  res.json({ requests: stmts.pendingJoinRequests.all(req.params.id) });
+});
+
+// قرار المضيف على طلب انضمام — الموافقة تضيف العضو وتنشئ رمز توجيهه وتخبره فورًا
+app.post("/api/rooms/:id/requests/:reqId", authRequired, (req, res) => {
+  if (!roomHostRole(req.params.id, req.user.id)) return res.status(403).json({ error: "not allowed" });
+  const decision = (req.body || {}).decision;
+  if (!["approve", "reject"].includes(decision)) return res.status(400).json({ error: "bad decision" });
+  const reqId = Number(req.params.reqId);
+  if (!Number.isInteger(reqId)) return res.status(400).json({ error: "bad request id" });
+  const row = stmts.getJoinRequest.get(reqId, req.params.id);
+  if (!row) return res.status(404).json({ error: "request not found" });
+  if (row.status !== "pending") return res.status(409).json({ error: "already decided" });
+  if (decision === "approve") {
+    const target = stmts.findUserById.get(row.user_id);
+    if (!target) return res.status(404).json({ error: "user not found" });
+    stmts.addMember.run(req.params.id, row.user_id, "member", Date.now());
+    try { ensureRoutingToken(req.params.id, row.user_id); } catch { /* يُنشأ عند أول قائمة محادثات */ }
+    io.to("conv:" + req.params.id).emit("member:added", { userId: target.id, username: target.username });
+    emitToUser(row.user_id, "room:joined", { conversationId: Number(req.params.id) });
+  }
+  stmts.setJoinRequestStatus.run(decision === "approve" ? "approved" : "rejected", Date.now(), row.id);
+  io.to("conv:" + req.params.id).emit("room:requests", { conversationId: Number(req.params.id) });
+  res.json({ ok: true });
+});
+
 // ===== Socket.IO =====
 io.use((socket, next) => {
   const token = socket.handshake.auth?.token;
@@ -477,6 +606,11 @@ io.use((socket, next) => {
   if ((p.tv || 0) !== (user.token_version || 0)) return next(new Error("unauthorized"));
   // P0-2: الجلسة (jti) يجب أن تكون حية وغير مُبطلة
   if (!sessionValid(p, user)) return next(new Error("unauthorized"));
+  // F5-ت24: اتصال socket = الجهاز حي — تحديث آخر ظهور للجهاز المرتبط بالجلسة
+  try {
+    const sess = p.jti ? stmts.getSession.get(p.jti) : null;
+    if (sess && sess.device_id) stmts.touchDeviceSeen.run(Date.now(), sess.device_id, user.id);
+  } catch { /* تحسين — فشله لا يمنع الاتصال */ }
   socket.user = user;
   // إصلاح M-01: عدّادان منفصلان — عاصفة مرشحات ICE أثناء مكالمة لا تستهلك حد الرسائل
   socket._msgCount = 0;
