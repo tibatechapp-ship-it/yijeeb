@@ -26,6 +26,26 @@ const YijMedia = (() => {
     return { a2b: await mk("yijeeb-media-v1/caller-to-callee"), b2a: await mk("yijeeb-media-v1/callee-to-caller") };
   }
 
+  /** ت21: رمز التحقق القصير (SAS بنمط ZRTP في baresip) — يُشتق محليًا من سر ECDH
+   * نفسه ويُعرض على الطرفين للمقارنة البصرية أثناء المكالمة، ولا يُرسل أبدًا.
+   * الرمز: 6 أرقام بتحيّز صفري (BigInt فوق ناتج HKDF كامل ثم mod 10^6).
+   * البصمة: SHA-256 فوق ناتج HKDF نفسه — تعبر قناة الإشارات للتحقق الآلي،
+   * ولا يمكن عكسها للرمز (32 بايت مقابل 10^6) ولا للسر الخام. */
+  async function deriveSAS(rawSharedB64) {
+    if (!rawSharedB64) throw new Error("السر المشترك مطلوب لاشتقاق SAS");
+    const base = await crypto.subtle.importKey("raw", unb64(rawSharedB64), "HKDF", false, ["deriveBits"]);
+    const bits = new Uint8Array(await crypto.subtle.deriveBits(
+      { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: enc.encode("yijeeb-media-v1/sas") },
+      base, 256
+    ));
+    let n = 0n;
+    for (const b of bits) n = (n << 8n) | BigInt(b);
+    const code = String(Number(n % 1000000n)).padStart(6, "0");
+    const fpBuf = await crypto.subtle.digest("SHA-256", bits);
+    const fp = [...new Uint8Array(fpBuf)].map((x) => x.toString(16).padStart(2, "0")).join("");
+    return { code, fp };
+  }
+
   /** مثيل تشفير/فك لإطار واحد حسب الدور */
   function createMediaE2EE({ role, keys }) {
     if (role !== "caller" && role !== "callee") throw new Error("الدور غير معروف (caller|callee)");
@@ -98,7 +118,7 @@ const YijMedia = (() => {
     }));
   }
 
-  return { deriveKeys, createMediaE2EE, supported, attach };
+  return { deriveKeys, createMediaE2EE, supported, attach, deriveSAS };
 })();
 
 if (typeof window !== "undefined") window.YijMedia = YijMedia;

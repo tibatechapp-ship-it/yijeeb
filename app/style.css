@@ -157,6 +157,15 @@ header{display:flex;align-items:center;padding:10px 14px;background:var(--panel-
 .call-top p{font-size:14px;font-weight:700;color:var(--mint);min-height:20px}
 .call-ui.active .remote-video ~ .call-top p{color:#fff}
 .call-controls{position:relative;z-index:3;display:flex;gap:16px;background:rgba(3,32,31,.62);backdrop-filter:blur(10px);padding:14px 20px;border-radius:999px;border:1px solid rgba(94,234,212,.22)}
+/* F6-ت21: رمز التحقق أثناء المكالمة — كتلة مدمجة فوق أزرار التحكم */
+.call-sas{position:relative;z-index:3;display:flex;align-items:center;gap:10px;background:rgba(3,32,31,.72);backdrop-filter:blur(10px);padding:10px 16px;border-radius:14px;border:1px solid rgba(94,234,212,.22);color:#fff;flex-wrap:wrap;justify-content:center;max-width:92vw}
+.call-sas small{opacity:.78;font-size:12px;font-weight:600}
+.call-sas code{font-size:26px;font-weight:900;letter-spacing:6px;color:var(--mint)}
+.sas-badge{font-weight:900;font-size:17px;min-width:20px;text-align:center}
+.sas-badge.ok{color:#4ADE80}
+.sas-badge.bad{color:#F87171}
+.call-sas .icon{background:none;border:0;color:#fff;opacity:.65;cursor:pointer;font-size:14px;font-weight:700;padding:4px 8px}
+.call-sas .icon:hover{opacity:1}
 .ctrl{width:56px;height:56px;border-radius:50%;border:0;font-size:21px;cursor:pointer;display:grid;place-items:center;background:rgba(255,255,255,.14);color:#fff;transition:.2s}
 .ctrl:hover{background:rgba(255,255,255,.24);transform:translateY(-2px)}
 .ctrl.off{background:var(--err);color:#fff}
