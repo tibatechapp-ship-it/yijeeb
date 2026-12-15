@@ -24,6 +24,10 @@ state.listFilter = "all";
 state.pins = {};
 // N5: التسميات المحلية المشفرة (خريطة {convId: {l, ts}} تُخزّن مشفرة على الجهاز حصرًا)
 state.labels = {};
+// درس المراجعة 2026-12-16 (مفاتيح المجموعات): كاش مفاتيح الإصدارات السابقة
+// runtime — مفاح "convId:version" → CryptoKey (أو null لفك فاشل سلبي)
+state.keyCache = new Map();
+state.gkvFetched = new Set(); // محادثات جُلب فائض إصداراتها هذه الجلسة
 // WS-X: بدل كشف window.state الكامل — واجهة قراءة فقط بحقول مسموحة تحديدًا.
 // الوحدات الأولى-party (assistant/agents) بحاجة فعلية إلى مفاتيح التشفير لتشفير
 // المسودة من الجهاز؛ التوكن مستبعد صراحة من الواجهة (مصدره localStorage فقط)،
@@ -487,6 +491,9 @@ async function sealEnvelope(obj, type = "text") {
 }
 async function openEnvelope(m) {
   if (state.envCache.has(m.id)) return state.envCache.get(m.id);
+  // درس المراجعة 2026-12-16: صفوف التاريخ REST تحمل key_version بالشُربة —
+  // توحيدها هنا يربط AAD بإصدار الختم الفعلي بدل kv:1 الصامت
+  if (m.keyVersion == null && m.key_version != null) m.keyVersion = m.key_version;
   try {
     const outer = JSON.parse(new TextDecoder().decode(YijCrypto.unb64(m.ciphertext)));
     if (outer && outer.v === 2 && outer.w && outer.w.rh) {
@@ -520,18 +527,21 @@ async function openEnvelope(m) {
       return env;
     }
   } catch { /* ليس شكل رتشة — مسار قديم */ }
-  if (!state.activeKey) return null;
+  // درس المراجعة 2026-12-16 (مفاتيح المجموعات): مفتاح فك رسالة = مفتاح إصدارها،
+  // لا المفتاح الحالي فحسب — رسائل ما قبل التدوير تُفك من كاش الإصدارات المحلي
+  const decKey = await keyForMessage(state.activeConv, m.keyVersion != null ? m.keyVersion : 1);
+  if (!decKey) return null;
   // WS-X: رسائل جديدة مربوطة بـ AAD — القديمة تُفك بلا AAD (توافق تاريخي)
   const aad = legacyAad(m);
   try {
-    const env = parseEnvPlaintext(await YijCrypto.decrypt(state.activeKey, m.ciphertext, m.iv, aad));
+    const env = parseEnvPlaintext(await YijCrypto.decrypt(decKey, m.ciphertext, m.iv, aad));
     state.envCache.set(m.id, env);
     return env;
   } catch {
     if (!aad) return null;
   }
   try {
-    const env = parseEnvPlaintext(await YijCrypto.decrypt(state.activeKey, m.ciphertext, m.iv));
+    const env = parseEnvPlaintext(await YijCrypto.decrypt(decKey, m.ciphertext, m.iv));
     state.envCache.set(m.id, env);
     return env;
   } catch { return null; }
@@ -1185,6 +1195,12 @@ function connectSocket() {
     updateConvBump(msg, conv);
     if (!state.activeConv || conv.id !== state.activeConv.id) return;
     const env = await openEnvelope(msg);
+    // درس المراجعة 2026-12-16 (انتحال المرسل): env.f من الحمولة يمكن تزييفه —
+    // الهوية المُصادقة من الخادم (msg.senderId) هي المرجع؛ المخالف يُرفض ولا يُعرض.
+    if (env && env.f != null && msg.senderId != null && String(env.f) !== String(msg.senderId)) {
+      console.warn("spoofed sender rejected:", { wire: msg.senderId, payload: env.f, id: msg.id });
+      return;
+    }
     enrichSender(msg, env);
     renderEnvelope(msg, env);
     markRead();
@@ -2705,6 +2721,66 @@ function markRead() {
   if (conv) conv.unread = 0;
 }
 
+// ===== درس المراجعة 2026-12-16 (مفاتيح المجموعات): كاش محلي بالإصدار =====
+// من غاب عن تدويرين وهو غير متصل كان يفقد الملفوف الوسطي بلا رجعة (upsert يطمسه)،
+// والآن: الخادم يحفظ الإصدارات append-only، والعميل يكاشها بالإصدار على الجهاز،
+// فتُفك رسالة كل إصدار بمفتاح إصدارها. الملفوفات (المغلّفة بمفتاحي العام) هي
+// المخزَّنة — لا مفتاح صريح في التخزين.
+function gkvLoad(convId) {
+  try {
+    const arr = JSON.parse(localStorage.getItem("yijeeb-gkv-" + convId) || "[]");
+    return Array.isArray(arr) ? arr : [];
+  } catch { return []; }
+}
+function gkvSave(convId, arr) {
+  try {
+    // append-only حتمي: فرز بالإصدار، إزالة التكرار، سقف 50 إصدارًا (الأحدث بقاء)
+    const seen = new Set();
+    const out = [];
+    for (const v of arr.slice().sort((a, b) => (a && a.keyVersion || 0) - (b && b.keyVersion || 0))) {
+      if (!v || !Number.isInteger(v.keyVersion) || v.keyVersion < 1 || seen.has(v.keyVersion)) continue;
+      if (typeof v.wrapped_key !== "string" || !v.wrapped_key || typeof v.iv !== "string" || !v.iv) continue;
+      seen.add(v.keyVersion);
+      out.push({ keyVersion: v.keyVersion, wrapped_key: v.wrapped_key, iv: v.iv, owner_public_key: v.owner_public_key || null });
+    }
+    localStorage.setItem("yijeeb-gkv-" + convId, JSON.stringify(out.slice(-50)));
+  } catch { /* تخزين اختياري */ }
+}
+function gkvSyncCache(convId, versions) {
+  const arr = gkvLoad(convId);
+  for (const v of versions || []) arr.push(v);
+  gkvSave(convId, arr);
+}
+// مزامنة فائض الإصدارات من الخادم (append-only) — مرة لكل محادثة في الجلسة
+async function gkvFetchMissed(conv) {
+  if (!conv || conv.type === "dm" || state.gkvFetched.has(conv.id)) return;
+  state.gkvFetched.add(conv.id);
+  try {
+    const have = gkvLoad(conv.id).map((v) => v.keyVersion);
+    const since = have.length ? Math.max(...have) : 0;
+    const data = await api(`/api/conversations/${conv.id}/group-key/versions?since=${since}`);
+    if (Array.isArray(data.versions)) gkvSyncCache(conv.id, data.versions);
+  } catch { /* الجلب اختياري — الكاش المحلي قد يكفي */ }
+}
+// مفتاح فك رسالة بمفتاح إصدارها: الحالي من الذاكرة، والسابق من الكاش المحلي
+// (فك الملفوف عند الحاجة) — والغائب يُجلَب من الخادم ثم يُفك؛ الفشل سلبي مُكاش
+async function keyForMessage(conv, keyVersion) {
+  const v = Number.isInteger(keyVersion) && keyVersion > 0 ? keyVersion : 1;
+  if (!conv || conv.type === "dm" || v === (state.activeKeyVersion || 1)) return state.activeKey;
+  const ck = conv.id + ":" + v;
+  if (state.keyCache.has(ck)) return state.keyCache.get(ck);
+  if (!state.myKeys) return null;
+  const have = new Set(gkvLoad(conv.id).map((x) => x.keyVersion));
+  if (!have.has(v)) await gkvFetchMissed(conv);
+  const entry = gkvLoad(conv.id).find((x) => x.keyVersion === v);
+  if (!entry || !entry.owner_public_key) { state.keyCache.set(ck, null); return null; }
+  try {
+    const key = await YijCrypto.unwrapGroupKey(entry, state.myKeys.privateKey, entry.owner_public_key);
+    state.keyCache.set(ck, key);
+    return key;
+  } catch { state.keyCache.set(ck, null); return null; }
+}
+
 async function ensureGroupKey(conv) {
   if (state.activeKey) return;
   try {
@@ -2712,6 +2788,9 @@ async function ensureGroupKey(conv) {
     if (!payload.wrapped_key) return;
     state.activeKey = await YijCrypto.unwrapGroupKey(payload, state.myKeys.privateKey, payload.owner_public_key);
     state.activeKeyVersion = payload.key_version;
+    // درس المراجعة 2026-12-16: عند الفتح تُزامن كاش الإصدارات — ما فاتني أثناء
+    // الانقطاع يُجلَب دفعة واحدة فلا يفقد تاريخ نافذة التدوير الوسطى
+    await gkvFetchMissed(conv).catch(() => {});
   } catch (e) { console.error("unwrap failed:", e); }
 }
 
@@ -3187,7 +3266,9 @@ async function sendFile(file, kind, extra = {}) {
     $("upload-status").classList.remove("hidden");
     $("upload-label").textContent = (kind === "voice" ? t("voice") : file.name) + " …";
     $("upload-progress").style.width = "5%";
-    const buf = kind === "voice" ? file : await file.arrayBuffer();
+    // درس المراجعة 2026-12-16: كائن File لا يمرر crypto.subtle.encrypt —
+    // كل الصوتيات كانت تفشل لأن الفرع voice كان يمرر File مباشرة. arrayBuffer دائمًا.
+    const buf = await file.arrayBuffer();
     const { ciphertext, iv: fileIv } = await YijCrypto.encryptFile(state.activeKey, buf);
     $("upload-progress").style.width = "20%";
 
@@ -3825,8 +3906,11 @@ async function vaultRestoreOut() {
 async function vaultUpdateUi() {
   const enabled = await YijVault.isConfigured();
   const unlocked = YijVault.isUnlocked();
+  const m = await YijVault.mode();
   const show = vaultActive() && enabled;
-  $("vault-enable-btn").classList.toggle("hidden", show);
+  // درس المراجعة 2026-12-16: زر التفعيل = ترقية الخزنة الافتراضية (مفتاح جهاز)
+  // إلى عبارة صريحة — يظهر في نمط الجهاز حصرًا؛ نمط العبارة يُفتح عند الإقلاع
+  $("vault-enable-btn").classList.toggle("hidden", !show || m !== "device");
   $("vault-lock-btn").classList.toggle("hidden", !show || !unlocked);
   $("vault-status").textContent = !enabled ? "" : (unlocked ? t("vaultUnlocked") : t("vaultLocked"));
 }
@@ -3837,11 +3921,22 @@ if (vaultEnableBtn) vaultEnableBtn.addEventListener("click", async () => {
   const p2 = prompt(t("vaultConfirmPass"));
   if (p1 !== p2) { $("vault-status").textContent = t("vaultMismatch"); return; }
   try {
+    if (await YijVault.isConfigured()) {
+      // درس المراجعة 2026-12-16: خزنة افتراضية (مفتاح جهاز) موجودة — الزر يرقّيها
+      // لعبارة صريحة: إعادة تغليف المفتاح الرئيسي بلا مساس البنود
+      const ok = await YijVault.upgradeToPassphrase(p1);
+      if (!ok) throw new Error("upgrade failed");
+      localStorage.setItem("yijeeb_vault_mode", "passphrase");
+      await vaultUpdateUi();
+      $("vault-status").textContent = t("vaultEnabledMsg");
+      return;
+    }
     // تحصين H1: enable يعيد false لخزنة مفعّلة (حتى المقفلة) — لا تفعيل ثانٍ أبدًا
     const ok = await YijVault.enable(p1);
     if (ok === false) throw new Error("already enabled");
     const migrated = await vaultMigrateIn();
     localStorage.setItem("yijeeb_vault_on", "1");
+    localStorage.setItem("yijeeb_vault_mode", "passphrase");
     await vaultUpdateUi();
     $("vault-status").textContent = t("vaultEnabledMsg") + (migrated ? ` (${migrated})` : "");
   } catch (e) {
@@ -4064,8 +4159,14 @@ function newPC(iceServers) {
 // ===== التقنية 4: طبقة تشفير إضافية على إطارات الوسائط (E2EE فوق DTLS-SRTP) =====
 // المفتاح مشتق من سر ECDH مع الطرف (المفتاح العام من محادثة DM) — الخادم
 // يمرر إشارات فقط ولا يرى الإطارات، وحتى وسيط DTLS لا يفكها.
+// درس المراجعة 2026-12-16: مفاتيح لكل مكالمة — nonce من الطرفين يدخل ملح HKDF،
+// فلا تكرار IV عبر المكالمات ولو تكرر السر الخام بمفاتيح ثابتة.
 let mediaE2EE = null;
 let mediaSAS = null; // ت21: {code, fp} — الرمز للعرض والمقارنة، البصمة فقط تعبر الإشارات
+function newMediaNonce() {
+  const b = crypto.getRandomValues(new Uint8Array(32));
+  return [...b].map((x) => x.toString(16).padStart(2, "0")).join(""); // hex-64
+}
 async function attachMediaE2EE(pc) {
   try {
     const conv = state.convs.find((c) => c.type === "dm" && c.peerId === call.peerId);
@@ -4074,8 +4175,16 @@ async function attachMediaE2EE(pc) {
     const raw = await YijCrypto.deriveSharedBits(state.myKeys.privateKey, peerPub);
     // ت21: SAS من السر نفسه — يُشتق محليًا ولا يُرسل؛ فشله لا يمنع طبقة الإطارات
     try { mediaSAS = await YijMedia.deriveSAS(raw); } catch { mediaSAS = null; }
-    const keys = await YijMedia.deriveKeys(raw);
-    mediaE2EE = YijMedia.createMediaE2EE({ role: call.role, keys });
+    // مفاتيح لكل مكالمة كوعد: تُحسم عند وصول nonce الطرف (مع الإجابة/القبول).
+    // الإطارات لا تجري قبل اكتمال ICE أصلًا، فالانتظار لا يؤخر أي إطار حقيقي.
+    const keysP = (async () => {
+      for (let i = 0; i < 120 && !call.remoteNonce; i++) await new Promise((r) => setTimeout(r, 50)); // ≤6 ثوانٍ
+      return YijMedia.deriveKeys(raw, {
+        callerNonce: call.role === "caller" ? call.mediaNonce : call.remoteNonce,
+        calleeNonce: call.role === "caller" ? call.remoteNonce : call.mediaNonce,
+      });
+    })();
+    mediaE2EE = YijMedia.createMediaE2EE({ role: call.role, keys: keysP });
     YijMedia.attach(pc, mediaE2EE);
   } catch { mediaE2EE = null; /* بلا طبقة إضافية — تبقى DTLS-SRTP الأصلية */ }
 }
@@ -4094,22 +4203,25 @@ async function startCall(video) {
   const iceServers = await getIceServers();
   const pc = newPC(iceServers); call.pc = pc;
   call.local.getTracks().forEach((tr) => pc.addTrack(tr, call.local));
+  call.mediaNonce = newMediaNonce(); call.remoteNonce = null; // مفاتيح لكل مكالمة
   attachMediaE2EE(pc); // التقنية 4
   try {
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    state.socket.emit("call:offer", { to: call.peerId, offer: pc.localDescription, video: call.video, sas: mediaSAS && mediaSAS.fp });
+    state.socket.emit("call:offer", { to: call.peerId, offer: pc.localDescription, video: call.video, sas: mediaSAS && mediaSAS.fp, mn: call.mediaNonce });
   } catch { endCallLocal(); return flashStatus(t("callFailed")); }
   clearTimeout(call.timeout);
   call.timeout = setTimeout(() => endCall(true), 45000);
 }
 
-function onIncomingCall({ from, name, offer, video, sas }) {
+function onIncomingCall({ from, name, offer, video, sas, mn }) {
   if (call.pc) return;
   call.role = "callee"; call.peerId = from; call.video = !!video;
   call._log = { peer: from, name: name || "—", dir: "in", video: !!video, at: Date.now() }; // G-3
   call._connectedAt = null;
   call.pendingOffer = offer; call.accepted = false; call.connected = false;
+  call.remoteNonce = (typeof mn === "string" && mn) || null; // nonce المتصل — لمفاتيح المكالمة
+  call.mediaNonce = null;
   call.remoteSASfp = sas || null; // ت21: بصمة الطرف المتصل للتحقق الآلي عند الاتصال
   showCallUI("incoming", name || "", call.video ? "incomingVideo" : "incomingAudio");
   startRing("in");
@@ -4128,20 +4240,22 @@ async function acceptCall() {
   const iceServers = await getIceServers();
   const pc = newPC(iceServers); call.pc = pc;
   call.local.getTracks().forEach((tr) => pc.addTrack(tr, call.local));
+  call.mediaNonce = newMediaNonce(); // مفاتيح لكل مكالمة — nonce المستقبل يذهب مع الإجابة
   attachMediaE2EE(pc); // التقنية 4
   try {
     await pc.setRemoteDescription(call.pendingOffer);
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
-    state.socket.emit("call:answer", { to: call.peerId, answer: pc.localDescription, sas: mediaSAS && mediaSAS.fp });
+    state.socket.emit("call:answer", { to: call.peerId, answer: pc.localDescription, sas: mediaSAS && mediaSAS.fp, mn: call.mediaNonce });
   } catch { endCall(true); return flashStatus(t("callFailed")); }
   showLocalPip();
 }
 
-async function onCallAnswered({ from, answer, sas }) {
+async function onCallAnswered({ from, answer, sas, mn }) {
   if (call.role !== "caller" || call.peerId !== from || !call.pc) return;
   if (call.pc.signalingState === "stable") return;
   if (sas) call.remoteSASfp = sas; // ت21: بصمة المستقبل
+  if (typeof mn === "string" && mn) call.remoteNonce = mn; // nonce المستقبل — تُحسم مفاتيح المكالمة
   clearTimeout(call.timeout);
   stopRing();
   try { await call.pc.setRemoteDescription(answer); }
@@ -4379,18 +4493,33 @@ function appLockGate() {
       // نفس الجهاز) — النقل المشفّر يعيد المفاتيح دون أي مطالبة
       await tryDeviceKeyTransfer(serverPk);
     }
-    // F5-ت13: فتح الخزنة واستعادة حالة الرتشة إذا كانت مفعلة (اختيارية — فشلها لا يمنع الإقلاع)
+    // F5-ت13 + درس المراجعة 2026-12-16: الخزنة افتراضيًا — تُفعَّل تلقائيًا بمفتاح جهاز
+    // غير قابل للاستخراج فلا تبقى حالة الرتشة والمفاتيح صريحة في التخزين، بلا عبارة
+    // مطالِبة وبلا خطر إقفال. الترقية إلى عبارة صريحة متاحة من زر التفعيل.
     // ت17: في الجلسة المخادعة تُتخطى الخزنة — إنها خاصة بالحساب الحقيقي وفتحها هنا يكسر العزل
     try {
-      if (appScope !== "decoy" && vaultActive() && typeof YijVault !== "undefined") {
+      if (appScope !== "decoy" && typeof YijVault !== "undefined") {
         YijVault.useIdb();
-        if (await YijVault.isConfigured() && !YijVault.isUnlocked()) {
-          const pass = prompt(t("vaultUnlockPass"));
-          if (pass) {
-            await YijVault.unlock(pass);
-            await vaultRestoreOut();
+        const configured = await YijVault.isConfigured();
+        if (!configured && localStorage.getItem("yijeeb_vault_on") !== "1") {
+          // التفعيل الافتراضي — مفتاح جهاز يغلف الرئيسي، بنود الرتشة تهاجر فورًا
+          if (await YijVault.enableDevice()) {
+            await vaultMigrateIn();
+            localStorage.setItem("yijeeb_vault_on", "1");
+            localStorage.setItem("yijeeb_vault_mode", "device");
           }
+        } else if (vaultActive() && configured) {
+          if (!YijVault.isUnlocked()) {
+            if ((await YijVault.mode()) === "device") {
+              await YijVault.unlockDevice(); // فتح صامت بمفتاح الجهاز
+            } else {
+              const pass = prompt(t("vaultUnlockPass"));
+              if (pass) await YijVault.unlock(pass);
+            }
+          }
+          if (YijVault.isUnlocked()) await vaultRestoreOut();
         }
+        await vaultUpdateUi();
       }
     } catch { /* الخزنة اختيارية */ }
     if (state.myKeys) await enterApp();

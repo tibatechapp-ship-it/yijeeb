@@ -131,3 +131,68 @@ describe("F5-ت13: عزل البنود بـ AAD والقفل والمسح", () =
     assert.deepEqual(await V.get("item"), { who: "second" });
   });
 });
+
+/* ============ درس المراجعة 2026-12-16: الخزنة افتراضيًا (مفتاح جهاز) ============ */
+describe("الخزنة الافتراضية بمفتاح الجهاز (جولة 2026-12-16)", () => {
+  function fresh() {
+    // اختبارات التأخير التصاعدي أعلاه حقنت ساعةً مزيفة ولم تُعدها — كل اختبار هنا يستعيد الساعة الحقيقية
+    V.setClock(() => Date.now());
+    const store = V.memoryAdapter();
+    V.setStorage(store);
+    const dev = (() => { const m = new Map(); return {
+      async get() { return m.get("dk") || null; }, async put(k) { m.set("dk", k); }, async clear() { m.clear(); },
+    }; })();
+    V.setDeviceKeyStore(dev);
+    return store;
+  }
+
+  test("enableDevice: تفعيل بلا عبارة — بنود تعمل — تفعيل ثانٍ مرفوض (حارس H1)", async () => {
+    fresh();
+    assert.equal(await V.enableDevice(), true);
+    assert.equal(await V.isConfigured(), true);
+    assert.equal(await V.mode(), "device");
+    await V.put("ratchet-1", { dh: "x", n: 3 });
+    assert.deepEqual(await V.get("ratchet-1"), { dh: "x", n: 3 });
+    assert.equal(await V.enableDevice(), false, "لا تفعيل ثانٍ أبدًا");
+    assert.equal(await V.enable("pw-1234"), false, "ولا تفعيل بعبارة فوق الجهاز");
+  });
+
+  test("الفتح الصامت: lock ثم unlockDevice يعيد البنود — والعبارة مرفوضة في نمط الجهاز", async () => {
+    fresh();
+    await V.enableDevice();
+    await V.put("ratchet-2", { session: "abc" });
+    V.lock();
+    await assert.rejects(() => V.unlock("any-pass"), /device mode/, "نمط الجهاز لا يُفتح بعبارة");
+    assert.equal(await V.unlockDevice(), true, "الفتح الصامت بمفتاح الجهاز");
+    assert.deepEqual(await V.get("ratchet-2"), { session: "abc" });
+  });
+
+  test("الترقية لعبارة: lock ثم unlock بالعبارة يعمل وunlockDevice يرفض — والبنود سليمة", async () => {
+    fresh();
+    await V.enableDevice();
+    await V.put("ratchet-3", { keep: true });
+    assert.equal(await V.upgradeToPassphrase("strong-pass-1"), true);
+    assert.equal(await V.mode(), "passphrase");
+    V.lock();
+    await assert.rejects(() => V.unlockDevice(), /not device mode/, "بعد الترقية لا فتح صامت");
+    assert.equal(await V.unlock("strong-pass-1"), true);
+    assert.deepEqual(await V.get("ratchet-3"), { keep: true }, "البنود نجت من الترقية");
+  });
+
+  test("ترقية بلا فتح مرفوضة، وعبارة ضعيفة مرفوضة، وفتح جهاز فاشل يفعّل التأخير", async () => {
+    fresh();
+    await V.enableDevice();
+    V.lock();
+    await assert.rejects(() => V.upgradeToPassphrase("pw"), /vault locked/, "الترقية تتطلب فتحًا");
+    assert.equal(await V.unlockDevice(), true);
+    await assert.rejects(() => V.upgradeToPassphrase("abc"), /weak passphrase/);
+    // فقدان مقبض مفتاح الجهاز (مسح IDB) → فشل فتح + تأخير تصاعدي محفوظ
+    V.setDeviceKeyStore((() => { const m = new Map(); return {
+      async get() { return null; }, async put(k) { m.set("dk", k); }, async clear() { m.clear(); },
+    }; })());
+    V.lock();
+    await assert.rejects(() => V.unlockDevice(), /device unlock failed/);
+    const blocked = await V.blockedUntil();
+    assert.ok(blocked > Date.now(), "الفشل يفعّل التأخير التصاعدي");
+  });
+});

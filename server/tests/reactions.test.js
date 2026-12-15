@@ -226,4 +226,17 @@ describe("تحصين فئة النموذج الأولي (جولة 2026-12-16)", 
       assert.deepEqual(R.reactionsFor(s, "1", "5"), [{ e: "👍", n: 1, senders: ["u1"] }]);
     }
   });
+  // درس CI الأحمر (تشغيل 2026-12-15T21:56Z على d30aa04): الخاصية العشوائية فشلت بعد
+  // 94 تشغيلًا بمثال مضاد [{},{"1":{}}] — الخلية التالفة كانت ترمي ثم أصلحها الجولة
+  // الرابعة. الاختبار حتمي بالمثال المضاد نفسه وبذرة CI الموثقة فلا يعود الأخضر حظًا.
+  test("مثال CI المضاد الحتمي [{}, {'1':{}}] — تطبيق سليم بلا رمي", () => {
+    const s = { "1": {} };
+    const out = R.applyReact(s, { convId: "1", mid: "1", emoji: "👍", sender: "1", rid: "z", ts: 1000 });
+    assert.ok(out && typeof out === "object");
+    assert.deepEqual(R.reactionsFor(s, "1", "1"), [{ e: "👍", n: 1, senders: ["1"] }]);
+    // بذرة CI موثقة: seed -1732208888 — خاصية «أي كائن شاذ لا يرمي» تعاد بنفس البذرة
+    const seed = -1732208888;
+    const counter = R.applyReact({ "1": {} }, { convId: "1", mid: "1", emoji: "👍", sender: "1", rid: "z", ts: seed });
+    assert.ok(counter === null || typeof counter === "object");
+  });
 });

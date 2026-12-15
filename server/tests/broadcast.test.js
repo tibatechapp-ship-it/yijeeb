@@ -260,3 +260,41 @@ describe("تحصين فئة النموذج الأولي (جولة 2026-12-16)", 
     assert.equal(re.reason, "optout");
   });
 });
+
+// درس CI الأحمر (تشغيل 2026-12-15T21:56Z على d30aa04): الخاصية العشوائية فشلت بعد 94
+// تشغيلًا بمثال مضاد [0,null,[[{"toString":null}]],0] — String(id||"") و Number(مصفوفة
+// تحتوي {toString:null}) يرميان "Cannot convert object to primitive value". الاختبار
+// هنا حتمي بالمثال المضاد نفسه (بلا بذرة عشوائية) فلا يعود الأخضر حظًا.
+describe("انحدار مثال CI المضاد (جولة 2026-12-16)", () => {
+  const bad = { toString: null };
+  test("المثال المضاد الحتمي عبر كل الدوال — لا رمي أبدًا", () => {
+    const norm = B.normalizeStore({ lists: [{ id: "b1", name: "س", ts: 1, members: [bad] }] });
+    assert.equal(norm, null, "عضو شاذ يُسقط السجل بلا رمي");
+    const cr = B.createList({}, bad, 5);
+    assert.ok(cr.store && cr.list === null);
+    const am = B.addMember(cr.store, bad, bad, 5);
+    assert.equal(am.added, false);
+    B.removeMember(cr.store, bad, bad);
+    B.optOutSet(cr.store, bad, 5);
+    B.isOptedOut(cr.store, bad);
+    const ps = B.planSend(cr.store, bad, [{ id: bad, type: "dm", peerPublicKey: "p" }], 5);
+    assert.deepEqual(ps.targets, []);
+    assert.ok(B.canSend(cr.store, bad, 5).ok === true);
+    const rs = B.recordSend(cr.store, bad, 5);
+    assert.equal(rs.recorded, false, "تهدئة لا تُصنع لمعرف شاذ");
+    const gw = B.gateWindow([[bad], bad, "5", 5], 10);
+    assert.deepEqual(gw.kept, [5, 5], "النص الرقمي والعدد يمران والكائن الشاذ يُسقط");
+    assert.equal(B.composeText(bad), null);
+    const dl = B.deleteList({ lists: [{ id: "b1", name: "س", ts: 1, members: [] }] }, bad);
+    assert.equal(dl.removed, false);
+  });
+  test("معرف رقمي 0 يعمل عبر findList/recordSend/canSend بلا التباس القيمة الشاذة", () => {
+    let { store, list } = B.createList(B.newStore(), "س", 1);
+    store = B.addMember(store, list.id, 0, 2).store;
+    const plan = B.planSend(store, list.id, [{ id: 0, type: "dm", peerPublicKey: "p" }], 3);
+    assert.equal(plan.targets.length, 1, "العضو الرقمي 0 يُحل لمحادثته");
+    const rs = B.recordSend(store, list.id, 4);
+    assert.equal(rs.recorded, true);
+    assert.equal(B.canSend(rs.store, list.id, 4).ok, false, "تهدئة مضبوطة");
+  });
+});

@@ -51,8 +51,10 @@ function scrubForClient(value) {
   return out;
 }
 
-function build_runtime({ dataDir, io = null, pushModule = null, yijeebDbPath = null, anchorKey = null }) {
-  const store = new AgentStore(dataDir);
+function build_runtime({ dataDir, io = null, pushModule = null, yijeebDbPath = null, anchorKey = null, dbPassword = null }) {
+  // درس المراجعة 2026-12-16 (تشفير agents.db والصادرات): كلمة مرور الخادم تصل
+  // المخزن فتشتق مفتاحه بملحه الخاص — ذاكرات المستخدمين وملفات التصدير لا تبقى صريحة
+  const store = new AgentStore(dataDir, { dbPassword });
   const memory = new MemoryEngine(store);
   const ledger = new AuditLedger(store, anchorKey);
   const verifier = new IndependentVerifier();

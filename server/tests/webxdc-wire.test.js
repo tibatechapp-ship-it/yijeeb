@@ -68,7 +68,9 @@ async function sealAppEnv(env) {
 }
 
 // مفاتيح السلك الموثقة — أي مفتاح خارج هذه المجموعة يعني تسريب ميتاداتا
-const WIRE_KEYS = new Set(["tk", "ciphertext", "iv", "id", "time", "ephemeral_ttl", "key_version", "attachmentId", "mine"]);
+// درس المراجعة 2026-12-16 (انتحال المرسل): senderId انضم للمعتم — هوية مُصادَقة من
+// جلسة الخادم ليرفض المستقبل env.f المخالف؛ بقية الميتاداتا (معرف المحادثة/النوع/الاسم) معتمة كما كانت
+const WIRE_KEYS = new Set(["tk", "ciphertext", "iv", "id", "time", "senderId", "ephemeral_ttl", "key_version", "attachmentId", "mine"]);
 
 let tA = "", tB = "";
 

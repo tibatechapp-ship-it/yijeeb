@@ -114,6 +114,7 @@ describe("F4-ت4: المظروف الخارجي الموحد (خادم حي)", (
     const ra = await api("/api/auth/register", { method: "POST", body: { username: A.u, password: A.p, publicKey: KP_A } });
     const rb = await api("/api/auth/register", { method: "POST", body: { username: B.u, password: B.p, publicKey: KP_B } });
     assert.equal(ra.status, 200); assert.equal(rb.status, 200);
+    A.id = ra.data.user.id; B.id = rb.data.user.id;
     A.token = ra.data.token; B.token = rb.data.token;
     const conv = await api("/api/conversations", { method: "POST", token: A.token, body: { type: "dm", members: [B.u] } });
     assert.equal(conv.status, 200);
@@ -159,12 +160,13 @@ describe("F4-ت4: المظروف الخارجي الموحد (خادم حي)", (
     const wireA = await gotA;
     const ack = await ackP;
 
-    // المظروف الخارجي: الحقول المعتمة فقط
+    // المظروف الخارجي: الحقول المعتمة فقط — senderId مُصادَق من الجلسة (درس انتحال
+    // المرسل 2026-12-16): هوية المرسل الحقيقية على الطريق ليرفض المستقبل env.f المخالف
     for (const wire of [wireB, wireA]) {
       assert.ok(!("conversationId" in wire), "بلا معرف محادثة على الطريق");
       assert.ok(!("type" in wire), "بلا نوع على الطريق");
-      assert.ok(!("senderId" in wire), "بلا مرسل على الطريق");
       assert.ok(!("senderName" in wire), "بلا اسم على الطريق");
+      assert.equal(wire.senderId, A.id, "senderId مُصادَق = هوية الجلسة");
       assert.ok(wire.tk, "رمز التوجيه موجود");
       assert.ok(wire.id > 0 && Number.isInteger(wire.id));
       assert.ok(Number.isInteger(wire.time));

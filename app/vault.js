@@ -78,6 +78,48 @@
   function setStorage(adapter) { storage = adapter; }
   function useIdb(dbName) { storage = idbAdapter(dbName); }
 
+  // —— درس المراجعة 2026-12-16: الخزنة افتراضيًا — مفتاح جهاز غير قابل للاستخراج
+  // (extractable:false — مادته في مخزن المتصفح لا على القرص) يغلّف المفتاح الرئيسي:
+  // حالة الرتشة لا تبقى صريحة في التخزين وبلا عبارة مطالِبة وبلا خطر إقفال.
+  // مقبض المفتاح (CryptoKey قابل للاستنساخ البنيوي) في IndexedDB مستقل — القراءة
+  // منه تعيد مقبضًا صالحًا للاستعمال حصرًا، والاستخراج محظور على مستوى المحرك.
+  const DEV_DB = "yijeeb-vault-dev";
+  let devStore = null;
+  function defaultDevStore() {
+    if (typeof indexedDB === "undefined") {
+      const m = new Map();
+      return { async get() { return m.get("dk") || null; }, async put(k) { m.set("dk", k); }, async clear() { m.clear(); } };
+    }
+    let dbp = null;
+    function open() {
+      if (dbp) return dbp;
+      dbp = new Promise((res, rej) => {
+        const req = indexedDB.open(DEV_DB, 1);
+        req.onupgradeneeded = () => req.result.createObjectStore("kv");
+        req.onsuccess = () => res(req.result);
+        req.onerror = () => rej(req.error);
+      });
+      return dbp;
+    }
+    async function tx(mode, fn) {
+      const db = await open();
+      return new Promise((res, rej) => {
+        const t = db.transaction("kv", mode);
+        const st = t.objectStore("kv");
+        const out = fn(st);
+        t.oncomplete = () => res(out && typeof out.result !== "undefined" ? out.result : out);
+        t.onerror = () => rej(t.error);
+      });
+    }
+    return {
+      async get() { return tx("readonly", (st) => st.get("dk")); },
+      async put(k) { return tx("readwrite", (st) => { st.put(k, "dk"); }); },
+      async clear() { return tx("readwrite", (st) => { st.delete("dk"); }); },
+    };
+  }
+  function setDeviceKeyStore(adapter) { devStore = adapter; }
+  function ensureDevStore() { if (!devStore) devStore = defaultDevStore(); return devStore; }
+
   // —— ساعة قابلة للحقن (اختبارات التأخير التصاعدي)
   let nowFn = () => Date.now();
   function setClock(fn) { nowFn = fn; }
@@ -120,11 +162,18 @@
   }
 
   async function isConfigured() { return !!(await storage.get(META_KEY)); }
+  // نمط الخزنة: "device" (افتراضي — مفتاح جهاز) أو "passphrase" (عبارة صريحة)
+  async function mode() {
+    const meta = await storage.get(META_KEY);
+    return meta ? (meta.mode || "passphrase") : null;
+  }
 
   // فتح بالعبارة — مع تأخير تصاعدي محفوظ عند الفشل
   async function unlock(pass) {
     const meta = await storage.get(META_KEY);
     if (!meta) throw new Error("not configured");
+    // نمط الجهاز لا يُفتح بعبارة — الفتح الصامت عبر unlockDevice حصرًا
+    if (meta.mode === "device") throw new Error("device mode");
     if (masterKey) return true;
     const until = meta.nextAllowedAt || 0;
     if (nowFn() < until) {
@@ -158,6 +207,79 @@
   async function blockedUntil() {
     const meta = await storage.get(META_KEY);
     return (meta && meta.nextAllowedAt) || 0;
+  }
+
+  // —— التفعيل الافتراضي بمفتاح الجهاز (بلا عبارة) + الفتح الصامت + الترقية لعبارة
+  async function enableDevice() {
+    const meta = await storage.get(META_KEY);
+    if (meta) return false; // نفس حارس H1 — لا تفعيل ثانٍ أبدًا
+    const devKey = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    const raw = crypto.getRandomValues(new Uint8Array(32));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const wrapped = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, devKey, raw);
+    await ensureDevStore().put(devKey);
+    await storage.put(META_KEY, {
+      v: 1, mode: "device", iv: b64(iv), wrapped: b64(wrapped),
+      failures: 0, nextAllowedAt: 0, createdAt: nowFn(),
+    });
+    masterKey = await crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+    return true;
+  }
+
+  // فتح صامت بمفتاح الجهاز — نفس التأخير التصاعدي المحفوظ عند الفشل
+  async function unlockDevice() {
+    const meta = await storage.get(META_KEY);
+    if (!meta || meta.mode !== "device") throw new Error("not device mode");
+    if (masterKey) return true;
+    const until = meta.nextAllowedAt || 0;
+    if (nowFn() < until) {
+      const e = new Error("locked out");
+      e.until = until;
+      throw e;
+    }
+    let raw;
+    try {
+      const devKey = await ensureDevStore().get();
+      if (!devKey) throw new Error("no device key");
+      raw = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(meta.iv) }, devKey, unb64(meta.wrapped));
+    } catch {
+      const failures = (meta.failures || 0) + 1;
+      const next = nowFn() + BACKOFF_MS[Math.min(failures - 1, BACKOFF_MS.length - 1)];
+      await storage.put(META_KEY, { ...meta, failures, nextAllowedAt: next });
+      const e = new Error("device unlock failed");
+      e.failures = failures;
+      e.until = next;
+      throw e;
+    }
+    masterKey = await crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+    await storage.put(META_KEY, { ...meta, failures: 0, nextAllowedAt: 0, lastOpenedAt: nowFn() });
+    return true;
+  }
+
+  // ترقية الخزنة الافتراضية إلى عبارة صريحة — الخام يُسترجع بفك المغلَّف بمفتاح
+  // الجهاز (المفتاح نفسه غير قابل للاستخراج؛ المغلَّف قابل للفك بالمقبض الصالح)
+  async function upgradeToPassphrase(pass) {
+    if (!masterKey) throw new Error("vault locked");
+    if (typeof pass !== "string" || pass.length < 4) throw new Error("weak passphrase");
+    const meta = await storage.get(META_KEY);
+    if (!meta) throw new Error("not configured");
+    if (meta.mode !== "device") throw new Error("not device mode");
+    const devKey = await ensureDevStore().get();
+    if (!devKey) throw new Error("no device key");
+    const raw = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(meta.iv) }, devKey, unb64(meta.wrapped));
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const wrapKey = await deriveWrapKey(pass, salt);
+    const iv2 = crypto.getRandomValues(new Uint8Array(12));
+    const wrapped2 = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: iv2, additionalData: enc.encode("vault:master") },
+      wrapKey, raw
+    );
+    await storage.put(META_KEY, {
+      v: 1, it: PBKDF2_ITER, mode: "passphrase", salt: b64(salt), iv: b64(iv2), wrapped: b64(wrapped2),
+      failures: 0, nextAllowedAt: 0, createdAt: meta.createdAt, upgradedAt: nowFn(),
+    });
+    await ensureDevStore().clear(); // تقليل الاحتفاظ — مقبض الجهاز لم يعد لاحقًا
+    return true;
   }
 
   async function put(name, obj) {
@@ -199,8 +321,9 @@
 
   return {
     enable, unlock, lock, isUnlocked, isConfigured, blockedUntil,
+    enableDevice, unlockDevice, upgradeToPassphrase, mode,
     put, get, remove, listItems, destroy,
-    setStorage, useIdb, setClock,
+    setStorage, useIdb, setClock, setDeviceKeyStore,
     memoryAdapter,
     PBKDF2_ITER, BACKOFF_MS, META_KEY, ITEM_PREFIX,
   };

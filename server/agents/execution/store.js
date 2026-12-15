@@ -6,6 +6,8 @@
 const path = require("path");
 const fs = require("fs");
 const { DatabaseSync } = require("node:sqlite");
+const enc = require("../../db-encryption");
+const { wrapDb } = require("./atrest");
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -82,7 +84,7 @@ CREATE INDEX IF NOT EXISTS idx_sched_owner ON schedules(owner_id, status);
 `;
 
 class AgentStore {
-  constructor(dataDir) {
+  constructor(dataDir, opts = {}) {
     const dir = path.join(dataDir, "agents");
     fs.mkdirSync(dir, { recursive: true });
     this.exportDir = path.join(dir, "exports");
@@ -99,9 +101,30 @@ class AgentStore {
     for (const suffix of ["-wal", "-shm"]) {
       try { fs.chmodSync(path.join(dataDir, "agents.db" + suffix), 0o600); } catch { /* قد لا يكون موجودًا */ }
     }
+    // درس المراجعة 2026-12-16 (تشفير agents.db): نفس أسلوب yijeeb.db — كلمة مرور
+    // الخادم (YIJEEB_DB_PASSWORD) تشتق مفتاحًا بملح خاص بالقاعدة هذه، والأعمدة
+    // الحساسة تُشفَّر شفافيًا عند الكتابة وتُفك عند القراءة (توافق خلفي كامل)
+    this.fileKey = null;
+    if (opts.dbPassword) {
+      // الملح يُقرأ ويُكتب على القاعدة الخام قبل الغلاف — نص خام بلا تشفير (الملح ليس سرًا)
+      let saltRow = this.db.prepare("SELECT value FROM meta WHERE key = 'atrest_salt'").get();
+      let salt = saltRow ? saltRow.value : null;
+      if (!salt) {
+        salt = enc.newSaltB64();
+        this.db.prepare("INSERT INTO meta (key, value) VALUES ('atrest_salt', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(salt);
+      }
+      const key = enc.deriveKey(opts.dbPassword, salt);
+      this.db = wrapDb(this.db, enc.makeFieldCipher(key));
+      this.fileKey = key; // ملفات الصادرات والمستندات تُشفَّر بالمفتاح نفسه
+      console.log("[agents] تشفير agents.db والملفات أثناء السكون مُفعّل");
+    }
   }
 
   close() { try { this.db.close(); } catch { /* أُغلق سابقًا */ } }
+
+  // تشفير/فك ملفات الخادم (صادرات JSON ومستندات MD) — بلا مفتاح = مرور مباشر
+  fileEnc(buf) { return enc.encryptBuffer(this.fileKey, buf); }
+  fileDec(buf) { return enc.decryptBuffer(this.fileKey, buf); }
 
   /* ---------------- meta ---------------- */
   setMeta(key, value) {
