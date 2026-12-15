@@ -60,10 +60,18 @@
     return { all: list.length, unread, groups, pinned: pinnedN };
   }
 
+  // درس fast-check (جولة 2026-12-16): String({toString:null}) يرمي TypeError —
+  // معرف المحادثة مقصور على النص والرقم المحدود حصرًا
+  function pinKey(convId) {
+    if (typeof convId === "string") return convId && convId !== "undefined" && convId !== "null" ? convId : null;
+    if (typeof convId === "number" && Number.isFinite(convId)) return String(convId);
+    return null;
+  }
+
   // تثبيت/إلغاء تثبيت — يعيد {pins, added} بلا تعديل الأصل، والسقف يرفض الإضافة صمتًا
   function togglePin(pins, convId, now) {
     const cur = pins && typeof pins === "object" && !Array.isArray(pins) ? { ...pins } : {};
-    const key = String(convId);
+    const key = pinKey(convId);
     if (key == null || key === "" || key === "undefined" || key === "null") return { pins: cur, added: false };
     if (cur[key] != null) { delete cur[key]; return { pins: cur, added: false }; }
     const t = Number(now);

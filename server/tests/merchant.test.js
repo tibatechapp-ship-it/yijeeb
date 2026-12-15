@@ -209,3 +209,39 @@ describe("السقوف: لا نمو بلا حدود", () => {
     assert.equal(l.h1.history.length, M.HISTORY_CAP);
   });
 });
+
+// جولة 2026-12-16 — درس fast-check (فئة النموذج الأولي): العقد الأصلي (خص1) يبقى
+// كل نص ≤64 مقبولًا، والفساد عولج في طبقة السجل: القراءة بـhasOwn والكتابة بـdefineProperty
+// فكل معرف نصي يصير مدخلًا ملكيًا بلا تلويث النموذج الأولي مهما كان
+describe("تحصين فئة النموذج الأولي (جولة 2026-12-16)", () => {
+  test("العقد الأصلي: كل نص ≤64 يمر البنّاء والمدقق — بلا تضييق حروف", () => {
+    for (const sid of ["valueOf", "__proto__", "constructor", "a b", "a\nb", "ا", "x".repeat(64)]) {
+      const env = M.orderEnv(sid, "received");
+      assert.ok(env, String(sid));
+      const v = M.isOrderEnv(env);
+      assert.ok(v && v.sid === sid, String(sid));
+    }
+    // خارج العقد حصرًا: أطول من الحد والقيم غير النصية
+    assert.equal(M.orderEnv("x".repeat(65), "received"), null);
+    assert.equal(M.isOrderEnv({ k: "order", o: { sid: "x".repeat(65), s: "received" } }), null);
+  });
+  test("applyEvent على أي معرف نصي يصنع مدخلاً ملكياً بلا تلويث النموذج الأولي", () => {
+    for (const sid of ["valueOf", "__proto__", "constructor", "hasOwnProperty", "S1"]) {
+      const l = {};
+      const e = M.applyEvent(l, { sid, state: "received", ts: NOW, mine: false, convId: 1 });
+      assert.ok(e && e.createdAt === NOW, sid + ": الحدث يُسند إلى مدخل جديد");
+      assert.ok(Object.prototype.hasOwnProperty.call(l, sid), sid + ": المدخل ملكي");
+      assert.equal(Object.keys(l).length, 1, sid + ": مفتاح واحد قابل للعدّ");
+      assert.equal(Object.getPrototypeOf(l), Object.prototype, sid + ": النموذج الأولي نظيف");
+      assert.equal(M.merchantStats(l, { now: NOW }).ordersToday, 1, sid + ": العدادات تراه");
+    }
+  });
+  test("المدخل الملكي فوق __proto__ يتحرك ويتقدم كأي طلب", () => {
+    const l = {};
+    M.applyEvent(l, { sid: "__proto__", state: "received", ts: NOW, mine: false, convId: 1 });
+    M.applyEvent(l, { sid: "__proto__", state: "preparing", ts: NOW + 1000, mine: false, convId: 1 });
+    const e = l["__proto__"];
+    assert.ok(e && e.state === "preparing" && e.createdAt === NOW);
+    assert.equal(e.history.length, 2);
+  });
+});

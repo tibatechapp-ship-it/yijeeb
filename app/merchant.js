@@ -26,7 +26,10 @@
     return ORDER_STATES[i + 1];
   }
 
-  // بنّاء حمولة الطلب المشفرة — تُغلف عبر sealEnvelope كأي رسالة، ولا نوع خادمي جديد
+  // بنّاء حمولة الطلب المشفرة — تُغلف عبر sealEnvelope كأي رسالة، ولا نوع خادمي جديد.
+  // عقد الجولة الأولى (موثق بخص1): كل نص ≤64 مقبول — تضييق الحروف كان يكسر العقد.
+  // فئة النموذج الأولي (جولة 2026-12-16) عولجت في طبقة السجل بدلها: applyEvent
+  // يقرأ بـhasOwn ويكتب بـdefineProperty فلا مفتاح نصي يفسد الخريطة مهما كان.
   const SID_MAX = 64;
   const NOTE_MAX = 200;
   function orderEnv(sid, stateName, note) {
@@ -76,7 +79,15 @@
     if (!Number.isFinite(ts)) return null;
     const mine = !!ev.mine;
     const key = o.sid;
-    const entry = ledger[key] || (ledger[key] = emptyEntry(key, ev));
+    // درس fast-check (جولة 2026-12-16، فئة النموذج الأولي): ledger[key] بلا hasOwn
+    // يقرأ موروث النموذج الأولي (valueOf/constructor) فيلوث السجل، وledger["__proto__"]
+    // = x يضبط النموذج بدل أن يضيف مفتاحًا — القراءة بـhasOwn حصرًا والكتابة
+    // بـdefineProperty فكل معرف نصي يصير مدخلًا ملكيًا بلا استثناء
+    let entry = Object.prototype.hasOwnProperty.call(ledger, key) ? ledger[key] : null;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      entry = emptyEntry(key, ev);
+      Object.defineProperty(ledger, key, { value: entry, writable: true, enumerable: true, configurable: true });
+    }
     if (entry.convId == null && ev.convId != null) entry.convId = ev.convId;
     entry.history.push({ s: o.state, ts, mine });
     if (entry.history.length > HISTORY_CAP) entry.history = entry.history.slice(-HISTORY_CAP);

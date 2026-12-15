@@ -84,14 +84,22 @@
   }
 
   // السجل المحلي: كتالوج واحد قائم لكل محادثة — الأحدث إصدارًا يفوز (أحادي الاتجاه)،
-  // وإعادة التغذية بنفس الحدث لا تغيّر شيئًا (إسناد متسامح مع إعادة الرندر)
+  // وإعادة التغذية بنفس الحدث لا تغيّر شيئًا (إسناد متسامح مع إعادة الرندر).
+  // درس fast-check (جولة 2026-12-16): String({toString:null}) يرمي — المفتاح مقصور
+  // على النص والرقم المحدود حصرًا، وكل ما عدا ذلك رفض صامت.
+  function convKeyOf(v) {
+    if (typeof v === "string") return v || null;
+    if (typeof v === "number" && Number.isFinite(v)) return String(v);
+    return null;
+  }
   function applyCatalog(catalogs, convId, env, ts) {
     if (!catalogs || typeof catalogs !== "object" || Array.isArray(catalogs)) return null;
     const v = isCatalogEnv(env);
     if (!v) return null;
     const t = Number(ts);
     if (!Number.isFinite(t)) return null;
-    const key = String(convId);
+    const key = convKeyOf(convId);
+    if (!key) return null;
     const cur = catalogs[key];
     if (cur && (v.rev < cur.rev || (v.rev === cur.rev && t <= cur.ts))) return cur; // قديم أو مكرر
     const entry = { rev: v.rev, ts: t, items: v.items, count: v.items.length };

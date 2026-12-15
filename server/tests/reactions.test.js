@@ -214,3 +214,16 @@ describe("ت7: خصائص fast-check", () => {
     ), { numRuns: 200 });
   });
 });
+
+// جولة 2026-12-16 — درس fast-check: خلية محادثة كائن ناقص msgs/seen كانت ترمي
+// applyReact على خاصية undefined — الحارس يصلحها الآن بلا رمي
+describe("تحصين فئة النموذج الأولي (جولة 2026-12-16)", () => {
+  test("خلية تالفة ناقصة msgs/seen تُصلح بلا رمي والتفاعل يُطبق", () => {
+    for (const cell of [{}, { msgs: {} }, { seen: {} }, { msgs: "x" }, { seen: 42 }, { msgs: [] }]) {
+      const s = { "1": JSON.parse(JSON.stringify(cell)) };
+      const out = R.applyReact(s, { convId: "1", mid: "5", emoji: "👍", sender: "u1", rid: "z", ts: 1000 });
+      assert.ok(out && typeof out === "object", JSON.stringify(cell));
+      assert.deepEqual(R.reactionsFor(s, "1", "5"), [{ e: "👍", n: 1, senders: ["u1"] }]);
+    }
+  });
+});

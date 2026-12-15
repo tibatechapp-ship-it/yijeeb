@@ -25,8 +25,8 @@
 
   // بنّاء حمولة التفاعل — تُغلف عبر sealEnvelope كأي رسالة
   function reactEnv(mid, emoji, sender) {
-    const m = String(mid == null ? "" : mid);
-    if (!MID_RE.test(m)) return null;
+    const m = keyOf(mid);
+    if (!m || !MID_RE.test(m)) return null;
     if (typeof emoji !== "string" || !isValidEmoji(emoji)) return null;
     if (sender == null) return null;
     const s = typeof sender === "number" ? String(sender) : sender;
@@ -46,14 +46,32 @@
     return { mid: o.m, emoji: o.e, sender: f };
   }
 
+  // خريطة سليمة = كائن غير مصفوفة (فحص موحّد لخلية المحادثة وأجزائها)
+  function okMap(v) {
+    return !!v && typeof v === "object" && !Array.isArray(v);
+  }
+
+  // درس fast-check (جولة 2026-12-16): String({toString:null}) يرمي TypeError —
+  // مفتاح المحادثة مقصور على النص والرقم المحدود حصرًا، وكل ما عدا ذلك رفض صامت
+  function keyOf(v) {
+    if (typeof v === "string") return v || null;
+    if (typeof v === "number" && Number.isFinite(v)) return String(v);
+    return null;
+  }
+
   function convKey(store, convId) {
-    const key = String(convId);
-    // تحصين RV-ع3: خلية تالفة (قيمة أولية من localStorage مشوّه) تُستبدل خلية سليمة بلا رمي
-    const cur = store[key];
-    if (!cur || typeof cur !== "object" || Array.isArray(cur)) {
+    const key = keyOf(convId);
+    if (!key) return null;
+    // تحصين RV-ع3 + درس fast-check (جولة 2026-12-16): الخلية التالفة تُصلح —
+    // كان الحارس يقبل كائنًا ناقص msgs/seen ثم يرمي applyReact على خاصية undefined
+    if (!okMap(store[key])) {
       store[key] = { msgs: {}, seen: {} };
+      return store[key];
     }
-    return store[key];
+    const cur = store[key];
+    if (!okMap(cur.msgs)) cur.msgs = {};
+    if (!okMap(cur.seen)) cur.seen = {};
+    return cur;
   }
 
   // تغذية حدث تفاعل — ev = {convId, mid, emoji, sender, rid, ts}
@@ -62,15 +80,17 @@
   function applyReact(store, ev) {
     if (!store || typeof store !== "object" || Array.isArray(store)) return null;
     if (!ev || typeof ev !== "object") return null;
-    const mid = String(ev.mid == null ? "" : ev.mid);
-    if (!MID_RE.test(mid)) return null;
+    const mid = keyOf(ev.mid);
+    if (!mid || !MID_RE.test(mid)) return null;
     if (!isValidEmoji(ev.emoji)) return null;
     const sender = typeof ev.sender === "number" ? String(ev.sender) : ev.sender;
     if (typeof sender !== "string" || !sender || sender.length > SENDER_MAX) return null;
     const ts = Number(ev.ts);
     if (!Number.isFinite(ts)) return null;
-    const rid = ev.rid == null ? null : String(ev.rid);
+    // rid من الخادم رقمي حصرًا — الشواذ تعامل كغياب العلم (إسناد متسامح لا يقلب التبديل)
+    const rid = (typeof ev.rid === "string" && ev.rid) || (typeof ev.rid === "number" && Number.isFinite(ev.rid) ? String(ev.rid) : null);
     const c = convKey(store, ev.convId);
+    if (!c) return null;
     if (rid != null) {
       if (c.seen[rid]) return c.msgs[mid] || null; // إعادة تغذية — إسناد متسامح
       c.seen[rid] = ts;
@@ -104,8 +124,11 @@
   // ملخص تفاعلات رسالة — [{e, n, senders}] مرتبة بالعدد ثم ترتيب القائمة البيضاء
   function reactionsFor(store, convId, mid) {
     if (!store || typeof store !== "object") return [];
-    const c = store[String(convId)];
-    const rec = c && c.msgs ? c.msgs[String(mid)] : null;
+    const ck = keyOf(convId);
+    const mk = keyOf(mid);
+    if (!ck || !mk) return [];
+    const c = store[ck];
+    const rec = c && c.msgs ? c.msgs[mk] : null;
     if (!rec || !rec.emojis) return [];
     const out = [];
     for (const [e, senders] of Object.entries(rec.emojis)) {

@@ -1,4 +1,4 @@
-const CACHE = "yijeeb-v17"; // الجولة الثالثة: ن6 مرشحات ومثبتات + ن7 تفاعلات مشفرة + ن8 تفريغ صوتي محلي + ن9 بحث موحد
+const CACHE = "yijeeb-v18"; // الجولة الرابعة: ن5 تسميات محلية مشفرة + ن11 بث تجميعي بضوابط سبام + ن12 بطاقة أداء سبعة أيام
 // أصول التطبيق تُسبق التخزين عند التثبيت — TYB-7: كانت القائمة ناقصة 8 ملفات (identity،
 // media-e2ee، fanout، webxdc، vault، applock، local-rules، words-ar) وتطبيقات webxdc
 // نفسها، فكان أول تحميل أوفلاين يفشل. الطلبات ذات ?v= تُخزَّن بمفتاحها الكامل.
@@ -10,6 +10,7 @@ const ASSETS = [
   "/identity.js", "/media-e2ee.js", "/fanout.js", "/webxdc.js", "/vault.js", "/applock.js",
   "/google.js", "/merchant.js", "/catalog.js", // G-1 + N1/N2/N3/N4: وحدات وضع التاجر النقية
   "/listfilters.js", "/reactions.js", "/vsearch.js", // الجولة الثالثة: ن6/ن7/ن8/ن9 — وحدات نقية محلية
+  "/conv-labels.js", "/broadcast.js", "/insights.js", // الجولة الرابعة: ن5/ن11/ن12 — وحدات نقية محلية
   "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png",
   "/webxdc/xdc-bridge.js", "/webxdc/poll/index.html", "/webxdc/poll/app.js",
   "/webxdc/list/index.html", "/webxdc/list/app.js",

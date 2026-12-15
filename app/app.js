@@ -22,6 +22,8 @@ state.peerDevKeys = {};
 // N6: مرشح القائمة النشط + المثبتات المحلية (خريطة {convId: ts} على الجهاز حصرًا)
 state.listFilter = "all";
 state.pins = {};
+// N5: التسميات المحلية المشفرة (خريطة {convId: {l, ts}} تُخزّن مشفرة على الجهاز حصرًا)
+state.labels = {};
 // WS-X: بدل كشف window.state الكامل — واجهة قراءة فقط بحقول مسموحة تحديدًا.
 // الوحدات الأولى-party (assistant/agents) بحاجة فعلية إلى مفاتيح التشفير لتشفير
 // المسودة من الجهاز؛ التوكن مستبعد صراحة من الواجهة (مصدره localStorage فقط)،
@@ -763,6 +765,8 @@ async function enterApp() {
   pinsLoad(); // N6: المثبتات المحلية
   reactLoad(); // N7: سجل التفاعلات المحلي
   trLoad(); gidxLoad(); // N8/N9: التفريغ والفهرس الموحد
+  labelsLoad(); // N5: التسميات المشفرة على الجهاز
+  bcLoad(); // N11: قوائم البث المشفرة على الجهاز
   if (!merchantTimerStarted) {
     merchantTimerStarted = true;
     merchantTimerHandle = setInterval(updateOrderRemindBar, 60 * 1000);
@@ -1516,6 +1520,16 @@ function buildConvRow(c) {
     pin.textContent = "📌";
     el.appendChild(pin);
   }
+  // N5: علامة التسمية المحلية — جديدها على الجهاز المشفر، والخادم لا يراها أصلًا
+  if (labelsReady && typeof YijConvLabels !== "undefined") {
+    const lv = YijConvLabels.labelFor(state.labels, c.id);
+    if (lv) {
+      const tag = document.createElement("span");
+      tag.className = "lbl-tag lbl-" + lv.l;
+      tag.textContent = "🏷 " + t(LABEL_I18N[lv.l] || lv.l);
+      el.appendChild(tag);
+    }
+  }
   el.addEventListener("contextmenu", (e) => { e.preventDefault(); showConvMenu(c, el); });
   el.addEventListener("click", () => openConversation(c));
   return el;
@@ -1537,6 +1551,38 @@ function showConvMenu(c, anchorEl) {
     renderList();
   });
   menu.appendChild(btn);
+  // N5: تسمية المحادثة — ثلاث تسميات محلية + إزالة (نمط قائمة التثبيت نفسه)
+  // الحارس labelsReady يمنع سباق الجلب: وضع تسمية قبل اكتمال التحميل كان يُمحى
+  if (labelsReady && typeof YijConvLabels !== "undefined") {
+    const lblTitle = document.createElement("button");
+    lblTitle.disabled = true; lblTitle.style.opacity = "0.6";
+    lblTitle.textContent = "🏷 " + t("lblMenuTitle");
+    menu.appendChild(lblTitle);
+    const cur = YijConvLabels.labelFor(state.labels, c.id);
+    for (const l of YijConvLabels.CONVO_LABELS) {
+      const lb = document.createElement("button");
+      lb.textContent = (cur && cur.l === l ? "✓ " : "") + t(LABEL_I18N[l] || l);
+      lb.addEventListener("click", () => {
+        menu.remove();
+        const r = YijConvLabels.setLabel(state.labels, c.id, l, Date.now());
+        if (!r.set) flashStatus(t("lblMax"));
+        state.labels = r.labels;
+        labelsSave();
+        renderList();
+      });
+      menu.appendChild(lb);
+    }
+    const lx = document.createElement("button");
+    lx.textContent = "✕ " + t("lblClear");
+    lx.addEventListener("click", () => {
+      menu.remove();
+      const r = YijConvLabels.setLabel(state.labels, c.id, null, Date.now());
+      state.labels = r.labels;
+      labelsSave();
+      renderList();
+    });
+    menu.appendChild(lx);
+  }
   placeMenu(menu, anchorEl);
 }
 
@@ -1694,6 +1740,7 @@ function renderCalls() {
    الحاوية الذهبية: حمولة الطلب {k:"order"} داخل التشفير نفسه، والنوع الخارجي يبقى نصًا —
    لا نوع خادمي جديد. السجل والإحصاءات والتذكيرات كلها على الجهاز: الخادم أعمى حتى في التجارة. */
 const ORD_I18N = { received: "ordReceived", preparing: "ordPreparing", onway: "ordOnway", delivered: "ordDelivered" };
+const LABEL_I18N = { new: "lblNew", prep: "lblPrep", done: "lblDone" }; // N5
 let mLedger = {};
 let mLedgerReady = false;
 let merchantTimerStarted = false;
@@ -1766,6 +1813,37 @@ function pinsSave() {
     if (typeof YijListFilters !== "undefined") YijListFilters.trimPins(state.pins);
     localStorage.setItem(pinsKey(), JSON.stringify(state.pins));
   } catch { /* اختياري */ }
+}
+
+// N5: التسميات المحلية المشفرة — تُخزّن مشفرة على الجهاز (نمط rulesBlob: AES-GCM
+// بمفتاح PBKDF2 من سرّ الجهاز)، ولا تعبر الخادم أبدًا — الخادم لا يعلم بوجودها أصلًا
+let labelsReady = false;
+async function labelsLoad() {
+  if (typeof YijConvLabels === "undefined" || typeof YijCrypto === "undefined") return;
+  state.labels = {};
+  try {
+    const blob = await idbGet("labelsBlob_" + (state.user ? state.user.id : "x"));
+    if (blob && blob.encrypted) {
+      const pass = await rulesKeyPass();
+      const key = await YijCrypto.derivePasswordKey(pass, blob.salt, blob.iterations || 600000);
+      const v = await YijCrypto.decryptJson(key, blob);
+      if (v && typeof v === "object" && !Array.isArray(v)) state.labels = v;
+    }
+    if (typeof YijConvLabels !== "undefined") YijConvLabels.trimLabels(state.labels);
+  } catch { /* تالفة = تبدأ نظيفة (نمط RV-ع3) */ }
+  labelsReady = true;
+  renderList(); // التسميات تظهر على صفوف القائمة بعد الجلب
+}
+async function labelsSave() {
+  try {
+    if (typeof YijConvLabels !== "undefined") YijConvLabels.trimLabels(state.labels);
+    const pass = await rulesKeyPass();
+    const saltB64 = YijCrypto.b64(crypto.getRandomValues(new Uint8Array(16)));
+    const key = await YijCrypto.derivePasswordKey(pass, saltB64, 600000);
+    const payload = await YijCrypto.encryptJson(key, state.labels);
+    await idbPut("labelsBlob_" + (state.user ? state.user.id : "x"),
+      { encrypted: true, salt: saltB64, iterations: 600000, ...payload });
+  } catch { /* التخزين اختياري — لا يمنع التسمية في الجلسة */ }
 }
 
 // N7: سجل التفاعلات المحلي {convId:{msgs,seen}} — تخطيط برid رسالة التفاعل فإعادة التغذية إسناد
@@ -2270,10 +2348,235 @@ $("cat-send").addEventListener("click", async () => {
 $("merchant-btn").addEventListener("click", () => {
   renderMerchantDash();
   renderCatalogEditor();
+  renderWeeklyCard(); // N12: بطاقة أداء سبعة أيام — محلية خالصة
+  renderBcAll(); // N11: قوائم البث المشفرة — محلية خالصة
   $("merchant-modal").classList.remove("hidden");
 });
 $("close-merchant").addEventListener("click", () => $("merchant-modal").classList.add("hidden"));
 $("order-btn").addEventListener("click", showOrderPicker);
+
+/* ================== الجولة الرابعة: ن5 تسميات مشفرة · ن11 بث تجميعي بضوابط سبام · ن12 بطاقة أداء ==================
+   القاعدة الذهبية نفسها: كل شيء محلي على الجهاز أو داخل الحاوية المشفرة — البث رسائل DM
+   عادية لكل عميل بمفتاح محادثته هو (النوع الخارجي نص ثابت)، والخادم لا يرى القائمة
+   ولا المحتوى ولا حتى علمًا بوجود بث — صفر ميتاداتا في طبقة الأعمال كلها. */
+
+// N12: بطاقة أداء سبعة أيام — تُحسب محليًا من سجل طلبات التاجر (ن3) بلا نداء شبكة واحد
+function renderWeeklyCard() {
+  const box = $("wk-card");
+  if (!box || typeof YijInsights === "undefined") return;
+  const s = YijInsights.weeklyStats(mLedger, { now: Date.now() });
+  box.innerHTML = "";
+  const tbl = document.createElement("table");
+  tbl.className = "wk-table";
+  const hr = document.createElement("tr");
+  for (const h of ["wkDay", "wkStarted", "wkAnswered", "wkAvg"]) {
+    const th = document.createElement("th"); th.textContent = t(h); hr.appendChild(th);
+  }
+  tbl.appendChild(hr);
+  const todayKey = YijInsights.dayKeyOf(Date.now());
+  const yestKey = YijInsights.dayKeyOf(Date.now() - 86400000);
+  for (const d of s.days) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.textContent = d.key === todayKey ? t("wkToday") : d.key === yestKey ? t("wkYesterday") : d.key.slice(5).replace("-", "/");
+    tr.appendChild(td);
+    for (const v of [d.started, d.answered, d.avgMs != null ? fmtWait(d.avgMs) : "—"]) {
+      const c = document.createElement("td"); c.textContent = String(v); tr.appendChild(c);
+    }
+    tbl.appendChild(tr);
+  }
+  const trT = document.createElement("tr"); trT.className = "wk-total";
+  const tdT = document.createElement("td"); tdT.textContent = t("wkTotals"); trT.appendChild(tdT);
+  for (const v of [s.totals.started, s.totals.answered, s.totals.avgMs != null ? fmtWait(s.totals.avgMs) : "—"]) {
+    const c = document.createElement("td"); c.textContent = String(v); trT.appendChild(c);
+  }
+  tbl.appendChild(trT);
+  box.appendChild(tbl);
+}
+
+// N11: قوائم البث المشفرة — تُخزّن مشفرة على الجهاز (نمط rulesBlob نفسه)،
+// والسجل التالف كله يبدأ نظيفًا — لا إصلاح صامت لنصف قائمة ثم بثّ على الباقي
+let bcStore = { lists: [], optOut: {}, sent: {}, seq: 0 };
+let bcReady = false;
+let bcCur = null; // القائمة المختارة حاليًا في المحرر
+function bcKey() {
+  return "bcastBlob_" + (state.user ? state.user.id : "x");
+}
+async function bcLoad() {
+  if (typeof YijBroadcast === "undefined" || typeof YijCrypto === "undefined") return;
+  bcStore = YijBroadcast.newStore();
+  try {
+    const blob = await idbGet(bcKey());
+    if (blob && blob.encrypted) {
+      const pass = await rulesKeyPass();
+      const key = await YijCrypto.derivePasswordKey(pass, blob.salt, blob.iterations || 600000);
+      const v = await YijCrypto.decryptJson(key, blob);
+      const norm = YijBroadcast.normalizeStore(v);
+      if (norm) bcStore = norm;
+    }
+  } catch { /* تالفة = تبدأ نظيفة (درس RV-ع3) */ }
+  bcReady = true;
+  renderBcAll();
+}
+async function bcSave() {
+  try {
+    const pass = await rulesKeyPass();
+    const saltB64 = YijCrypto.b64(crypto.getRandomValues(new Uint8Array(16)));
+    const key = await YijCrypto.derivePasswordKey(pass, saltB64, 600000);
+    const payload = await YijCrypto.encryptJson(key, bcStore);
+    await idbPut(bcKey(), { encrypted: true, salt: saltB64, iterations: 600000, ...payload });
+  } catch { /* التخزين اختياري — لا يمنع البث في الجلسة */ }
+}
+function renderBcLists() {
+  const sel = $("bc-list");
+  if (!sel || typeof YijBroadcast === "undefined") return;
+  sel.innerHTML = "";
+  if (!bcStore.lists.length) sel.appendChild(new Option(t("bcEmptyList"), ""));
+  for (const l of bcStore.lists) sel.appendChild(new Option(l.name + " (" + l.members.length + ")", l.id));
+  if (!bcStore.lists.find((l) => l.id === bcCur)) bcCur = bcStore.lists.length ? bcStore.lists[0].id : null;
+  if (bcCur) sel.value = bcCur;
+}
+function renderBcAddSel() {
+  const sel = $("bc-add-sel");
+  if (!sel || typeof YijBroadcast === "undefined") return;
+  sel.innerHTML = "";
+  const dms = state.convs.filter((c) => c.type === "dm" && !YijBroadcast.isOptedOut(bcStore, c.id));
+  if (!dms.length) sel.appendChild(new Option(t("bcNoCandidates"), ""));
+  for (const c of dms) sel.appendChild(new Option(convTitle(c), String(c.id)));
+}
+function renderBcMembers() {
+  const box = $("bc-members");
+  if (!box || typeof YijBroadcast === "undefined") return;
+  box.innerHTML = "";
+  const list = bcStore.lists.find((l) => l.id === bcCur);
+  if (!list || !list.members.length) {
+    box.innerHTML = `<p class="empty">${t("bcNoMembers")}</p>`;
+    updateBcPlan();
+    return;
+  }
+  for (const m of list.members) {
+    const conv = state.convs.find((c) => String(c.id) === m);
+    const row = document.createElement("div");
+    row.className = "dash-row bc-member";
+    const b = document.createElement("b"); b.textContent = conv ? convTitle(conv) : "—";
+    const opted = YijBroadcast.isOptedOut(bcStore, m);
+    if (opted) {
+      const oo = document.createElement("span"); oo.className = "bc-oo"; oo.textContent = "🚫 " + t("bcOptOut");
+      row.appendChild(oo);
+    }
+    const ooBtn = document.createElement("button"); ooBtn.className = "ghost";
+    ooBtn.textContent = t(opted ? "bcOptOutClear" : "bcOptOutSet");
+    ooBtn.addEventListener("click", () => {
+      const r = opted ? YijBroadcast.optOutClear(bcStore, m) : YijBroadcast.optOutSet(bcStore, m, Date.now());
+      bcStore = r.store; bcSave(); renderBcAll();
+    });
+    const x = document.createElement("button"); x.className = "ghost"; x.textContent = t("catRemove");
+    x.addEventListener("click", () => {
+      const r = YijBroadcast.removeMember(bcStore, bcCur, m);
+      bcStore = r.store; bcSave(); renderBcAll();
+    });
+    row.append(b, ooBtn, x);
+    box.appendChild(row);
+  }
+  updateBcPlan();
+}
+// خطة البث المعروضة قبل الإرسال — العدّاد الصادق: المرسل فعلاً والمخطأ سببه
+function updateBcPlan() {
+  const el = $("bc-plan");
+  if (!el || typeof YijBroadcast === "undefined") return;
+  const plan = bcCur ? YijBroadcast.planSend(bcStore, bcCur, state.convs, Date.now()) : null;
+  el.textContent = plan
+    ? t("bcPlan").replace("{n}", plan.targets.length).replace("{s}", plan.skippedOptOut).replace("{m}", plan.missing)
+    : "";
+}
+function renderBcAll() {
+  renderBcLists();
+  renderBcAddSel();
+  renderBcMembers();
+}
+// ختم مظروف البث لمحادثة ليست المفتوحة — مشتق المفتاح المشترك لمفتاحها هو،
+// وبنفس الحشو وAAD المسار الثابت الذي يفكه openEnvelope لدى الطرف (توافق كامل)
+async function sealForConv(conv, obj) {
+  const padded = YijCrypto.padToBucket(JSON.stringify(obj), YijCrypto.PADDING_BUCKETS, 0).container;
+  const key = await YijCrypto.deriveShared(state.myKeys.privateKey, conv.peerPublicKey);
+  const aad = conv.token
+    ? "yijeeb-gw|conv:" + conv.id + "|kv:1"
+    : "yijeeb-v2|conv:" + conv.id + "|snd:" + state.user.id + "|kv:1|t:text";
+  return YijCrypto.encrypt(key, padded, aad);
+}
+$("bc-list").addEventListener("change", (e) => { bcCur = e.target.value || null; renderBcMembers(); });
+$("bc-new").addEventListener("click", () => {
+  if (typeof YijBroadcast === "undefined") return;
+  const r = YijBroadcast.createList(bcStore, String($("bc-name").value || ""), Date.now());
+  if (!r.list) return flashStatus(t("bcListCap"));
+  bcStore = r.store; bcCur = r.list.id;
+  $("bc-name").value = "";
+  bcSave(); renderBcAll();
+});
+$("bc-del").addEventListener("click", () => {
+  if (typeof YijBroadcast === "undefined" || !bcCur) return;
+  if (!confirm(t("bcDelConfirm"))) return;
+  const r = YijBroadcast.deleteList(bcStore, bcCur);
+  bcStore = r.store; bcCur = null;
+  bcSave(); renderBcAll();
+});
+$("bc-add").addEventListener("click", () => {
+  if (typeof YijBroadcast === "undefined") return;
+  const v = String($("bc-add-sel").value || "");
+  if (!v || !bcCur) return;
+  const r = YijBroadcast.addMember(bcStore, bcCur, v, Date.now());
+  if (!r.added && r.reason === "cap") flashStatus(t("bcMemberCap"));
+  if (!r.added && r.reason === "optout") flashStatus(t("bcOptOutBlocked"));
+  bcStore = r.store; bcSave(); renderBcAll();
+});
+// N11: إرسال البث — موافقة صريحة بالعدّاد، ثم رسالة DM مشفرة لكل عميل في محادثته،
+// بضوابط سبام الخطة حرفيًا: حد أعضاء (سقف إضافة) + حد إرسال (نافذة 20/دقيقة) + تهدئة قائمة
+$("bc-send").addEventListener("click", async () => {
+  if (typeof YijBroadcast === "undefined" || !bcReady) return;
+  if (!state.myKeys || !state.socket || !state.socket.connected) return alert(t("keyNotReady"));
+  if (!bcCur) return alert(t("bcNoTargets"));
+  const text = YijBroadcast.composeText($("bc-text").value);
+  if (!text) return alert(t("bcEmptyMsg"));
+  const plan = YijBroadcast.planSend(bcStore, bcCur, state.convs, Date.now());
+  if (!plan.targets.length) return alert(t("bcNoTargets"));
+  const cd = YijBroadcast.canSend(bcStore, bcCur, Date.now());
+  if (!cd.ok) return alert(t("bcCooldown").replace("{m}", Math.ceil(cd.waitMs / 60000)));
+  if (!confirm(t("bcConfirm").replace("{n}", plan.targets.length))) return; // الموافقة المرتبطة بالعدّاد
+  const btn = $("bc-send");
+  btn.disabled = true;
+  const win = [];
+  let sent = 0, failed = 0, stopped = false;
+  try {
+    for (const conv of plan.targets) {
+      const g = YijBroadcast.gateWindow(win, Date.now());
+      if (!g.ok) { stopped = true; break; } // حد الإرسال بلغ — الباقي يُجّل لا يُرمى
+      win.push(Date.now());
+      try {
+        const { ciphertext, iv } = await sealForConv(conv, { x: text });
+        const wire = {
+          localId: newLocalId(),
+          ciphertext, iv, type: "text", // النوع الخارجي ثابت نصي — الخادم لا يميز البث (zero metadata)
+          ts: YijCrypto.obfuscateTs(Date.now()),
+          key_version: 1,
+        };
+        if (conv.token) wire.tk = conv.token; else wire.conversationId = conv.id;
+        await emitWithOutbox(wire);
+        sent++;
+      } catch { failed++; }
+    }
+  } finally {
+    btn.disabled = false;
+  }
+  if (sent) {
+    const r = YijBroadcast.recordSend(bcStore, bcCur, Date.now()); // تهدئة القائمة تبدأ من آخر بث ناجح
+    bcStore = r.store; bcSave();
+    $("bc-text").value = "";
+  }
+  flashStatus(stopped ? t("bcDoneRate").replace("{n}", sent)
+    : failed ? t("bcDoneFail").replace("{n}", sent).replace("{f}", failed)
+    : t("bcDone").replace("{n}", sent));
+  renderBcAll();
+});
 
 async function openConversation(conv) {
   state.activeConv = conv;

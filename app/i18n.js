@@ -257,7 +257,26 @@ window.I18N = {
     gSearchBtn: "بحث شامل", gSearchTitle: "بحث شامل في كل المحادثات",
     gSearchPh: "ابحث في النص والصوت المفكوك…",
     gSearchHint: "ابحث في النص والصوت المفكوك وأسماء الملفات عبر كل المحادثات — الفهرس على جهازك حصرًا ولا يخرج منه.",
-    gSearchEmpty: "لا نتائج — جرّب كلمة أخرى"
+    gSearchEmpty: "لا نتائج — جرّب كلمة أخرى",
+    // الجولة الرابعة: ن5 تسميات محلية مشفرة · ن11 بث تجميعي بضوابط سبام · ن12 بطاقة أداء سبعة أيام
+    lblMenuTitle: "تسمية المحادثة", lblNew: "جديد", lblPrep: "بانتظار التجهيز", lblDone: "تم التسليم",
+    lblClear: "إزالة التسمية", lblMax: "بلغت سقف التسميات (200)",
+    bcTitle: "بث تجميعي مشفر",
+    bcHint: "رسالة واحدة إلى قائمة عملائك — تُشفّر لكل عميل في محادثته الخاصة بمفتاحها هو، ولا يرى الخادم القائمة ولا المحتوى.",
+    bcListName: "اسم القائمة", bcNewList: "قائمة جديدة", bcDelList: "حذف القائمة", bcDelConfirm: "حذف هذه القائمة؟",
+    bcEmptyList: "لا قوائم — أنشئ أول قائمة", bcNoCandidates: "لا محادثات خاصة",
+    bcAddMember: "إضافة عميل", bcNoMembers: "لا عملاء بعد — أضف محادثاتك الخاصة من القائمة أعلاه",
+    bcMemberCap: "بلغت سقف الأعضاء (50)", bcListCap: "بلغت سقف القوائم (5)",
+    bcOptOut: "طلب الإيقاف", bcOptOutSet: "طلب الإيقاف", bcOptOutClear: "إلغاء الإيقاف", bcOptOutBlocked: "هذا العميل طلب الإيقاف — لا يُعاد إدراجه",
+    bcComposePh: "نص البث…", bcSend: "بث الآن", bcEmptyMsg: "اكتب نص البث أولًا",
+    bcNoTargets: "لا مستهدفين — أضف عملاء إلى القائمة",
+    bcConfirm: "سيُرسل البث إلى {n} عميل في محادثاتهم الخاصة — متابعة؟",
+    bcPlan: "سيُرسل إلى {n} · تخطي {s} طلب إيقاف · {m} غير متاح",
+    bcCooldown: "بُثّت هذه القائمة حديثًا — انتظر {m} دقيقة (ضوابط سبام)",
+    bcDone: "أُرسل البث إلى {n} عميل ✓", bcDoneRate: "أُرسل إلى {n} وتوقّف عند حد الإرسال — أكمل بعد قليل", bcDoneFail: "أُرسل إلى {n} وفشل {f}",
+    wkTitle: "أداء سبعة أيام", wkHint: "تُحسب محليًا من سجل طلباتك على جهازك — لا تُرسل أبدًا.",
+    wkDay: "اليوم", wkStarted: "بدأت", wkAnswered: "أُجيبت", wkAvg: "متوسط الرد",
+    wkTotals: "الإجمالي", wkToday: "اليوم", wkYesterday: "أمس"
   },
   en: {
     appName: "Yijeeb",
@@ -517,7 +536,26 @@ window.I18N = {
     gSearchBtn: "Global search", gSearchTitle: "Global search across all chats",
     gSearchPh: "Search text, transcribed voice and files…",
     gSearchHint: "Search text, on-device voice transcripts and file names across all chats — the index lives on your device only.",
-    gSearchEmpty: "No results — try another word"
+    gSearchEmpty: "No results — try another word",
+    // Round 4: N5 local encrypted labels · N11 broadcast with spam controls · N12 7-day card
+    lblMenuTitle: "Label chat", lblNew: "New", lblPrep: "Preparing", lblDone: "Delivered",
+    lblClear: "Remove label", lblMax: "Reached the label cap (200)",
+    bcTitle: "Encrypted broadcast",
+    bcHint: "One message to your customer list — encrypted per customer inside their own chat; the server never sees the list or the content.",
+    bcListName: "List name", bcNewList: "New list", bcDelList: "Delete list", bcDelConfirm: "Delete this list?",
+    bcEmptyList: "No lists — create your first", bcNoCandidates: "No private chats",
+    bcAddMember: "Add customer", bcNoMembers: "No customers yet — add your private chats from the selector above",
+    bcMemberCap: "Reached the member cap (50)", bcListCap: "Reached the list cap (5)",
+    bcOptOut: "Opted out", bcOptOutSet: "Mark opt-out", bcOptOutClear: "Clear opt-out", bcOptOutBlocked: "This customer opted out — cannot be re-added",
+    bcComposePh: "Broadcast text…", bcSend: "Broadcast now", bcEmptyMsg: "Write the broadcast text first",
+    bcNoTargets: "No recipients — add customers to the list",
+    bcConfirm: "This will send to {n} customers in their own chats — continue?",
+    bcPlan: "Will send to {n} · skip {s} opted-out · {m} unavailable",
+    bcCooldown: "This list was broadcast recently — wait {m} min (spam controls)",
+    bcDone: "Broadcast sent to {n} customers ✓", bcDoneRate: "Sent to {n}, stopped at the send cap — continue later", bcDoneFail: "Sent to {n}, {f} failed",
+    wkTitle: "7-day performance", wkHint: "Computed on your device from your orders log — never sent.",
+    wkDay: "Day", wkStarted: "Started", wkAnswered: "Answered", wkAvg: "Avg reply",
+    wkTotals: "Total", wkToday: "Today", wkYesterday: "Yesterday"
   },
   fr: {
     appName: "Yijeeb",
@@ -777,7 +815,26 @@ window.I18N = {
     gSearchBtn: "Recherche globale", gSearchTitle: "Recherche globale dans toutes les discussions",
     gSearchPh: "Chercher dans le texte, la voix transcrite et les fichiers…",
     gSearchHint: "Cherchez dans le texte, les transcriptions vocales locales et les noms de fichiers dans toutes les discussions — l'index reste sur votre appareil.",
-    gSearchEmpty: "Aucun résultat — essayez un autre mot"
+    gSearchEmpty: "Aucun résultat — essayez un autre mot",
+    // Tour 4 : N5 étiquettes locales chiffrées · N11 diffusion avec anti-spam · N12 carte 7 jours
+    lblMenuTitle: "Étiqueter la discussion", lblNew: "Nouveau", lblPrep: "En préparation", lblDone: "Livré",
+    lblClear: "Retirer l'étiquette", lblMax: "Plafond d'étiquettes atteint (200)",
+    bcTitle: "Diffusion chiffrée",
+    bcHint: "Un message à votre liste de clients — chiffré pour chaque client dans sa propre discussion ; le serveur ne voit ni la liste ni le contenu.",
+    bcListName: "Nom de la liste", bcNewList: "Nouvelle liste", bcDelList: "Supprimer la liste", bcDelConfirm: "Supprimer cette liste ?",
+    bcEmptyList: "Aucune liste — créez la première", bcNoCandidates: "Aucune discussion privée",
+    bcAddMember: "Ajouter un client", bcNoMembers: "Aucun client — ajoutez vos discussions privées via le sélecteur",
+    bcMemberCap: "Plafond de membres atteint (50)", bcListCap: "Plafond de listes atteint (5)",
+    bcOptOut: "Désinscrit", bcOptOutSet: "Marquer désinscrit", bcOptOutClear: "Annuler la désinscription", bcOptOutBlocked: "Ce client s'est désinscrit — réajout impossible",
+    bcComposePh: "Texte de diffusion…", bcSend: "Diffuser", bcEmptyMsg: "Écrivez d'abord le texte",
+    bcNoTargets: "Aucun destinataire — ajoutez des clients à la liste",
+    bcConfirm: "Envoi à {n} clients dans leurs propres discussions — continuer ?",
+    bcPlan: "Envoi à {n} · {s} désinscrits ignorés · {m} indisponibles",
+    bcCooldown: "Liste diffusée récemment — attendez {m} min (anti-spam)",
+    bcDone: "Diffusion envoyée à {n} clients ✓", bcDoneRate: "Envoyé à {n}, arrêté à la limite d'envoi — continuez plus tard", bcDoneFail: "Envoyé à {n}, {f} échecs",
+    wkTitle: "Performance 7 jours", wkHint: "Calculée localement depuis votre journal de commandes — jamais envoyée.",
+    wkDay: "Jour", wkStarted: "Démarrées", wkAnswered: "Répondues", wkAvg: "Rép. moyenne",
+    wkTotals: "Total", wkToday: "Aujourd'hui", wkYesterday: "Hier"
   },
 };
 
