@@ -2,7 +2,7 @@
 
 > تطبيق محادثة مشفّر بالكامل: الخادم ينقل أغلفة لا يفكّها. لا يرى المحتوى، لا يفهم أنواعه، ولا يضع أي توقيت عليه — والبيانات الوصفية عند أدنى حد ممكن.
 
-**الحالة الحالية**: `373/373` اختبارًا أخضر · Service Worker v14 · ترجمة ثلاثية (عربي / إنجليزي / فرنسي) متوازنة `326` استخدامًا × `371` تعريفًا في كل لغة · `scan-secrets` نظيف · دخان حي `/health 200`.
+**الحالة الحالية**: `390/390` اختبارًا أخضر · Service Worker v15 · ترجمة ثلاثية (عربي / إنجليزي / فرنسي) متوازنة `326` استخدامًا × `371` تعريفًا في كل لغة · `scan-secrets` نظيف · دخان حي `/health 200`.
 
 ---
 
@@ -29,7 +29,7 @@
 |---|---|
 | `app/` | واجهة العميل: `app.js`، التشفير (`crypto/ratchet/fanout/media-e2ee/vault`)، `merchant.js`، `assistant.js`، `google.js`، تطبيقات WebXDC، الأيقونات |
 | `server/` | خادم express + socket.io أعمى: `server.js`، `db.js`، `auth.js`، `security.js`، `google.js`، `push.js`، ومجلد `tests/` بأكثر من 45 ملف اختبار |
-| `docs/` | خطة التمييز `distinctive-plan.md`، تقييم المرحلتين `phase23-evaluation.md`، التصاميم `design-f5-f6.md`، الأمان `security-rotation.md`، النشر `google-play-publishing.md` و`android.md` |
+| `docs/` | خطة التمييز `distinctive-plan.md`، تقييم المرحلتين `phase23-evaluation.md`، **مراجعة 2026-12 الشاملة `review-2026-12.md`**، التصاميم `design-f5-f6.md`، الأمان `security-rotation.md`، النشر `google-play-publishing.md` و`android.md` |
 | `scripts/` | تثبيت بضغطة (Termux/Linux/macOS/Windows)، تشغيل (`start.sh`، `start-yijeeb.bat`)، وفحوص (`check-i18n.js`، `scan-secrets.sh`، `verify-turn.sh`) |
 | `android/` | TWA جاهز للنشر على Google Play |
 
@@ -37,7 +37,7 @@
 
 ```bash
 # الخادم + الاختبارات
-cd server && npm ci && npm test      # 373/373 أخضر
+cd server && npm ci && npm test      # 390/390 أخضر
 node server.js                       # http://localhost:3000/health
 
 # أو بحاوية
@@ -72,9 +72,10 @@ scripts/install-linux.sh   # أو install-mac.sh / install-termux.sh / install-w
 
 ## الأمان والمراجعات
 
-- مراجعات مُدمجة: TYB-6..TYB-12، جولة التحصين F5–F7، WS-X/F4-ت — مساراتها موثقة في `docs/code-review.md` و`docs/security-rotation.md`.
-- ضوابط ثابتة: صفر أنواع رسائل خادمية، AAD ربط السياق، رقم أمان + كلمات أمان + TOFU للتحقق من المفاتيح، حد غلاف 64KB، سقوف تخزين وسجل، وفحص سرّيات في CI.
-- فحوص كل جولة: `npm test` (373/373) · `check-i18n` · `scan-secrets` · `node --check` · دخان حي على `/health`.
+- مراجعات مُدمجة: TYB-6..TYB-12، جولة التحصين F5–F7، WS-X/F4-ت، و**جولة 2026-12** — مساراتها موثقة في `docs/code-review.md` و`docs/security-rotation.md` و`docs/review-2026-12.md`.
+- **جولة 2026-12** (مراجعة شاملة لكل ملف + بحث موازٍ في Signal/OWASP/RFC 8725/web.dev): تدقق الحمولات السلكية قبل DB (كان إطار واحد مضاد يُسقط الخادم)، قائمة خوارزميات JWT الصريحة، حارس 2FA لكل حساب، `TRUST_PROXY=1` في render.yaml، ترويسات Permissions-Policy/COOP، TTL مفاتيح الرتشة المتخطاة 72 ساعة (مواصفة Signal §8.4)، سياسة عبارة DB ≥ 8، حدود أحداث socket الناعمة، إيقاع الصندوق الصادر، CI على كل الفروع مع كاش، اختبارات خاصية fast-check — **26 إصابة مراجعة والكامل الموثق في `docs/review-2026-12.md`**.
+- ضوابط ثابتة: صفر أنواع رسائل خادمية، AAD ربط السياق، رقم أمان + كلمات أمان + TOFU للتحقق من المفاتيح، حد غلاف 64KB، سقوف تخزين وسجل، وفحص سرّيات موسع في CI.
+- فحوص كل جولة: `npm test` (390/390) · `check-i18n` · `scan-secrets` · `node --check` · دخان حي على `/health`.
 
 ## النشر
 

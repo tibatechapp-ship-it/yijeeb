@@ -19,6 +19,9 @@ services:
         generateValue: true
       - key: STATS_KEY
         generateValue: true
+      # جولة 2026-12 (R2-ث1): قفزة بروكسي واحدة موثوقة — بلاها تصبح عدادات حد المعدل عالمية خلف بروكسي Render
+      - key: TRUST_PROXY
+        value: "1"
 
 # ⚠️ الخطة المجانية تفقد البيانات عند كل إعادة نشر (للاختبار فقط)
 # للاستخدام الحقيقي: بدّل plan إلى starter وأضف قرصًا دائمًا:

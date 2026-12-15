@@ -24,8 +24,10 @@ const MARKER_PLAINTEXT = "yijeeb-db-encryption-check-v1";
 
 /** اشتقاق مفتاح 256-بت من كلمة المرور — PBKDF2-SHA256 (مواصفة المهمة: 600k دورة) */
 function deriveKey(password, saltB64, iterations = DEFAULT_ITERATIONS) {
-  if (typeof password !== "string" || password.length < 4) {
-    throw new Error("كلمة مرور قاعدة البيانات قصيرة (الحد الأدنى 4 أحرف)");
+  // جولة 2026-12 (R1-ث7): الحد الأدنى 8 — OWASP Password Storage: 600k دورة لا تعوّض
+  // عبارة من 4-7 أحرف، وممارسة SQLCipher نفسها ترفض ما دون 8
+  if (typeof password !== "string" || password.length < 8) {
+    throw new Error("كلمة مرور قاعدة البيانات قصيرة (الحد الأدنى 8 أحرف)");
   }
   const salt = Buffer.from(String(saltB64), "base64");
   if (salt.length < 8) throw new Error("ملح تشفير قاعدة البيانات غير صالح");

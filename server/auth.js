@@ -5,6 +5,7 @@ const crypto = require("crypto");
 const { stmts } = require("./db");
 const metrics = require("./metrics");
 const { deriveAddress } = require("./address");
+const mfaGuard = require("./mfa-guard"); // جولة 2026-12 (R2-ث3): حصر محاولات 2FA لكل حساب
 
 const router = express.Router();
 
@@ -163,7 +164,9 @@ function signToken(user, jti = null) {
   return jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES });
 }
 function verifyToken(token) {
-  try { return jwt.verify(token, JWT_SECRET); } catch { return null; }
+  // جولة 2026-12 (R2-ث2): قائمة خوارزميات صريحة (RFC 8725 §3.1) — توقيعنا HS256 دائمًا،
+  // فلا تُقبل رموز بـ alg=none أو RS256 مزيّفة حتى لو ألفت المكتبة بأمانة
+  try { return jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] }); } catch { return null; }
 }
 // الجلسات القديمة (قبل إضافة jti) تبقى صالحة حتى انتهاء صلاحيتها أو رفع token_version
 function sessionValid(p, user) {
@@ -250,7 +253,13 @@ router.post("/login", async (req, res) => {
   const user = publicUser(row);
   if (row.totp_enabled) {
     if (!code) return res.json({ totp_required: true, user });
-    if (!verifySecondFactor(row, code)) return res.status(401).json({ error: "invalid 2fa code" });
+    // جولة 2026-12 (R2-ث3): حصر محاولات 2FA لكل حساب — حد IP الوحيد لا يمنع التخمين الموزع
+    if (!mfaGuard.allowed(row.id)) return res.status(429).json({ error: "too many 2fa attempts" });
+    if (!verifySecondFactor(row, code)) {
+      mfaGuard.recordFail(row.id);
+      return res.status(401).json({ error: "invalid 2fa code" });
+    }
+    mfaGuard.reset(row.id);
   }
   const jti = createSession(row.id, req, resolveDevice(row.id, req.body));
   res.json({ token: signToken(user, jti), user });
@@ -442,7 +451,13 @@ router.post("/2fa/disable", authRequired, async (req, res) => {
   if (!row || !row.totp_enabled) return res.status(400).json({ error: "2FA not enabled" });
   const ok = await bcrypt.compare(String(password || ""), row.password_hash);
   if (!ok) return res.status(401).json({ error: "wrong password" });
-  if (!verifySecondFactor(row, code)) return res.status(401).json({ error: "invalid 2fa code" });
+  // جولة 2026-12 (R2-ث3): نفس الحارس — تعطيل 2FA مسار تخمين أيضًا
+  if (!mfaGuard.allowed(row.id)) return res.status(429).json({ error: "too many 2fa attempts" });
+  if (!verifySecondFactor(row, code)) {
+    mfaGuard.recordFail(row.id);
+    return res.status(401).json({ error: "invalid 2fa code" });
+  }
+  mfaGuard.reset(row.id);
   stmts.disableTotp.run(row.id);
   stmts.clearRecoveryCodes.run(row.id);
   stmts.bumpTokenVersion.run(row.id);

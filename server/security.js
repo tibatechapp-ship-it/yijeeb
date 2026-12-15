@@ -5,7 +5,7 @@ const rateLimit = require("express-rate-limit");
 // بلا جوجل تبقى CSP كما هي حصيبة تمامًا (لا سكربتات خارجية إطلاقًا)
 const GSI_ORIGIN = process.env.GOOGLE_CLIENT_ID ? "https://accounts.google.com" : null;
 
-const securityHeaders = helmet({
+const helmetHardening = helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
@@ -38,11 +38,23 @@ const securityHeaders = helmet({
   },
   crossOriginEmbedderPolicy: false,
   crossOriginResourcePolicy: { policy: "same-origin" },
+  // جولة 2026-12 (R2-ث8): عزل إضافي معياري — COOP يعزل نافذة التطبيق.
+  // ملاحظة: helmet v8 أزالت خيار permissionsPolicy نهائيًا — الترويسة تُضبط يدويًا
+  // في غلاف securityHeaders أسفل
+  crossOriginOpenerPolicy: { policy: "same-origin" },
   referrerPolicy: { policy: "no-referrer" },
   hsts: process.env.NODE_ENV === "production"
     ? { maxAge: 31536000, includeSubDomains: true, preload: true }
     : false,
 });
+
+// جولة 2026-12 (R2-ث8): ترويسة Permissions-Policy يدوية — الكاميرا/المايك/التقاط
+// الشاشة للأصل نفسه حصرًا (مطلوبة للمكالمات) والجغرافيا ممنوعة
+const PERMISSIONS_POLICY_VALUE = "camera=(self), microphone=(self), display-capture=(self), geolocation=()";
+const securityHeaders = (req, res, next) => {
+  res.setHeader("Permissions-Policy", PERMISSIONS_POLICY_VALUE);
+  helmetHardening(req, res, next);
+};
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, max: 20,
@@ -80,4 +92,23 @@ function errorHandler(err, req, res, next) {
   });
 }
 
-module.exports = { securityHeaders, authLimiter, apiLimiter, uploadLimiter, requireJson, errorHandler };
+/* جولة 2026-12 (RV-ع1/ع2): تدقيق أنواع الحمولة السلكية قبل لمس قاعدة البيانات.
+   إطار socket بأنواع غريبة (كائن JSON في ciphertext مثلًا) كان يصل node:sqlite
+   فيرمي استثناءً متزامنًا يُسقط العملية كلها (بلا شبكة uncaughtException).
+   العميل يرسل النوع الخارجي "text" دائمًا (صفر ميتاداتا) — القائمة تحفظ
+   text/file/voice للأثر التاريخي فقط، وكل شيء آخر يُرفض مبكرًا بصمت. */
+const WIRE_TYPES = new Set(["text", "file", "voice"]);
+const WIRE_CIPHER_MAX = 600000; // أعلى من أكبر دلو حشو (16K) بهامش مغلفات الأجهزة، وأدنى من حد الإطار 1MB
+
+function validMessageWire(p) {
+  if (!p || typeof p !== "object" || Array.isArray(p)) return false;
+  const ct = p.ciphertext, iv = p.iv;
+  if (typeof ct !== "string" || !ct || ct.length > WIRE_CIPHER_MAX) return false;
+  if (typeof iv !== "string" || !iv) return false;
+  const t = p.type === undefined ? "text" : p.type;
+  if (typeof t !== "string" || !WIRE_TYPES.has(t)) return false;
+  if (p.tk !== undefined && (typeof p.tk !== "string" || !p.tk || p.tk.length > 64)) return false;
+  return true;
+}
+
+module.exports = { securityHeaders, authLimiter, apiLimiter, uploadLimiter, requireJson, errorHandler, validMessageWire, WIRE_CIPHER_MAX };

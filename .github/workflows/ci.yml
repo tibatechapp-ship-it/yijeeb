@@ -2,8 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: ["**"] # جولة 2026-12 (R3-ث1): كل الفروع — كان التحصين على فروع الميزات لا يُختبَر أصلًا
   pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   server:
@@ -14,9 +18,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+          cache: npm
+          cache-dependency-path: server/package-lock.json
       - name: Install
         run: cd server && npm ci
-      - name: Unit + integration tests (71)
+      - name: Unit + integration tests
         run: cd server && npm test
       - name: Agent flow examples (11)
         run: cd server && for f in agents/examples/*_example.js; do node "$f" >/dev/null || exit 1; done
@@ -46,10 +52,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+          cache: npm
+          cache-dependency-path: |
+            server/package-lock.json
+            e2e/package-lock.json
       - name: Install server dependencies
         run: cd server && npm ci
       - name: Install Playwright
-        run: cd e2e && npm install
+        run: cd e2e && npm ci
       - name: Install Chromium
         run: cd e2e && npx playwright install --with-deps chromium
       - name: Browser E2E (register, sessions, safety/QR, agents, 2FA)

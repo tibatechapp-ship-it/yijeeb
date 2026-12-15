@@ -102,11 +102,13 @@ app.get("/health/deep", (req, res) => {
   res.json({ ok: failed.length === 0, app: "yijeeb-chat", uptime: process.uptime(), checks: report.checks });
 });
 
-// مفاتيح الوصول: ترويسة مفضلة + استعلام للتوافق — مقارنة ثابتة الزمن دائمًا
+// مفاتيح الوصول: ترويسة x-api-key حصرًا — مقارنة ثابتة الزمن دائمًا (جولة 2026-12: بلا استعلام)
 function secureKeyCheck(req, envName) {
   const expected = process.env[envName];
   if (!expected) return false;
-  const provided = req.get("x-api-key") || req.query.key || "";
+  // جولة 2026-12 (R2-ث7): الترويسة حصرًا — مفاتيح الوصول في عناوين الاستعلام تتسرب
+  // عبر سجلات البروكسي وسجل المتصفح وتقارير الأعطال
+  const provided = req.get("x-api-key") || "";
   const a = Buffer.from(String(provided));
   const b = Buffer.from(String(expected));
   if (a.length !== b.length) {
@@ -266,7 +268,8 @@ app.post("/api/conversations", authRequired, (req, res) => {
     ? members.filter((u) => typeof u === "string" && u).slice(0, 50)
     : [];
 
-  const info = stmts.insertConv.run(type, name || null, req.user.id, Date.now());
+  const cleanName = typeof name === "string" ? name.trim().slice(0, 80) : null; // جولة 2026-12 (RV-ع10): نوع وسقف
+  const info = stmts.insertConv.run(type, cleanName, req.user.id, Date.now());
   const cid = info.lastInsertRowid;
   stmts.addMember.run(cid, req.user.id, "owner", Date.now());
   for (const entry of memberList) {
@@ -325,13 +328,17 @@ app.post("/api/conversations/:id/members", authRequired, (req, res) => {
   const role = stmts.memberRole.get(req.params.id, req.user.id);
   if (!role || !["owner", "admin"].includes(role.role)) return res.status(403).json({ error: "not allowed" });
 
+  // جولة 2026-12 (RV-ع4): الـDM ثنائي بالبنية — إضافة طرف ثالث تكسر اشتقاق ECDH الثنائي في العميل
+  const convOfAdd = stmts.convById.get(req.params.id);
+  if (convOfAdd && convOfAdd.type === "dm") return res.status(400).json({ error: "dm is pairwise" });
+
   const target = findMember(username);
   if (!target) return res.status(404).json({ error: "user not found" });
   if (!target.public_key) return res.status(400).json({ error: "target has no public key" });
   if (stmts.isMember.get(req.params.id, target.id)) return res.status(409).json({ error: "already a member" });
 
   stmts.addMember.run(req.params.id, target.id, "member", Date.now());
-  io.to("conv:" + req.params.id).emit("member:added", { userId: target.id, username: target.username });
+  io.to("conv:" + req.params.id).emit("member:added", { conversationId: Number(req.params.id), userId: target.id, username: target.username }); // جولة 2026-12 (RV-ع5): conversationId في بث الغرفة — كان علاج المفتاح الحي عند المشرفين ميتًا بلا هويته
   // المرحلة 3 (تقييم): العضو المضاف ليس في غرفة المحادثة بعد — نسخة مباشرة له ليعالج مفتاحه فورًا
   emitToUser(target.id, "member:added", { conversationId: Number(req.params.id), userId: target.id, username: target.username });
   res.json({ ok: true, member: { id: target.id, username: target.username, public_key: target.public_key, address: target.address } });
@@ -353,7 +360,7 @@ app.delete("/api/conversations/:id/members/:userId", authRequired, (req, res) =>
   if (role.role === "admin" && targetRole.role === "admin") return res.status(403).json({ error: "admins cannot remove admins" });
   stmts.removeMember.run(req.params.id, targetId);
   stmts.deleteGroupKeyForUser.run(req.params.id, targetId);
-  io.to("conv:" + req.params.id).emit("member:removed", { userId: targetId });
+  io.to("conv:" + req.params.id).emit("member:removed", { conversationId: Number(req.params.id), userId: targetId }); // جولة 2026-12 (RV-ع5): نفس البث يحتاج الهوية للتدوير الحي
   res.json({ ok: true });
 });
 
@@ -739,7 +746,7 @@ app.post("/api/rooms/:id/requests/:reqId", authRequired, (req, res) => {
     if (!target) return res.status(404).json({ error: "user not found" });
     stmts.addMember.run(req.params.id, row.user_id, "member", Date.now());
     try { ensureRoutingToken(req.params.id, row.user_id); } catch { /* يُنشأ عند أول قائمة محادثات */ }
-    io.to("conv:" + req.params.id).emit("member:added", { userId: target.id, username: target.username });
+    io.to("conv:" + req.params.id).emit("member:added", { conversationId: Number(req.params.id), userId: target.id, username: target.username }); // جولة 2026-12 (RV-ع5): conversationId في بث الغرفة — كان علاج المفتاح الحي عند المشرفين ميتًا بلا هويته
     emitToUser(target.id, "member:added", { conversationId: Number(req.params.id), userId: target.id, username: target.username });
     emitToUser(row.user_id, "room:joined", { conversationId: Number(req.params.id) });
   }
@@ -775,6 +782,8 @@ io.use((socket, next) => {
   socket._msgWindow = Date.now();
   socket._callCount = 0;
   socket._callWindow = Date.now();
+  socket._evCount = 0; // جولة 2026-12 (R2-ث4): عدّاد الأحداث العامة (كتابة/قراءة/تعديل…)
+  socket._evWindow = Date.now();
   next();
 });
 
@@ -787,6 +796,15 @@ function checkSocketRate(socket) {
     return false;
   }
   return true;
+}
+
+// جولة 2026-12 (R2-ث4/RV-ع9): حد ناعم موحد لأحداث غير الرسائل (كتابة/انضمام/قراءة/تعديل/حذف)
+// كانت بلا سقف — سكربت يبثها بسرعة الأسلاك فيغرق كل أعضاء الغرفة وقاعدة البيانات
+function checkSoftRate(socket) {
+  const now = Date.now();
+  if (now - socket._evWindow > 10000) { socket._evWindow = now; socket._evCount = 0; }
+  socket._evCount++;
+  return socket._evCount <= 60;
 }
 
 function checkEphemeralOnlyRemoved() {} // إصلاح N-11: حذف الدالة الميتة — الاحتفاظ باسم موثق فارغ يمنع كسر أي مرجع قديم
@@ -871,12 +889,16 @@ io.on("connection", (socket) => {
     [...presence.keys()].filter(id => id !== uid && sharedIds.has(id)));
 
   socket.on("join", ({ conversationId }) => {
+    if (!checkSoftRate(socket)) return;
     if (stmts.isMember.get(conversationId, uid)) socket.join("conv:" + conversationId);
   });
 
   socket.on("message", (payload) => {
     if (!checkSocketRate(socket)) return;
     const { conversationId: convIdRaw, tk, ciphertext, iv, type, ephemeral_ttl, key_version, attachmentId, ts, localId } = payload || {};
+    // جولة 2026-12 (RV-ع1): تحقق أنواع الحمولة السلكية — إطار بأنواع غريبة (كائن JSON في
+    // ciphertext مثلًا) كان يصل node:sqlite ويُسقط الخادم كله. الآن يُرفض مبكرًا بصمت.
+    if (!security.validMessageWire(payload)) return;
     // F4-ت4: التوجيه برمز معتم (tk) هو المسار الجديد؛ conversationId المباشر مسار توافق ترحيلي
     let conversationId = null;
     if (typeof tk === "string" && tk && tk.length <= 64 && /^[A-Za-z0-9_-]+$/.test(tk)) {
@@ -962,15 +984,17 @@ io.on("connection", (socket) => {
     if (cleanLocalId) socket.emit("message:ack", { localId: cleanLocalId, id: saved.id, conversationId });
 
     if (saved.ephemeral_ttl > 0) {
+      // جولة 2026-12 (RV-ع13): unref — المؤقت تسريع لا سلطة؛ الكنس الدوري sweepOnce هو المرجع
       setTimeout(() => {
         stmts.deleteMessage.run(saved.id);
         purgeOrphanAttachments([saved.attachmentId]); // TYB-10: مرفق الزوالية لا يبقى يتيمًا
         io.to("conv:" + conversationId).emit("message:deleted", { id: saved.id });
-      }, saved.ephemeral_ttl * 1000);
+      }, saved.ephemeral_ttl * 1000).unref();
     }
   });
 
   socket.on("message:delete", ({ messageId }) => {
+    if (!checkSoftRate(socket)) return;
     if (!Number.isInteger(messageId)) return;
     const row = stmts.getMessage.get(messageId);
     if (!row) return;
@@ -984,7 +1008,11 @@ io.on("connection", (socket) => {
   });
 
   socket.on("message:edit", ({ messageId, ciphertext, iv }) => {
-    if (!Number.isInteger(messageId) || !ciphertext || !iv) return;
+    if (!checkSoftRate(socket)) return;
+    // جولة 2026-12 (RV-ع2): نفس درس الحمولات — سلاسل حصرًا قبل لمس قاعدة البيانات
+    if (!Number.isInteger(messageId)) return;
+    if (typeof ciphertext !== "string" || !ciphertext || ciphertext.length > security.WIRE_CIPHER_MAX) return;
+    if (typeof iv !== "string" || !iv) return;
     const row = stmts.getMessage.get(messageId);
     if (!row) return;
     if (row.sender_id !== uid) return socket.emit("message:rejected", { reason: "not_owner" });
@@ -999,6 +1027,7 @@ io.on("connection", (socket) => {
   });
 
   socket.on("typing", ({ conversationId, isTyping }) => {
+    if (!checkSoftRate(socket)) return;
     // إصلاح N-01 (مراجعة v2.0): فحص العضوية — كان البث إلى الغرفة ممكنًا بلا انتساب
     if (!stmts.isMember.get(conversationId, uid)) return;
     socket.to("conv:" + conversationId).emit("typing", {
@@ -1007,6 +1036,7 @@ io.on("connection", (socket) => {
   });
 
   socket.on("read", ({ conversationId, messageId }) => {
+    if (!checkSoftRate(socket)) return;
     // إصلاح N-01 (مراجعة v2.0): فحص العضوية — لا أحداث قراءة في غرف أجنبية
     if (!stmts.isMember.get(conversationId, uid)) return;
     // إصلاح: لا يقبل معرّف رسالة اعتباطيًا — كان يمكن رفع last_read_id إلى رقم خيالي
@@ -1159,6 +1189,15 @@ function gracefulShutdown(sig) {
 }
 process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
 process.on("SIGINT", () => gracefulShutdown("SIGINT"));
+
+// جولة 2026-12 (RV-ع1 خلفية أمان): شبكة أمان أخيرة — خطأ غير ملتقط يُسجّل بنيويًا
+// ولا يُسقط العملية. الخط الأول هو تحقق الحمولات أعلاه؛ هذه الشبكة لكل ما لم يُتوقع بعد.
+process.on("uncaughtException", (err) => {
+  console.error(JSON.stringify({ t: new Date().toISOString(), lvl: "uncaught", err: String((err && err.stack) || err).slice(0, 2000) }));
+});
+process.on("unhandledRejection", (err) => {
+  console.error(JSON.stringify({ t: new Date().toISOString(), lvl: "unhandledRejection", err: String((err && err.stack) || err).slice(0, 2000) }));
+});
 
 // تصدير للاختبارات التكاملية (node --test) — لا يؤثر على التشغيل المباشر
 module.exports = { app, server, io, purgeOrphanAttachments }; // الأخيرة: TYB-10 للاختبارات

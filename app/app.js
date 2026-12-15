@@ -130,10 +130,12 @@ async function flushOutbox() {
     for (const e of list) {
       if (!state.socket.connected) { keep.push(e); continue; }
       e.tries = (e.tries || 0) + 1;
-      if (e.tries > 8) continue; // استسلام بعد 8 محاولات — مرفوضة حتميًا (مفتاح قديم مثلًا)
+      if (e.tries > 12) continue; // استسلام بعد 12 محاولة — مرفوضة حتميًا (مفتاح قديم مثلًا)
       state.socket.emit("message", e.payload);
       keep.push(e);
-      await new Promise((r) => setTimeout(r, 300));
+      // جولة 2026-12 (RV-ع6): إيقاع 550ms — كان 300ms يعني ~33/10ث فوق حد الخادم 20/10ث
+      // فتُرفض دفعات الصندوق بـrate_limit وتُحرق محاولاتها بلا فائدة
+      await new Promise((r) => setTimeout(r, 550));
     }
     await outboxSave(keep); // المرسلة تبقى حتى ACK — إعادة الإرسال مكررة-آمنة (dedupe خادمي)
   } finally {
@@ -740,7 +742,12 @@ async function enterApp() {
       env.f = state.user ? state.user.id : env.f;
       launchApp(env.a, env).catch(() => {});
     });
-    window.addEventListener("message", (e) => YijWebXDC.handleMessage(e));
+    // جولة 2026-12 (RV-ع16): مستمع واحد فقط — كان يُسجل من جديد كل دخول
+    // فيتضاعف استدعاء handleMessage مع كل حدث بعد خروج ودخول دون إعادة تحميل
+    if (!webxdcListenerAdded) {
+      webxdcListenerAdded = true;
+      window.addEventListener("message", (e) => YijWebXDC.handleMessage(e));
+    }
   }
   if (!state.myKeys) state.myKeys = await loadKeypair();
   applyI18n(state.locale);
@@ -751,7 +758,7 @@ async function enterApp() {
   mLedgerLoad();
   if (!merchantTimerStarted) {
     merchantTimerStarted = true;
-    setInterval(updateOrderRemindBar, 60 * 1000);
+    merchantTimerHandle = setInterval(updateOrderRemindBar, 60 * 1000);
   }
   // WS-3.2b: بعد الدخول نغلّف مفاتيح الحساب لأي أجهزة جديدة سجّلت للمالك
   await syncDeviceKeys();
@@ -855,6 +862,7 @@ async function decideRoomRequest(convId, reqId, decision) {
 
 function leaveApp() {
   endCall(false);
+  if (merchantTimerHandle) { clearInterval(merchantTimerHandle); merchantTimerHandle = null; merchantTimerStarted = false; }
   if (state.socket) state.socket.disconnect();
   state.socket = null; state.token = null; state.user = null;
   state.envCache.clear(); state.online.clear();
@@ -1267,7 +1275,7 @@ function connectSocket() {
   state.socket.on("member:added", async ({ conversationId, userId }) => {
     if (userId === state.user.id) {
       state.socket.emit("join", { conversationId });
-      await loadConversations();
+      await loadConversations().catch(() => {});
       return;
     }
     // مشرف متصل يلفّ المفتاح الحالي للعضو الجديد فورًا (for-member)
@@ -1285,7 +1293,7 @@ function connectSocket() {
   });
   state.socket.on("member:removed", async ({ conversationId, userId }) => {
     if (userId === state.user.id) { // أُزلت — لن تصلني مفاتيح جديدة بعد الآن
-      await loadConversations();
+      await loadConversations().catch(() => {});
       if (state.activeConv && state.activeConv.id === conversationId) { $("back").click(); flashStatus(t("removedFromGroup")); }
       return;
     }
@@ -1310,7 +1318,7 @@ function connectSocket() {
   });
   state.socket.on("member:role", async ({ userId, role }) => {
     if (userId === state.user.id) {
-      await loadConversations();
+      await loadConversations().catch(() => {});
       flashStatus(t(role === "admin" ? "nowAdmin" : "nowMember"));
     }
   });
@@ -1320,7 +1328,7 @@ function connectSocket() {
       const c = state.convs.find((x) => x.type === "dm" && x.peerId === userId);
       if (c) localStorage.removeItem("yijeeb-pk-" + c.id); // إعادة مسح TOFU عند الفتح التالي
     } catch { /* تخزين اختياري */ }
-    await loadConversations();
+    await loadConversations().catch(() => {});
     if (state.activeConv && state.activeConv.type === "dm" && state.activeConv.peerId === userId) {
       alert(t("keyChanged"));
       $("back").click();
@@ -1582,6 +1590,8 @@ const ORD_I18N = { received: "ordReceived", preparing: "ordPreparing", onway: "o
 let mLedger = {};
 let mLedgerReady = false;
 let merchantTimerStarted = false;
+let merchantTimerHandle = null; // جولة 2026-12 (RV-ع17): يُلغى عند الخروج — كان يظل ينبض بلا مستخدم
+let webxdcListenerAdded = false; // جولة 2026-12 (RV-ع16): مستمع postMessage مرة واحدة
 const remindDismissed = {}; // صرف التذكير لكل جلسة — لا يُعاد إزعاج طلب صُرف
 function mLedgerKey() {
   return "yijeeb_mledger_" + (state.user ? state.user.id : "x");
@@ -1936,7 +1946,9 @@ function renderEnvelope(m, env, prepend = false) {
     return;
   }
   // N2: بطاقة الطلب — الحمولة داخل الحاوية المشفرة، والتغذية للسجل المحلي هنا فقط
-  if (env.k === "order") {
+  // جولة 2026-12 (RV-ع3): مظروف مشوّه {k:"order"} من طرف غريب لا يكسر الرندر —
+  // كان env.o.sid يُلاصق دون تحقق فيرمي TypeError داخل معالج الرسائل ويتوقف كل ما بعده
+  if (env.k === "order" && typeof YijMerchant !== "undefined" && YijMerchant.isOrderEnv(env)) {
     appendOrderCard(m, env, prepend);
     mLedgerFeed(m, env, m.senderId === state.user.id);
     return;
@@ -2085,6 +2097,9 @@ function appendVoice(m, env, prepend = false) {
     };
     audio.onended = () => { play.textContent = "▶"; playing = false; };
     audio.onerror = () => { play.textContent = "✕"; play.disabled = true; };
+  }).catch(() => {
+    // جولة 2026-12 (RV-ع11): فشل جلب الصوتية كان unhandled rejection وزر التشغيل يظل ميتًا
+    play.textContent = "✕"; play.disabled = true;
   });
 }
 

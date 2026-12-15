@@ -1,4 +1,4 @@
-const CACHE = "yijeeb-v14";
+const CACHE = "yijeeb-v15"; // جولة 2026-12: خادمة إشعارات محسّنة (tag/lang/dir)
 // أصول التطبيق تُسبق التخزين عند التثبيت — TYB-7: كانت القائمة ناقصة 8 ملفات (identity،
 // media-e2ee، fanout، webxdc، vault، applock، local-rules، words-ar) وتطبيقات webxdc
 // نفسها، فكان أول تحميل أوفلاين يفشل. الطلبات ذات ?v= تُخزَّن بمفتاحها الكامل.
@@ -52,10 +52,17 @@ self.addEventListener("fetch", (e) => {
 self.addEventListener("push", (e) => {
   let data = { title: "يجيب", body: "رسالة جديدة", url: "/" };
   try { data = { ...data, ...e.data.json() }; } catch {}
+  const tag = (data.data && typeof data.data.tk === "string" && data.data.tk)
+    ? data.data.tk.slice(0, 64) : "yijeeb"; // رمز التوجيه = هوية المحادثة محليًا — تجميع بلا كش ميتاداتا خارج الجهاز
   e.waitUntil(self.registration.showNotification(data.title, {
     body: data.body,
     icon: "/icons/icon-192.png",
     badge: "/icons/icon-192.png",
+    // جولة 2026-12 (R3-ث8): tag يجمع إشعارات المحادثة الواحدة بدل تكديسها،
+    // وlang/dir للعربية — كان النص العربي يُعرض بترتيب خاطئ على بعض المنصات
+    tag,
+    lang: "ar",
+    dir: "rtl",
     data: { url: data.url },
     vibrate: [80, 40, 80],
   }));

@@ -29,6 +29,7 @@
   const MAX_SKIP = 2000;          //Signal الافتراضي: مفاتيح متخطاة مسموحة لكل سلسلة
   const MAX_SKIPPED_TOTAL = 4000; //سقف المتجر الكلي — يحمي الذاكرة من الإغراق
   const MAX_THREADS_PER_CONV = 8; //خيوط متوازية (أجهزة الطرف الآخر) لكل محادثة
+  const SKIPPED_TTL_MS = 72 * 3600 * 1000; // جولة 2026-12 (R1-ث4): Signal §8.4 — المفاتيح المتخطاة المحفوظة طويلًا خطر (استرجاع لاحق من مهاجم) فتُمحى بعد 72 ساعة
   const STATE_VERSION = 1;
 
   // ---- أساسيات ECDH ----
@@ -77,17 +78,45 @@
     for (const k of Object.keys(st.MKSKIPPED)) n += Object.keys(st.MKSKIPPED[k]).length;
     return n;
   }
+  // جولة 2026-12 (R1-ث4): ختم زمني لكل مفتاح متخطى — خريطة MKTS موازية اختيارية
+  // لـ MKSKIPPED (حقل جديد فلا كسر لحالات v1 المحفوظة القديمة بلا طوابع،
+  // والبلا-طابع لا يُحكم عليه ويسقط للسقف العددي القائم حصرًا)
+  function purgeExpiredSkipped(st, now = Date.now()) {
+    if (!st.MKTS) return 0;
+    let dropped = 0;
+    for (const chain of Object.keys(st.MKTS)) {
+      for (const n of Object.keys(st.MKTS[chain])) {
+        if (now - st.MKTS[chain][n] > SKIPPED_TTL_MS) {
+          delete st.MKTS[chain][n];
+          if (st.MKSKIPPED[chain]) {
+            delete st.MKSKIPPED[chain][n];
+            if (!Object.keys(st.MKSKIPPED[chain]).length) delete st.MKSKIPPED[chain];
+          }
+          dropped++;
+        }
+      }
+      if (!Object.keys(st.MKTS[chain]).length) delete st.MKTS[chain];
+    }
+    if (dropped) st.used = now;
+    return dropped;
+  }
+
   function purgeOldestSkipped(st) {
-    // إزالة أقدم مفتاح متخطى عند تجاوز السقف الكلي
+    // إزالة أقدم مفتاح متخطى عند تجاوز السقف الكلي — «الأقدم» بالطابع الزمني
+    // إن توفر (R1-ث8: كان الترتيب معجميًا على معرف السلسلة وهو تقريب غير دقيق)
     while (skippedCount(st) >= MAX_SKIPPED_TOTAL) {
-      const chains = Object.keys(st.MKSKIPPED);
-      if (!chains.length) break;
-      chains.sort();
-      const first = chains[0];
-      const ns = Object.keys(st.MKSKIPPED[first]).map(Number).sort((a, b) => a - b);
-      if (!ns.length) { delete st.MKSKIPPED[first]; continue; }
-      delete st.MKSKIPPED[first][ns[0]];
-      if (!Object.keys(st.MKSKIPPED[first]).length) delete st.MKSKIPPED[first];
+      let bestChain = null, bestN = null, bestKey = Infinity;
+      for (const chain of Object.keys(st.MKSKIPPED)) {
+        for (const n of Object.keys(st.MKSKIPPED[chain])) {
+          const ts = (st.MKTS && st.MKTS[chain] && st.MKTS[chain][n] != null) ? st.MKTS[chain][n] : Number.MAX_SAFE_INTEGER - 1;
+          if (ts < bestKey) { bestKey = ts; bestChain = chain; bestN = n; }
+        }
+      }
+      if (bestChain === null) break;
+      delete st.MKSKIPPED[bestChain][bestN];
+      if (st.MKTS && st.MKTS[bestChain]) delete st.MKTS[bestChain][bestN];
+      if (!Object.keys(st.MKSKIPPED[bestChain]).length) delete st.MKSKIPPED[bestChain];
+      if (st.MKTS && st.MKTS[bestChain] && !Object.keys(st.MKTS[bestChain]).length) delete st.MKTS[bestChain];
     }
   }
 
@@ -100,8 +129,12 @@
       st.CKr = ck;
       if (!st.MKSKIPPED[st.DHr]) st.MKSKIPPED[st.DHr] = {};
       st.MKSKIPPED[st.DHr][st.Nr] = mk;
+      if (!st.MKTS) st.MKTS = {};
+      if (!st.MKTS[st.DHr]) st.MKTS[st.DHr] = {};
+      st.MKTS[st.DHr][st.Nr] = Date.now();
       st.Nr += 1;
     }
+    purgeExpiredSkipped(st);
     purgeOldestSkipped(st);
   }
 
@@ -180,6 +213,10 @@
     const aad = te.encode(String(aadStr) + "|" + JSON.stringify(rh));
     const pt = await decryptWithMk(mk, ctB64, ivB64, aad);
     delete store[rh.n];
+    if (st.MKTS && st.MKTS[rh.dh]) {
+      delete st.MKTS[rh.dh][rh.n];
+      if (!Object.keys(st.MKTS[rh.dh]).length) delete st.MKTS[rh.dh];
+    }
     if (!Object.keys(store).length) delete st.MKSKIPPED[rh.dh];
     st.used = Date.now();
     if (out) out.mk = mk;
@@ -236,6 +273,7 @@
       if (!raw) return null;
       const st = JSON.parse(raw);
       if (!st || st.v !== STATE_VERSION) return null;
+      purgeExpiredSkipped(st); // جولة 2026-12: كنس المفاتيح المتخطاة المنتهية عند كل تحميل
       return st;
     } catch { return null; }
   }
@@ -271,7 +309,7 @@
   return {
     initInitiator, initResponder, ratchetEncrypt, ratchetDecrypt, decryptWithStoredMk,
     saveState, loadState, dropState, listThreads, trimThreads,
-    canSend, MAX_SKIP, MAX_SKIPPED_TOTAL, MAX_THREADS_PER_CONV,
+    canSend, MAX_SKIP, MAX_SKIPPED_TOTAL, MAX_THREADS_PER_CONV, SKIPPED_TTL_MS, _purgeExpiredSkipped: purgeExpiredSkipped,
     // أدوات داخلية للاختبارات
     _kdfRK: kdfRK, _kdfCK: kdfCK, _dhBits: dhBits, _genRatchetKeypair: genRatchetKeypair,
   };
