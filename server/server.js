@@ -5,7 +5,7 @@ const fs = require("fs");
 const crypto = require("crypto");
 const { Server } = require("socket.io");
 const { db, dbPath, stmts, saveMessage, getHistory, getHistoryAfter, stats, ensureRoutingToken } = require("./db");
-const { router: authRouter, verifyToken, authRequired, sessionValid } = require("./auth");
+const { router: authRouter, verifyToken, authRequired, sessionValid, setOnPublicKeyChanged } = require("./auth");
 // G-1: الدخول عبر جوجل + الحفظ السحابي المشفر للمراسلات (server/google.js)
 const { router: googleRouter } = require("./google");
 const { normalizeAddress } = require("./address");
@@ -32,6 +32,18 @@ const io = new Server(server, {
 });
 
 app.set("trust proxy", (process.env.TRUST_PROXY === "1" || process.env.TRUST_PROXY === "true") ? 1 : 0);
+// المرحلة 3-ت7 (تقييم): معرف طلب + سجل JSON منظّم لمسار /api فقط — بلا محتوى ولا أسرار
+app.use((req, res, next) => {
+  req.id = crypto.randomUUID();
+  res.setHeader("X-Request-Id", req.id);
+  if (req.path.startsWith("/api/")) {
+    const t0 = Date.now();
+    res.on("finish", () => {
+      try { console.log(JSON.stringify({ t: new Date().toISOString(), lvl: "info", req: req.id, m: req.method, p: req.path, s: res.statusCode, ms: Date.now() - t0 })); } catch { /* السجل اختياري */ }
+    });
+  }
+  next();
+});
 app.use(security.securityHeaders);
 // F7-ت22: أصول التطبيقات المصغرة (/webxdc/*) تُحمَّل داخل إطارات sandbox بلا
 // allow-same-origin — أصلها معتم فيحجب CORP same-origin سكربتاتها. التجاوز
@@ -129,6 +141,9 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "..", "data");
 const UPLOAD_DIR = path.join(DATA_DIR, "uploads");
 if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 const MAX_FILE_SIZE = 30 * 1024 * 1024;
+// المرحلة 2 (تقييم): سقف TTL موحّد وحصة تخزين لكل مستخدم — نمو القرص محدود
+const MAX_EPHEMERAL_TTL_S = 7 * 24 * 3600; // سقف الزوالية: 7 أيام
+const STORAGE_QUOTA_BYTES = Math.max(1, Number(process.env.STORAGE_QUOTA_MB || 500)) * 1024 * 1024;
 
 // WS-X: فحص العضوية قبل قراءة الجسم — كان 30MB يُستهلك من عضو مخترق/غير منتسب
 function attachmentMemberGuard(req, res, next) {
@@ -147,6 +162,9 @@ app.post(
   async (req, res) => {
     const convId = req.attachmentConvId;
     if (!req.body || !Buffer.isBuffer(req.body) || req.body.length === 0) return res.status(400).json({ error: "empty body" });
+    // المرحلة 2 (تقييم): حصة لكل مستخدم — كان نمو القرص بلا سقف
+    const used = stmts.userUsage.get(req.user.id).used;
+    if (used + req.body.length > STORAGE_QUOTA_BYTES) return res.status(413).json({ error: "quota exceeded", used, quota: STORAGE_QUOTA_BYTES });
 
     const id = crypto.randomBytes(16).toString("hex");
     // إصلاح N-03 (مراجعة v2.0): كتابة غير متزامنة — كان writeFileSync يجمد حلقة الأحداث حتى 30MB
@@ -314,6 +332,8 @@ app.post("/api/conversations/:id/members", authRequired, (req, res) => {
 
   stmts.addMember.run(req.params.id, target.id, "member", Date.now());
   io.to("conv:" + req.params.id).emit("member:added", { userId: target.id, username: target.username });
+  // المرحلة 3 (تقييم): العضو المضاف ليس في غرفة المحادثة بعد — نسخة مباشرة له ليعالج مفتاحه فورًا
+  emitToUser(target.id, "member:added", { conversationId: Number(req.params.id), userId: target.id, username: target.username });
   res.json({ ok: true, member: { id: target.id, username: target.username, public_key: target.public_key, address: target.address } });
 });
 
@@ -326,6 +346,11 @@ app.delete("/api/conversations/:id/members/:userId", authRequired, (req, res) =>
   // إصلاح: مالك المحادثة لا يُزيل من عضويتها — كان مدير آخر يستطيع تجريد المنشئ من الوصول
   const conv = stmts.convById.get(req.params.id);
   if (conv && conv.owner_id === targetId) return res.status(403).json({ error: "owner cannot be removed" });
+  // المرحلة 3 (تقييم): هرمية الأدوار — لا إزالة لمالك دوريًا، ومشرف لا يزيل مشرفًا
+  const targetRole = stmts.memberRole.get(req.params.id, targetId);
+  if (!targetRole) return res.status(404).json({ error: "not a member" });
+  if (targetRole.role === "owner") return res.status(403).json({ error: "owner cannot be removed" });
+  if (role.role === "admin" && targetRole.role === "admin") return res.status(403).json({ error: "admins cannot remove admins" });
   stmts.removeMember.run(req.params.id, targetId);
   stmts.deleteGroupKeyForUser.run(req.params.id, targetId);
   io.to("conv:" + req.params.id).emit("member:removed", { userId: targetId });
@@ -390,6 +415,72 @@ app.get("/api/conversations/:id/key-state", authRequired, (req, res) => {
     mine: mine?.key_version || 0,
     up_to_date: (mine?.key_version || 0) === (conv?.current_key_version || 1),
   });
+});
+
+// المرحلة 3 (تقييم) — علاج حي: لفّ المفتاح الحالي لعضو يفتقده (مشرف/مالك فقط، بلا رفع إصدار)
+// بلا bump خادمي إجباري: غياب المشرف لا يجمّد المحادثة — التدوير عند الإزالة عميلي بأفضل جهد
+app.post("/api/conversations/:id/group-key/for-member", authRequired, (req, res) => {
+  const { userId, wrapped_key, iv } = req.body || {};
+  const role = stmts.memberRole.get(req.params.id, req.user.id);
+  if (!role || !["owner", "admin"].includes(role.role)) return res.status(403).json({ error: "not allowed" });
+  const conv = stmts.convById.get(req.params.id);
+  if (!conv || conv.type === "dm") return res.status(400).json({ error: "bad conversation" });
+  if (!Number.isInteger(userId) || !stmts.isMember.get(req.params.id, userId)) return res.status(400).json({ error: "bad member" });
+  if (typeof wrapped_key !== "string" || !wrapped_key || typeof iv !== "string" || !iv) return res.status(400).json({ error: "invalid payload" });
+  const current = conv.current_key_version || 1;
+  const existing = stmts.getGroupKey.get(req.params.id, userId);
+  if (existing && existing.key_version === current) return res.status(409).json({ error: "already current" });
+  stmts.upsertGroupKey.run(req.params.id, userId, req.user.id, wrapped_key, iv, current, Date.now());
+  emitToUser(userId, "group-key:updated", { by: req.user.id, key_version: current, conversationId: Number(req.params.id), forYou: true });
+  res.json({ ok: true, key_version: current });
+});
+
+// المرحلة 3 (تقييم) — الأدوار: المالك فقط يرقّي/يخفّض، ولا يمس مالكًا
+app.patch("/api/conversations/:id/members/:userId/role", authRequired, (req, res) => {
+  const role = stmts.memberRole.get(req.params.id, req.user.id);
+  if (!role || role.role !== "owner") return res.status(403).json({ error: "owner only" });
+  const targetId = Number(req.params.userId);
+  const tRole = stmts.memberRole.get(req.params.id, targetId);
+  if (!tRole || tRole.role === "owner") return res.status(400).json({ error: "bad target" });
+  const newRole = req.body?.role;
+  if (!["admin", "member"].includes(newRole)) return res.status(400).json({ error: "bad role" });
+  stmts.setMemberRole.run(newRole, req.params.id, targetId);
+  io.to("conv:" + req.params.id).emit("member:role", { conversationId: Number(req.params.id), userId: targetId, role: newRole });
+  res.json({ ok: true });
+});
+
+// المرحلة 3 (تقييم) — مغادرة: نقل ملكية تلقائي، وحذف المحادثة+ملفاتها عند آخر عضو
+app.post("/api/conversations/:id/leave", authRequired, (req, res) => {
+  const cid = Number(req.params.id);
+  if (!Number.isInteger(cid) || cid <= 0) return res.status(400).json({ error: "bad id" });
+  const role = stmts.memberRole.get(cid, req.user.id);
+  if (!role) return res.status(404).json({ error: "not a member" });
+  const conv = stmts.convById.get(cid);
+  if (!conv || conv.type === "dm") return res.status(400).json({ error: "cannot leave dm" });
+  if (stmts.countMembers.get(cid).c - 1 === 0) {
+    // آخر عضو: الملفات تُحذف من القرص قبل أن يمسح CASCADE صفوفها
+    const ids = stmts.convAttachmentIds.all(cid).map((a) => a.id);
+    stmts.deleteConv.run(cid);
+    for (const id of ids) fs.promises.unlink(path.join(UPLOAD_DIR, id + ".bin")).catch(() => {});
+    return res.json({ ok: true, deleted: true });
+  }
+  if (role.role === "owner") {
+    const heir = stmts.firstAdminOrMember.get(cid, req.user.id);
+    if (heir) stmts.setMemberRole.run("owner", cid, heir.user_id);
+  }
+  stmts.removeMember.run(cid, req.user.id);
+  stmts.deleteGroupKeyForUser.run(cid, req.user.id);
+  emitToUser(req.user.id, "member:removed", { conversationId: cid, userId: req.user.id });
+  io.to("conv:" + cid).emit("member:removed", { conversationId: cid, userId: req.user.id });
+  res.json({ ok: true });
+});
+
+// المرحلة 3-ت3 (تقييم): بث لحظي عند تبديل هوية E2EE — المحادثات المشتركة فقط
+setOnPublicKeyChanged((userId) => {
+  try {
+    const convs = db.prepare("SELECT conversation_id FROM conversation_members WHERE user_id = ?").all(userId);
+    for (const c of convs) io.to("conv:" + c.conversation_id).emit("peer-key:changed", { userId });
+  } catch (e) { console.error("[peer-key]", e.message); }
 });
 
 // ===== F4-ت15: النسخ الاحتياطي المشفر (تصدير/استيراد بيانات المستخدم) =====
@@ -649,6 +740,7 @@ app.post("/api/rooms/:id/requests/:reqId", authRequired, (req, res) => {
     stmts.addMember.run(req.params.id, row.user_id, "member", Date.now());
     try { ensureRoutingToken(req.params.id, row.user_id); } catch { /* يُنشأ عند أول قائمة محادثات */ }
     io.to("conv:" + req.params.id).emit("member:added", { userId: target.id, username: target.username });
+    emitToUser(target.id, "member:added", { conversationId: Number(req.params.id), userId: target.id, username: target.username });
     emitToUser(row.user_id, "room:joined", { conversationId: Number(req.params.id) });
   }
   stmts.setJoinRequestStatus.run(decision === "approve" ? "approved" : "rejected", Date.now(), row.id);
@@ -716,6 +808,8 @@ function broadcastPresence(userId, online) {
 
 // ===== Calls (WebRTC signaling) — الوسائط تُنقل طرف-لططف عبر DTLS-SRTP، الخادم يمرر الإشارات فقط =====
 const activeCalls = new Map(); // userId -> peerUserId
+// المرحلة 3-ت6 (تقييم): عرض المتصل المحفوظ لحل Glare — عرضا الطرفين المتزامنان
+const callOfferByCaller = new Map(); // callerId -> { to, offer, video, sas, name }
 
 // TYB-11: غرفة "user:<id>" لكل مستخدم عند الاتصال — توجيه O(1) عبر غرف Socket.IO
 // بدل مسح كل المقابس المتصلة في كل إرسال (كان O(M×N): رسائل × مقابس)
@@ -745,7 +839,7 @@ function callBusyCheck(socket, to) {
   }
   return false;
 }
-function clearCall(a, b) { activeCalls.delete(a); activeCalls.delete(b); }
+function clearCall(a, b) { activeCalls.delete(a); activeCalls.delete(b); callOfferByCaller.delete(a); callOfferByCaller.delete(b); }
 
 function checkCallRate(socket) {
   const now = Date.now();
@@ -830,7 +924,7 @@ io.on("connection", (socket) => {
 
     const saved = saveMessage({
       conversationId, userId: uid, type: type || "text",
-      ciphertext, iv, ephemeralTtl: ephemeral_ttl || 0,
+      ciphertext, iv, ephemeralTtl: (Number.isInteger(ephemeral_ttl) && ephemeral_ttl > 0) ? Math.min(ephemeral_ttl, MAX_EPHEMERAL_TTL_S) : 0,
       time, keyVersion: key_version || 1, attachmentId, localId: cleanLocalId,
     });
     metrics.inc("messages");
@@ -929,10 +1023,21 @@ io.on("connection", (socket) => {
   // ===== Call signaling =====
   socket.on("call:offer", ({ to, offer, video, sas }) => {
     if (!checkCallRate(socket)) return;
-    if (!Number.isInteger(to) || to === uid || !offer || offer.type !== "offer" || typeof offer.sdp !== "string") return;
+    if (!Number.isInteger(to) || to === uid || !offer || offer.type !== "offer" || typeof offer.sdp !== "string" || offer.sdp.length > 65536) return;
     if (!usersShareConversation(uid, to)) return socket.emit("call:error", { reason: "forbidden" });
-    if (callBusyCheck(socket, to)) return;
     if (!userOnline(to)) return socket.emit("call:error", { reason: "offline" });
+    // المرحلة 3-ت6 (تقييم): تخزين عرض المتصل الحالي أولًا — قد يكون هو الفائز في الـglare
+    callOfferByCaller.set(uid, { to, offer, video: !!video, sas: validSas(sas), name: socket.user.username });
+    // Glare — الطرفان عرضا معًا؛ الأصغر معرفًا يتنازل ويستقبل عرض الأكبر المحفوظ
+    if (activeCalls.get(uid) === to && activeCalls.get(to) === uid) {
+      const loser = Math.min(uid, to), winner = Math.max(uid, to);
+      const w = callOfferByCaller.get(winner);
+      if (!w) return socket.emit("call:error", { reason: "busy" });
+      emitToUser(loser, "call:error", { reason: "glare" });
+      emitToUser(loser, "call:incoming", { from: winner, name: w.name, offer: w.offer, video: w.video, sas: w.sas });
+      return;
+    }
+    if (callBusyCheck(socket, to)) return;
     activeCalls.set(uid, to);
     activeCalls.set(to, uid);
     emitToUser(to, "call:incoming", { from: uid, name: socket.user.username, offer, video: !!video, sas: validSas(sas) });
@@ -942,6 +1047,7 @@ io.on("connection", (socket) => {
     if (!checkCallRate(socket)) return;
     if (activeCalls.get(uid) !== to) return;
     if (!answer || answer.type !== "answer" || typeof answer.sdp !== "string") return;
+    callOfferByCaller.delete(to); // المرحلة 3-ت6: عرض المتصل لم يعد لاحقًا بعد القبول
     emitToUser(to, "call:answered", { from: uid, answer, sas: validSas(sas) });
     // مزامنة بقية نوافذ نفس المستخدم (قبلت من نافذة — أغلق الرنين في الأخرى)
     emitToUser(uid, "call:taken", { from: uid }, socket.id);
@@ -952,6 +1058,14 @@ io.on("connection", (socket) => {
     if (activeCalls.get(uid) !== to) return;
     if (!candidate || typeof candidate !== "object" || typeof candidate.candidate !== "string") return;
     emitToUser(to, "call:ice", { from: uid, candidate });
+  });
+
+  // المرحلة 3-ت6 (تقييم): إعادة تفاوض (ICE Restart) — محروسة بمكالمة نشطة وسقف SDP
+  socket.on("call:renegotiate", ({ to, offer }) => {
+    if (!checkCallRate(socket)) return;
+    if (!Number.isInteger(to) || activeCalls.get(uid) !== to) return;
+    if (!offer || offer.type !== "offer" || typeof offer.sdp !== "string" || offer.sdp.length > 65536) return;
+    emitToUser(to, "call:renegotiate", { from: uid, offer });
   });
 
   socket.on("call:reject", ({ to }) => {
@@ -1011,15 +1125,29 @@ function purgeOrphanAttachments(attachmentIds) {
   }
 }
 
-const SWEEP_MS = 10 * 60 * 1000;
-setInterval(() => {
+// المرحلة 2 (تقييم): دورة الكنس قابلة للضبط + كنس إقلاع فوري يلتقط ما انتهى أو
+// ما صار يتيمًا أثناء التوقف (كان أول كنس ينتظر 10 دقائق بعد الإقلاع)
+const SWEEP_MS = Math.max(500, Number(process.env.SWEEP_MS || 10 * 60 * 1000));
+const ORPHAN_GRACE_MS = Math.max(0, Number(process.env.ORPHAN_GRACE_MS || 24 * 3600 * 1000));
+function sweepOnce() {
   try {
-    const expired = db.prepare("SELECT attachment_id FROM messages WHERE ephemeral_ttl > 0 AND time + ephemeral_ttl * 1000 <= ?").all(Date.now());
-    db.prepare("DELETE FROM messages WHERE ephemeral_ttl > 0 AND time + ephemeral_ttl * 1000 <= ?").run(Date.now());
-    db.prepare("DELETE FROM stories WHERE expires_at <= ?").run(Date.now());
+    const now = Date.now();
+    const expired = db.prepare("SELECT attachment_id FROM messages WHERE ephemeral_ttl > 0 AND time + ephemeral_ttl * 1000 <= ?").all(now);
+    db.prepare("DELETE FROM messages WHERE ephemeral_ttl > 0 AND time + ephemeral_ttl * 1000 <= ?").run(now);
+    db.prepare("DELETE FROM stories WHERE expires_at <= ?").run(now);
+    // TYB-10 التوسعة: مرفقات لم تشير إليها أي رسالة أبدًا (انقطع الحفظ بعد الرفع)
+    // تُكنس بعد مهلة — الفهرس الجزئي idx_msg_eph يجعل مسح الزوالية رخيصًا
+    for (const a of db.prepare("SELECT a.id FROM attachments a LEFT JOIN messages m ON m.attachment_id = a.id WHERE m.id IS NULL AND a.created_at <= ?").all(now - ORPHAN_GRACE_MS)) {
+      try {
+        db.prepare("DELETE FROM attachments WHERE id = ?").run(a.id);
+        fs.promises.unlink(path.join(UPLOAD_DIR, a.id + ".bin")).catch(() => {});
+      } catch (e) { console.error("[sweep-orphan]", e.message); }
+    }
     purgeOrphanAttachments(expired.map((r) => r.attachment_id)); // TYB-10: مرفقات الزوالية الممسوحة
   } catch (e) { console.error("[sweep]", e.message); }
-}, SWEEP_MS).unref();
+}
+sweepOnce(); // كنس الإقلاع
+setInterval(sweepOnce, SWEEP_MS).unref();
 
 // إصلاح N-09 (مراجعة v2.0): إغلاق رشيق عند SIGTERM/SIGINT — يشمل إطار الوكلاء (agents.db)
 function gracefulShutdown(sig) {

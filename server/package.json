@@ -6,18 +6,18 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "backup": "node backup.js",
-    "test": "node --test agents/tests/test_end_to_end.js tests/auth.test.js tests/db.test.js tests/backup.test.js tests/stories.test.js tests/metrics.test.js tests/rtc.test.js tests/devices.test.js tests/device-keys.test.js tests/twa.test.js tests/ratchet.test.js tests/alerts.test.js tests/review-fixes.test.js tests/db-encryption.test.js tests/address.test.js tests/safety-code.test.js tests/media-e2ee.test.js tests/mfa.test.js tests/zero-metadata.test.js tests/local-rules.test.js tests/giftwrap.test.js tests/batched-push.test.js tests/encrypted-backup.test.js tests/pq.test.js tests/push-aesgcm.test.js tests/vault.test.js tests/read-sync.test.js tests/fanout-v3.test.js tests/devices-events.test.js tests/rooms.test.js tests/media-sas.test.js tests/applock.test.js tests/webxdc.test.js tests/webxdc-wire.test.js tests/backfill.test.js tests/hardening-f5f7.test.js tests/review-tyb6-12.test.js tests/google-auth.test.js tests/merchant.test.js"
+    "test": "node --test agents/tests/test_end_to_end.js tests/auth.test.js tests/db.test.js tests/backup.test.js tests/stories.test.js tests/metrics.test.js tests/rtc.test.js tests/devices.test.js tests/device-keys.test.js tests/twa.test.js tests/ratchet.test.js tests/alerts.test.js tests/review-fixes.test.js tests/db-encryption.test.js tests/address.test.js tests/safety-code.test.js tests/media-e2ee.test.js tests/mfa.test.js tests/zero-metadata.test.js tests/local-rules.test.js tests/giftwrap.test.js tests/batched-push.test.js tests/encrypted-backup.test.js tests/pq.test.js tests/push-aesgcm.test.js tests/vault.test.js tests/read-sync.test.js tests/fanout-v3.test.js tests/devices-events.test.js tests/rooms.test.js tests/media-sas.test.js tests/applock.test.js tests/webxdc.test.js tests/webxdc-wire.test.js tests/backfill.test.js tests/hardening-f5f7.test.js tests/review-tyb6-12.test.js tests/google-auth.test.js tests/merchant.test.js tests/phase23-adapted.test.js"
   },
   "engines": {
     "node": ">=22.13.0"
   },
   "dependencies": {
-    "bcryptjs": "^2.4.3",
-    "express": "^4.19.2",
-    "express-rate-limit": "^7.4.0",
-    "helmet": "^7.1.0",
+    "bcryptjs": "^3.0.2",
+    "express": "^4.21.2",
+    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.2",
-    "socket.io": "^4.7.5",
+    "socket.io": "^4.8.1",
     "web-push": "^3.6.7"
   },
   "devDependencies": {

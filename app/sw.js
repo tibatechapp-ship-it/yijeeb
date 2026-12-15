@@ -1,4 +1,4 @@
-const CACHE = "yijeeb-v13";
+const CACHE = "yijeeb-v14";
 // أصول التطبيق تُسبق التخزين عند التثبيت — TYB-7: كانت القائمة ناقصة 8 ملفات (identity،
 // media-e2ee، fanout، webxdc، vault، applock، local-rules، words-ar) وتطبيقات webxdc
 // نفسها، فكان أول تحميل أوفلاين يفشل. الطلبات ذات ?v= تُخزَّن بمفتاحها الكامل.

@@ -27,6 +27,10 @@ const securityHeaders = helmet({
       // F7-ت22: 'self' بدل 'none' — إطارات التطبيقات المصغرة نفس الأصل تُسمح،
       // والتأطير من أي أصل خارجي يبقى محجوبًا (مكافح اختطاف النقر محفوظ)
       frameAncestors: ["'self'"],
+      // المرحلة 2 (تقييم) — تعطيل صريح لترقية http→https (قيد LAN موثق):
+      // helmet يضيف upgrade-insecure-requests افتراضيًا فكان يكسر تحميل الأصول
+      // على IP محلي بلا TLS. النشر العام عبر https يبقى محفوظًا (HSTS للإنتاج).
+      upgradeInsecureRequests: null,
       // تحصين إضافي: قصر إرسال النماذج والعناوين الأساسية على الأصل نفسه
       formAction: ["'self'"],
       baseUri: ["'self'"],
@@ -68,7 +72,8 @@ function requireJson(req, res, next) {
 }
 
 function errorHandler(err, req, res, next) {
-  console.error(`[ERR] ${req.method} ${req.path}:`, err.message);
+  // المرحلة 3-ت7: سجل أخطاء JSON منظّم مع معرف الطلب — قابل للفهرسة والربط بتتبع الطلب
+  console.error(JSON.stringify({ t: new Date().toISOString(), lvl: "error", req: req.id || "-", m: req.method, p: req.path, err: err.message }));
   if (res.headersSent) return next(err);
   res.status(err.status || 500).json({
     error: process.env.NODE_ENV === "production" ? "server error" : err.message,

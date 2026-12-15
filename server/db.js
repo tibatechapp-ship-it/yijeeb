@@ -83,7 +83,7 @@ CREATE TABLE IF NOT EXISTS group_keys (
 CREATE TABLE IF NOT EXISTS attachments (
   id TEXT PRIMARY KEY,
   conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-  uploader_id INTEGER NOT NULL REFERENCES users(id) ON DELETE SET NULL,
+  uploader_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
   size_bytes INTEGER NOT NULL,
   created_at INTEGER NOT NULL
 );
@@ -312,6 +312,37 @@ const MIGRATIONS = [
       `);
     },
   },
+  {
+    v: 4,
+    // المرحلة 2 (تقييم الحزمة المرفوعة) — المتبقي الحقيقي من P2-1:
+    // attachments.uploader_id كان NOT NULL + ON DELETE SET NULL — تناقض يجعل حذف
+    // مستخدم رفع مرفقات يفشل بقيد بنيويًا. uploader_id لا يدخل في فك أي محتوى
+    // (الملفات معتمة) فالسماح بـ NULL آمن؛ ومع SET NULL يبقى الملف متاحًا للمحادثة
+    // بعد حذف الرافع. وsender_id تُترك RESTRICT صريحًا عمدًا (قرار WS-X الموثق:
+    // حذف المرسل يُرفض بدل إخفاء الهوية خلف NULL).
+    // + فهرس جزئي للاستعلام الدوري للكنس (كان مسحًا كاملًا للجدول كل 10 دقائق).
+    up(db) {
+      const row = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='attachments'").get();
+      if (row && row.sql && row.sql.includes("uploader_id INTEGER NOT NULL REFERENCES users(id) ON DELETE SET NULL")) {
+        db.exec(`
+          CREATE TABLE attachments_v4 (
+            id TEXT PRIMARY KEY,
+            conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+            uploader_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            size_bytes INTEGER NOT NULL,
+            created_at INTEGER NOT NULL
+          );
+          INSERT INTO attachments_v4 (id, conversation_id, uploader_id, size_bytes, created_at)
+            SELECT id, conversation_id, uploader_id, size_bytes, created_at FROM attachments;
+          DROP TABLE attachments;
+          ALTER TABLE attachments_v4 RENAME TO attachments;
+          CREATE INDEX IF NOT EXISTS idx_att_conv ON attachments(conversation_id);
+        `);
+        console.log("[db] attachments.uploader_id -> nullable (ON DELETE SET NULL أصبح سليمًا)");
+      }
+      db.exec("CREATE INDEX IF NOT EXISTS idx_msg_eph ON messages(ephemeral_ttl) WHERE ephemeral_ttl > 0");
+    },
+  },
 ];
 
 function runMigrations() {
@@ -468,6 +499,14 @@ const stmts = {
   removeMember: db.prepare(`DELETE FROM conversation_members WHERE conversation_id = ? AND user_id = ?`),
   isMember: db.prepare(`SELECT 1 FROM conversation_members WHERE conversation_id = ? AND user_id = ?`),
   memberRole: db.prepare(`SELECT role FROM conversation_members WHERE conversation_id = ? AND user_id = ?`),
+  // المرحلة 3 (تقييم) — إدارة المجموعات: أدوار + مغادرة + تنظيف آخر عضو
+  setMemberRole: db.prepare(`UPDATE conversation_members SET role = ? WHERE conversation_id = ? AND user_id = ?`),
+  firstAdminOrMember: db.prepare(`SELECT user_id FROM conversation_members WHERE conversation_id = ? AND user_id != ? ORDER BY (role = 'admin') DESC, joined_at ASC LIMIT 1`),
+  deleteConv: db.prepare(`DELETE FROM conversations WHERE id = ?`),
+  countMembers: db.prepare(`SELECT COUNT(*) c FROM conversation_members WHERE conversation_id = ?`),
+  convAttachmentIds: db.prepare(`SELECT id FROM attachments WHERE conversation_id = ?`),
+  // المرحلة 2 (تقييم) — حصة التخزين لكل مستخدم
+  userUsage: db.prepare(`SELECT COALESCE(SUM(size_bytes), 0) AS used FROM attachments WHERE uploader_id = ?`),
   // قائمة المحادثات مع عدّاد غير المقروء + آخر نشاط + بيانات الطرف في DM
   convList: db.prepare(`
     SELECT c.id, c.type, c.name, c.owner_id AS ownerId, c.created_at AS createdAt, c.current_key_version AS keyVersion,

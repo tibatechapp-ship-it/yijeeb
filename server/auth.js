@@ -271,6 +271,11 @@ router.get("/users/by-address/:address", authRequired, (req, res) => {
   res.json({ user: { id: u.id, username: u.username, public_key: u.public_key, address: u.address } });
 });
 
+// المرحلة 3 (تقييم) — بث لحظي عند تبديل هوية E2EE: الخادم يعرّف مستمعًا يُشعر
+// المحادثات المشتركة بـ peer-key:changed — تكميل لكشف WS-X الذي كان عند فتح المحادثة فقط
+let onPublicKeyChanged = null;
+function setOnPublicKeyChanged(fn) { onPublicKeyChanged = fn; }
+
 router.post("/update-public-key", authRequired, async (req, res) => {
   const { publicKey, oldPassword } = req.body || {};
   if (typeof publicKey !== "string" || publicKey.length < 80) return res.status(400).json({ error: "invalid" });
@@ -290,6 +295,7 @@ router.post("/update-public-key", authRequired, async (req, res) => {
   // WS-3.2b: هوية جديدة = كل تغليفات الأجهزة القديمة تغلّف مفتاحًا ملغى — تُحذف
   // وسيعيد كل جهاز يملك الهوية الجديدة تغليفها عند أول مزامنة
   stmts.deleteDeviceKeyWrapsForUser.run(req.user.id);
+  if (onPublicKeyChanged) onPublicKeyChanged(req.user.id);
   res.json({ ok: true, relogin: true, address });
 });
 
@@ -467,7 +473,7 @@ router.delete("/key-backup", authRequired, (req, res) => {
 });
 
 module.exports = {
-  router, verifyToken, JWT_SECRET, authRequired, sessionValid, generateTotpCode, resolveDevice,
+  router, verifyToken, JWT_SECRET, authRequired, sessionValid, generateTotpCode, resolveDevice, setOnPublicKeyChanged,
   // G-1: مساعدات مسار جوجل (server/google.js) — نفس دلالات الدخول والجلسات
   createSession, signToken, publicUser, verifySecondFactor, USERNAME_RE,
 };

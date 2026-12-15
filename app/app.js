@@ -1249,21 +1249,95 @@ function connectSocket() {
     }
   });
 
-  state.socket.on("group-key:updated", async ({ by }) => {
+  state.socket.on("group-key:updated", async ({ by, conversationId, forYou }) => {
+    // المرحلة 3 (تقييم): علاج حي موجّه — مشرف لفّ المفتاح الحالي ليّ أنا تحديدًا
+    if (forYou) {
+      if (state.activeConv && state.activeConv.id === conversationId) {
+        state.activeKey = null;
+        await ensureGroupKey(state.activeConv);
+      }
+      return;
+    }
     if (!state.activeConv || by === state.user.id) return;
     state.activeKey = null;
     await ensureGroupKey(state.activeConv);
+  });
+
+  // المرحلة 3 (تقييم): عضوية حيّة — انضمام/إزالة/أدوار + علاج وتدوير المفاتيح بأفضل جهد
+  state.socket.on("member:added", async ({ conversationId, userId }) => {
+    if (userId === state.user.id) {
+      state.socket.emit("join", { conversationId });
+      await loadConversations();
+      return;
+    }
+    // مشرف متصل يلفّ المفتاح الحالي للعضو الجديد فورًا (for-member)
+    if (!state.activeConv || state.activeConv.id !== conversationId || !state.activeKey || state.activeConv.type === "dm") return;
+    try {
+      const { members } = await api(`/api/conversations/${conversationId}/members`);
+      const me = members.find((m) => m.id === state.user.id);
+      const target = members.find((m) => m.id === userId);
+      if (!me || !["owner", "admin"].includes(me.role) || !target || !target.public_key) return;
+      const st = await api(`/api/conversations/${conversationId}/key-state`);
+      if (st.mine !== st.current) return;
+      const w = await YijCrypto.wrapGroupKeyForMember(state.activeKey, state.myKeys.privateKey, target.public_key);
+      await api(`/api/conversations/${conversationId}/group-key/for-member`, { method: "POST", body: JSON.stringify({ userId, ...w }) });
+    } catch { /* العلاج اختياري — من فاته سيعالج عند الفتح */ }
+  });
+  state.socket.on("member:removed", async ({ conversationId, userId }) => {
+    if (userId === state.user.id) { // أُزلت — لن تصلني مفاتيح جديدة بعد الآن
+      await loadConversations();
+      if (state.activeConv && state.activeConv.id === conversationId) { $("back").click(); flashStatus(t("removedFromGroup")); }
+      return;
+    }
+    // تدوير فوري من مشرف متصل (أفضل جهد — 409 إن سبقني مشرف آخر فنعيد الجلب)
+    if (!state.activeConv || state.activeConv.id !== conversationId || !state.activeKey || state.activeConv.type === "dm") return;
+    try {
+      const { members } = await api(`/api/conversations/${conversationId}/members`);
+      const me = members.find((m) => m.id === state.user.id);
+      if (!me || !["owner", "admin"].includes(me.role)) return;
+      const st = await api(`/api/conversations/${conversationId}/key-state`);
+      const newKey = await YijCrypto.generateGroupKey();
+      const entries = [];
+      for (const m of members) {
+        if (!m.public_key) continue;
+        const w = await YijCrypto.wrapGroupKeyForMember(newKey, state.myKeys.privateKey, m.public_key);
+        entries.push({ userId: m.id, ...w });
+      }
+      const v = st.current + 1;
+      await api(`/api/conversations/${conversationId}/group-key/bulk`, { method: "POST", body: JSON.stringify({ entries, key_version: v }) });
+      state.activeKey = newKey; state.activeKeyVersion = v;
+    } catch { try { state.activeKey = null; await ensureGroupKey(state.activeConv); } catch { /* سبقنا مشرف آخر */ } }
+  });
+  state.socket.on("member:role", async ({ userId, role }) => {
+    if (userId === state.user.id) {
+      await loadConversations();
+      flashStatus(t(role === "admin" ? "nowAdmin" : "nowMember"));
+    }
+  });
+  // المرحلة 3-ت3 (تقييم): تبديل هوية الطرف لحظيًا — تكميل لكشف WS-X عند الفتح
+  state.socket.on("peer-key:changed", async ({ userId }) => {
+    try {
+      const c = state.convs.find((x) => x.type === "dm" && x.peerId === userId);
+      if (c) localStorage.removeItem("yijeeb-pk-" + c.id); // إعادة مسح TOFU عند الفتح التالي
+    } catch { /* تخزين اختياري */ }
+    await loadConversations();
+    if (state.activeConv && state.activeConv.type === "dm" && state.activeConv.peerId === userId) {
+      alert(t("keyChanged"));
+      $("back").click();
+    }
   });
 
   // ===== Calls signaling =====
   state.socket.on("call:incoming", onIncomingCall);
   state.socket.on("call:answered", onCallAnswered);
   state.socket.on("call:ice", onCallIce);
+  state.socket.on("call:renegotiate", onCallRenegotiate); // المرحلة 3-ت6: إعادة تفاوض محروسة
   state.socket.on("call:rejected", () => { endCallLocal(); flashStatus(t("callRejected")); });
   state.socket.on("call:cancelled", () => { if (call.role === "callee") { endCallLocal(); flashStatus(t("callEnded")); } });
   state.socket.on("call:ended", () => { endCallLocal(); flashStatus(t("callEnded")); });
   state.socket.on("call:taken", () => { if (call.role === "callee" && !call.accepted) endCallLocal(); });
   state.socket.on("call:error", ({ reason }) => {
+    if (reason === "glare") { endCallLocal(); return; } // المرحلة 3-ت6: تنازل صامت — عرض الفائز يرنّ تاليًا
     const wasActive = !!call.pc;
     endCallLocal();
     if (!wasActive) return;
@@ -1759,6 +1833,7 @@ async function openConversation(conv) {
   state.socket.emit("join", { conversationId: conv.id });
 
   if (conv.type === "dm") {
+    $("manage-group").classList.add("hidden");
     updateDmStatus();
     if (conv.peerPublicKey) {
       state.activeKey = await YijCrypto.deriveShared(state.myKeys.privateKey, conv.peerPublicKey);
@@ -1786,7 +1861,11 @@ async function openConversation(conv) {
       const { members } = await api(`/api/conversations/${conv.id}/members`);
       state.membersMap[conv.id] = {};
       for (const u of members || []) state.membersMap[conv.id][u.id] = u.username;
-    } catch { state.membersMap[conv.id] = {}; }
+      // المرحلة 3 (تقييم): زر الإدارة للمشرف/المالك + علاج مفاتيح متأخرين
+      const meAdmin = (members || []).find((m) => m.id === state.user.id);
+      $("manage-group").classList.toggle("hidden", !(meAdmin && ["owner", "admin"].includes(meAdmin.role)));
+      healGroupKeys(conv).catch(() => {});
+    } catch { state.membersMap[conv.id] = {}; $("manage-group").classList.add("hidden"); }
   }
 
   const data = await api(`/api/conversations/${conv.id}/messages`);
@@ -2398,6 +2477,86 @@ $("rotate-key").addEventListener("click", async () => {
   } catch (e) { alert("✗ " + e.message); }
 });
 
+// ===== المرحلة 3 (تقييم): إدارة المجموعة — أدوار/إزالة/مغادرة + علاج المفاتيح =====
+async function healGroupKeys(conv) {
+  if (!state.activeKey || !conv || conv.type === "dm") return;
+  try {
+    const { members } = await api(`/api/conversations/${conv.id}/members`);
+    const me = members.find((m) => m.id === state.user.id);
+    if (!me || !["owner", "admin"].includes(me.role)) return;
+    const st = await api(`/api/conversations/${conv.id}/key-state`);
+    if (st.mine !== st.current) return;
+    for (const m of members) {
+      if (m.id === state.user.id || !m.public_key) continue;
+      try {
+        const w = await YijCrypto.wrapGroupKeyForMember(state.activeKey, state.myKeys.privateKey, m.public_key);
+        await api(`/api/conversations/${conv.id}/group-key/for-member`, { method: "POST", body: JSON.stringify({ userId: m.id, ...w }) });
+      } catch { /* 409 = عنده الإصدار الحالي — سليم */ }
+    }
+  } catch { /* العلاج أفضل جهد */ }
+}
+async function renderManageModal() {
+  const list = $("manage-members");
+  list.innerHTML = "";
+  let members = [];
+  try { ({ members } = await api(`/api/conversations/${state.activeConv.id}/members`)); } catch { return; }
+  const me = members.find((m) => m.id === state.user.id);
+  const iOwner = !!me && me.role === "owner";
+  for (const m of members) {
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;align-items:center;gap:8px;padding:6px 0;";
+    const name = document.createElement("b");
+    name.textContent = m.username + (m.id === state.user.id ? " (" + t("you") + ")" : "");
+    name.style.flex = "1";
+    const role = document.createElement("small");
+    role.textContent = m.role === "owner" ? t("roleOwner") : m.role === "admin" ? t("roleAdmin") : t("roleMember");
+    row.append(name, role);
+    if (m.id !== state.user.id && m.role !== "owner") {
+      if (iOwner) {
+        const rb = document.createElement("button");
+        rb.className = "ghost";
+        rb.textContent = m.role === "admin" ? t("demoteMember") : t("promoteAdmin");
+        rb.onclick = async () => {
+          try {
+            await api(`/api/conversations/${state.activeConv.id}/members/${m.id}/role`, { method: "PATCH", body: JSON.stringify({ role: m.role === "admin" ? "member" : "admin" }) });
+            renderManageModal();
+          } catch (e) { alert("✗ " + e.message); }
+        };
+        row.appendChild(rb);
+      }
+      if (iOwner || m.role === "member") {
+        const xb = document.createElement("button");
+        xb.className = "ghost";
+        xb.textContent = "✕";
+        xb.title = t("removeMember");
+        xb.onclick = async () => {
+          if (!confirm(t("confirmRemoveMember"))) return;
+          try {
+            await api(`/api/conversations/${state.activeConv.id}/members/${m.id}`, { method: "DELETE" });
+            renderManageModal();
+          } catch (e) { alert("✗ " + e.message); }
+        };
+        row.appendChild(xb);
+      }
+    }
+    list.appendChild(row);
+  }
+}
+$("manage-group").addEventListener("click", async () => {
+  if (!state.activeConv || state.activeConv.type === "dm") return;
+  await renderManageModal();
+  $("manage-modal").classList.remove("hidden");
+});
+$("close-manage").addEventListener("click", () => $("manage-modal").classList.add("hidden"));
+$("leave-group").addEventListener("click", async () => {
+  if (!state.activeConv || !confirm(t("confirmLeave"))) return;
+  try {
+    await api(`/api/conversations/${state.activeConv.id}/leave`, { method: "POST" });
+    $("manage-modal").classList.add("hidden");
+    $("back").click();
+  } catch (e) { alert("✗ " + e.message); }
+});
+
 // ===== STORIES (G-2: نافذة الحالات — كانت نافذة منبثقة) =====
 // H-04 الجذري: القصة مشفرة بمفتاح عشوائي ويُغلَّف لكل مستلم (المؤلف + دائرة المشتركين)
 async function openStories() {
@@ -2917,7 +3076,7 @@ async function getIceServers() {
   return rtcConfig;
 }
 const call = { pc: null, role: null, peerId: 0, video: false, local: null, pendingOffer: null,
-  ringT: null, audioCtx: null, durT: null, timeout: null, accepted: false, connected: false, remoteSASfp: null };
+  ringT: null, audioCtx: null, durT: null, timeout: null, accepted: false, connected: false, remoteSASfp: null, restarted: false };
 // F4-ت28: إبقاء الشاشة مضاءة أثناء المكالمة (Screen Wake Lock API)
 let wakeLockSentinel = null;
 async function acquireWakeLock() {
@@ -2943,11 +3102,21 @@ function showCallUI(mode, name, statusKey) {
   $("call-cam").classList.toggle("hidden", !call.video || mode === "incoming");
 }
 
+// المرحلة 3-ت6 (تقييم): تسخين AudioContext بإيماءة أولى — الرنين يعمل فورًا
+// على متصفحات سياسة التشغيل التلقائي بدل إنشاء سياق معلّق لحظة الرنين
+let ringCtx = null;
+function ensureRingCtx() {
+  if (!ringCtx) { try { ringCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch { ringCtx = null; } }
+  if (ringCtx && ringCtx.state === "suspended") ringCtx.resume().catch(() => {});
+  return ringCtx;
+}
+document.addEventListener("pointerdown", () => ensureRingCtx(), { once: true, passive: true });
+
 function startRing(mode) {
   stopRing();
   try {
-    call.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    if (call.audioCtx.state === "suspended") call.audioCtx.resume().catch(() => {});
+    call.audioCtx = ensureRingCtx();
+    if (!call.audioCtx) return;
     const beep = (freq, dur, at) => {
       const o = call.audioCtx.createOscillator(), g = call.audioCtx.createGain();
       o.type = "sine"; o.frequency.value = freq;
@@ -2968,7 +3137,7 @@ function startRing(mode) {
 }
 function stopRing() {
   clearInterval(call.ringT); call.ringT = null;
-  if (call.audioCtx) { try { call.audioCtx.close(); } catch {} call.audioCtx = null; }
+  call.audioCtx = null; // السياق يبقى مُسخّنًا عالميًا — لا نغلقه حتى يرن التالي فورًا
 }
 
 function showLocalPip() {
@@ -2993,7 +3162,21 @@ function newPC(iceServers) {
   };
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === "connected") onCallConnected();
-    else if (pc.connectionState === "failed") { endCallLocal(); flashStatus(t("callFailed")); }
+    else if (pc.connectionState === "failed") {
+      // المرحلة 3-ت6 (تقييم): ICE Restart قبل التخلي — المتصل يعيد التفاوض مرة، والمستقبِل ينتظر
+      if (!call.restarted && call.connected && call.role === "caller") {
+        call.restarted = true;
+        try {
+          pc.restartIce();
+          pc.createOffer({ iceRestart: true }).then(async (o) => {
+            await pc.setLocalDescription(o);
+            state.socket.emit("call:renegotiate", { to: call.peerId, offer: pc.localDescription });
+          }).catch(() => { endCallLocal(); flashStatus(t("callFailed")); });
+        } catch { endCallLocal(); flashStatus(t("callFailed")); }
+      } else {
+        endCallLocal(); flashStatus(t("callFailed"));
+      }
+    }
   };
   return pc;
 }
@@ -3090,6 +3273,17 @@ async function onCallIce({ from, candidate }) {
   try { await call.pc.addIceCandidate(candidate); } catch {}
 }
 
+// المرحلة 3-ت6 (تقييم): استقبال إعادة التفاوض — جواب فوري على نفس الـpc الحي
+async function onCallRenegotiate({ from, offer }) {
+  if (call.peerId !== from || !call.pc || !call.connected) return;
+  try {
+    await call.pc.setRemoteDescription(offer);
+    const answer = await call.pc.createAnswer();
+    await call.pc.setLocalDescription(answer);
+    state.socket.emit("call:answer", { to: call.peerId, answer: call.pc.localDescription, sas: mediaSAS && mediaSAS.fp });
+  } catch { endCallLocal(); flashStatus(t("callFailed")); }
+}
+
 function onCallConnected() {
   if (!call.pc || call.connected) return;
   call.connected = true;
@@ -3144,7 +3338,7 @@ function resetCall() {
   if (call.local) call.local.getTracks().forEach((tr) => tr.stop());
   if (call.pc) { try { call.pc.close(); } catch {} }
   call.pc = null; call.role = null; call.peerId = 0; call.video = false;
-  call.local = null; call.pendingOffer = null; call.accepted = false; call.connected = false;
+  call.local = null; call.pendingOffer = null; call.accepted = false; call.connected = false; call.restarted = false;
   mediaE2EE = null; // التقنية 4: تفريغ مفاتيح الوسائط عند الإنهاء
   mediaSAS = null; call.remoteSASfp = null; // ت21: تفريغ رمز التحقق وبصمة الطرف
   $("call-sas").classList.add("hidden");
