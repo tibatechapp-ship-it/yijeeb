@@ -245,7 +245,19 @@ window.I18N = {
     orderSendNudge: "أرسل تذكيرًا", orderNudgeText: "متابعة لطلبك: استلمناه وبدأنا العمل عليه — سنخبرك فور أي تحديث.",
     mDashTitle: "لوحة التاجر", mDashHint: "تُحسب محليًا على جهازك من رسائلك المفكوكة — الخادم لا يرى شيئًا.",
     mDashOrders: "طلبات اليوم", mDashUnanswered: "غير مُجابة", mDashAvg: "متوسط أول رد", mDashDone: "سُلّمت اليوم",
-    mDashFollow: "تحتاج متابعة", mDashNone: "لا شيء متأخر — عمل ممتاز.", mDashOpen: "فتح المحادثة"
+    mDashFollow: "تحتاج متابعة", mDashNone: "لا شيء متأخر — عمل ممتاز.", mDashOpen: "فتح المحادثة",
+    // الجولة الثالثة: ن6 مرشحات ومثبتات · ن8 تفريغ صوتي محلي · ن9 بحث شامل (ن7 تفاعلات برموز بلا نص)
+    filterAll: "الكل", filterUnread: "غير مقروء", filterGroups: "مجموعات", filterPinned: "مثبت",
+    pinConv: "تثبيت المحادثة", unpinConv: "إلغاء التثبيت",
+    noPinned: "لا محادثات مثبتة — اضغط بالزر الأيمن (أو ضغطة طويلة) على أي محادثة لتثبيتها",
+    noUnread: "كل شيء مقروء — أحسنت",
+    trBtn: "تفريغ نصي (على الجهاز)",
+    trManualPrompt: "اكتب ما تسمعه من الرسالة الصوتية — يُحفظ على جهازك فقط ولا يخرج منه:",
+    trEmpty: "أدخل نصًا أو ألغِ",
+    gSearchBtn: "بحث شامل", gSearchTitle: "بحث شامل في كل المحادثات",
+    gSearchPh: "ابحث في النص والصوت المفكوك…",
+    gSearchHint: "ابحث في النص والصوت المفكوك وأسماء الملفات عبر كل المحادثات — الفهرس على جهازك حصرًا ولا يخرج منه.",
+    gSearchEmpty: "لا نتائج — جرّب كلمة أخرى"
   },
   en: {
     appName: "Yijeeb",
@@ -493,7 +505,19 @@ window.I18N = {
     orderSendNudge: "Send a nudge", orderNudgeText: "Following up on your order: we received it and started working on it — we will update you shortly.",
     mDashTitle: "Merchant dashboard", mDashHint: "Computed locally on your device from your decrypted messages — the server sees nothing.",
     mDashOrders: "Orders today", mDashUnanswered: "Unanswered", mDashAvg: "Avg. first reply", mDashDone: "Delivered today",
-    mDashFollow: "Needs follow-up", mDashNone: "Nothing overdue — great job.", mDashOpen: "Open chat"
+    mDashFollow: "Needs follow-up", mDashNone: "Nothing overdue — great job.", mDashOpen: "Open chat",
+    // Round three: N6 filters & pins · N8 on-device voice transcripts · N9 global search (N7 reactions are emoji-only)
+    filterAll: "All", filterUnread: "Unread", filterGroups: "Groups", filterPinned: "Pinned",
+    pinConv: "Pin conversation", unpinConv: "Unpin",
+    noPinned: "No pinned conversations — right-click (or long-press) any conversation to pin it",
+    noUnread: "Everything is read — nice",
+    trBtn: "Transcribe (on device)",
+    trManualPrompt: "Type what you hear from the voice message — saved on your device only, never leaves it:",
+    trEmpty: "Enter text or cancel",
+    gSearchBtn: "Global search", gSearchTitle: "Global search across all chats",
+    gSearchPh: "Search text, transcribed voice and files…",
+    gSearchHint: "Search text, on-device voice transcripts and file names across all chats — the index lives on your device only.",
+    gSearchEmpty: "No results — try another word"
   },
   fr: {
     appName: "Yijeeb",
@@ -741,7 +765,19 @@ window.I18N = {
     orderSendNudge: "Envoyer un rappel", orderNudgeText: "Suivi de votre commande : nous l'avons reçue et avons commencé à la préparer — nous vous informerons bientôt.",
     mDashTitle: "Tableau de bord marchand", mDashHint: "Calculé localement sur votre appareil à partir de vos messages déchiffrés — le serveur ne voit rien.",
     mDashOrders: "Commandes du jour", mDashUnanswered: "Sans réponse", mDashAvg: "Première réponse moy.", mDashDone: "Livré aujourd'hui",
-    mDashFollow: "À suivre", mDashNone: "Rien en retard — beau travail.", mDashOpen: "Ouvrir la discussion"
+    mDashFollow: "À suivre", mDashNone: "Rien en retard — beau travail.", mDashOpen: "Ouvrir la discussion",
+    // Troisième vague : N6 filtres et épingles · N8 transcription vocale locale · N9 recherche globale (N7 réactions en émojis)
+    filterAll: "Tout", filterUnread: "Non lus", filterGroups: "Groupes", filterPinned: "Épinglées",
+    pinConv: "Épingler la discussion", unpinConv: "Désépingler",
+    noPinned: "Aucune discussion épinglée — clic droit (ou appui long) sur une discussion pour l'épingler",
+    noUnread: "Tout est lu — bravo",
+    trBtn: "Transcrire (sur l'appareil)",
+    trManualPrompt: "Écrivez ce que vous entendez du message vocal — enregistré sur votre appareil uniquement :",
+    trEmpty: "Saisissez du texte ou annulez",
+    gSearchBtn: "Recherche globale", gSearchTitle: "Recherche globale dans toutes les discussions",
+    gSearchPh: "Chercher dans le texte, la voix transcrite et les fichiers…",
+    gSearchHint: "Cherchez dans le texte, les transcriptions vocales locales et les noms de fichiers dans toutes les discussions — l'index reste sur votre appareil.",
+    gSearchEmpty: "Aucun résultat — essayez un autre mot"
   },
 };
 

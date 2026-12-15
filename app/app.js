@@ -19,6 +19,9 @@ const state = {
 // F5-ت9-ب: كياش تغليفات الأجهزة — أجهزتي (لكل جلسة) وأجهزة الطرف (لكل DM)
 state.ownDevKeys = null;
 state.peerDevKeys = {};
+// N6: مرشح القائمة النشط + المثبتات المحلية (خريطة {convId: ts} على الجهاز حصرًا)
+state.listFilter = "all";
+state.pins = {};
 // WS-X: بدل كشف window.state الكامل — واجهة قراءة فقط بحقول مسموحة تحديدًا.
 // الوحدات الأولى-party (assistant/agents) بحاجة فعلية إلى مفاتيح التشفير لتشفير
 // المسودة من الجهاز؛ التوكن مستبعد صراحة من الواجهة (مصدره localStorage فقط)،
@@ -757,6 +760,9 @@ async function enterApp() {
   // N2/N3/N4: سجل التاجر المحلي — يُحمّل بعد معرفة الهوية، والفحص الدوري للتذكير كل دقيقة
   mLedgerLoad();
   mCatalogLoad(); // N1: الكتالوج المحلي — نفس دورة السجل
+  pinsLoad(); // N6: المثبتات المحلية
+  reactLoad(); // N7: سجل التفاعلات المحلي
+  trLoad(); gidxLoad(); // N8/N9: التفريغ والفهرس الموحد
   if (!merchantTimerStarted) {
     merchantTimerStarted = true;
     merchantTimerHandle = setInterval(updateOrderRemindBar, 60 * 1000);
@@ -1503,17 +1509,73 @@ function buildConvRow(c) {
   }
   body.append(top, bottom);
   el.appendChild(body);
+  // N6: علامة التثبيت + قائمة سياق للتثبيت — محلي خالص، لا يصل الخادم أبدًا
+  if (state.pins[String(c.id)] != null) {
+    const pin = document.createElement("span");
+    pin.className = "pin-tag";
+    pin.textContent = "📌";
+    el.appendChild(pin);
+  }
+  el.addEventListener("contextmenu", (e) => { e.preventDefault(); showConvMenu(c, el); });
   el.addEventListener("click", () => openConversation(c));
   return el;
+}
+
+// N6: قائمة سياق صف المحادثة — تثبيت/إلغاء تثبيت (النمط نفسه لقوائم الرسائل)
+function showConvMenu(c, anchorEl) {
+  document.querySelectorAll(".msg-menu").forEach((e) => e.remove());
+  const menu = document.createElement("div"); menu.className = "msg-menu";
+  const isPinned = state.pins[String(c.id)] != null;
+  const btn = document.createElement("button");
+  btn.textContent = (isPinned ? "📌 " : "📍 ") + t(isPinned ? "unpinConv" : "pinConv");
+  btn.addEventListener("click", () => {
+    menu.remove();
+    if (typeof YijListFilters === "undefined") return;
+    const r = YijListFilters.togglePin(state.pins, c.id, Date.now());
+    state.pins = r.pins;
+    pinsSave();
+    renderList();
+  });
+  menu.appendChild(btn);
+  placeMenu(menu, anchorEl);
+}
+
+// N6: رقائق المرشحات + زر البحث الشامل (ن9) — فوق القائمة، كلها محلية
+const FILTER_I18N = { all: "filterAll", unread: "filterUnread", groups: "filterGroups", pinned: "filterPinned" };
+function renderConvFilters() {
+  const bar = $("conv-filters");
+  if (!bar) return;
+  bar.innerHTML = "";
+  if (typeof YijListFilters === "undefined") return;
+  const counts = YijListFilters.filterCounts(state.convs, state.pins, state.activeConv ? state.activeConv.id : null);
+  for (const f of YijListFilters.LIST_FILTERS) {
+    const chip = document.createElement("button");
+    chip.className = "f-chip" + (state.listFilter === f ? " active" : "");
+    chip.textContent = t(FILTER_I18N[f] || f) + (counts[f] ? " " + counts[f] : "");
+    chip.addEventListener("click", () => { state.listFilter = f; renderList(); });
+    bar.appendChild(chip);
+  }
+  const sb = document.createElement("button");
+  sb.className = "f-chip f-gsearch";
+  sb.textContent = "🔍 " + t("gSearchBtn");
+  sb.addEventListener("click", () => openGSearch());
+  bar.appendChild(sb);
 }
 
 function renderList() {
   const list = $("list");
   list.innerHTML = "";
-  if (!state.convs.length) {
-    list.innerHTML = `<p class="empty">${t("emptyConvs")}</p>`;
+  renderConvFilters();
+  // N6: المرشح والمثبتات أولًا — القائمة تعرض ما يراه المستخدم فعلًا
+  const shown = (typeof YijListFilters !== "undefined")
+    ? YijListFilters.applyFilter(state.convs, state.listFilter, state.pins, state.activeConv ? state.activeConv.id : null)
+    : state.convs;
+  if (!shown.length) {
+    const emptyKey = state.listFilter === "pinned" ? "noPinned"
+      : state.listFilter === "unread" ? "noUnread" : "emptyConvs";
+    list.innerHTML = `<p class="empty">${t(emptyKey)}</p>`;
   } else {
-    for (const c of state.convs) list.appendChild(buildConvRow(c));
+    for (const c of shown) list.appendChild(buildConvRow(c));
   }
   // G-2: شارة غير المقروء الإجمالية على نافذة دردشة
   const tb = $("tab-chats-badge");
@@ -1536,6 +1598,9 @@ function showTab(name) {
   for (const n of TAB_VIEWS) {
     if (map[n]) map[n].classList.toggle("hidden", n !== name);
   }
+  // N6: رقائق المرشحات والبحث الشامل — نافذة الدردشة فقط
+  const cf = $("conv-filters");
+  if (cf) cf.classList.toggle("hidden", name !== "chats");
   document.querySelectorAll("#tabbar .tabbtn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   if (name === "groups") renderGroups();
   if (name === "stories") openStories();
@@ -1680,6 +1745,233 @@ function mCatalogSave() {
     localStorage.setItem(mCatalogKey(), JSON.stringify(mCatalog));
   } catch { /* اختياري — لا يمنع الإرسال */ }
 }
+
+/* ================== الجولة الثالثة: ن6 مرشحات ومثبتات · ن7 تفاعلات · ن8 تفريغ صوتي محلي · ن9 بحث موحد ==================
+   القاعدة الذهبية نفسها: كل شيء محلي على الجهاز أو داخل الحاوية المشفرة {k} — لا نوع خادمي
+   جديد ولا مسار إضافي، والخادم يبقى أعمى في كل خطوة (صفر ميتاداتا حتى في الطبقة اليومية). */
+
+// N6: المثبتات — خريطة {convId: ts} بمفتاح لكل مستخدم (نمط سقوف الرتشة)
+function pinsKey() {
+  return "yijeeb_pins_" + (state.user ? state.user.id : "x");
+}
+function pinsLoad() {
+  try {
+    const v = JSON.parse(localStorage.getItem(pinsKey()) || "{}");
+    if (v && typeof v === "object" && !Array.isArray(v)) state.pins = v;
+    if (typeof YijListFilters !== "undefined") YijListFilters.trimPins(state.pins);
+  } catch { state.pins = {}; }
+}
+function pinsSave() {
+  try {
+    if (typeof YijListFilters !== "undefined") YijListFilters.trimPins(state.pins);
+    localStorage.setItem(pinsKey(), JSON.stringify(state.pins));
+  } catch { /* اختياري */ }
+}
+
+// N7: سجل التفاعلات المحلي {convId:{msgs,seen}} — تخطيط برid رسالة التفاعل فإعادة التغذية إسناد
+let reactStore = {};
+let reactReady = false;
+function reactKey() {
+  return "yijeeb_react_" + (state.user ? state.user.id : "x");
+}
+function reactLoad() {
+  if (typeof YijReactions === "undefined") return;
+  try {
+    const v = JSON.parse(localStorage.getItem(reactKey()) || "{}");
+    if (v && typeof v === "object" && !Array.isArray(v)) reactStore = v;
+  } catch { reactStore = {}; }
+  reactReady = true;
+}
+function reactSave() {
+  try {
+    if (typeof YijReactions !== "undefined") YijReactions.trimReactions(reactStore);
+    localStorage.setItem(reactKey(), JSON.stringify(reactStore));
+  } catch { /* اختياري */ }
+}
+// N7: إرسال تفاعل — حمولة {k:"react"} داخل الحاوية المشفرة، النوع الخارجي يبقى نصًا ثابتًا
+async function sendReaction(mid, emoji) {
+  if (!state.activeKey || !state.activeConv) return alert(t("keyNotReady"));
+  const env = (typeof YijReactions !== "undefined") ? YijReactions.reactEnv(mid, emoji, state.user.id) : null;
+  if (!env) return;
+  env.f = state.user.id;
+  const { ciphertext, iv } = await sealEnvelope(env);
+  const wire = {
+    localId: newLocalId(),
+    ciphertext, iv, type: "text", // الخادم لا يميز التفاعلات — صفر ميتاداتا
+    ts: YijCrypto.obfuscateTs(Date.now()),
+    key_version: state.activeConv.type === "dm" ? 1 : (state.activeKeyVersion || 1),
+  };
+  if (state.activeConv.token) wire.tk = state.activeConv.token;
+  else wire.conversationId = state.activeConv.id;
+  await emitWithOutbox(wire);
+}
+// N7: تغذية السجل من مظروف تفاعل وارد — ثم تحديث رقائق الرسالة الهدف إن ظاهرة
+function reactFeed(m, env) {
+  if (!reactReady || typeof YijReactions === "undefined") return;
+  const v = YijReactions.isReactEnv(env);
+  if (!v) return;
+  const convId = m.conversationId != null ? m.conversationId : (state.activeConv && state.activeConv.id);
+  YijReactions.applyReact(reactStore, {
+    convId, mid: v.mid, emoji: v.emoji, sender: v.sender,
+    rid: m.id, ts: Number(m.time) || Date.now(),
+  });
+  reactSave();
+  renderReactChips(v.mid);
+}
+// رندرة رقائق التفاعل على فقاعة الرسالة الهدف (الطرفان كلاهما يتفاعل)
+function renderReactChips(mid) {
+  if (!state.activeConv || typeof YijReactions === "undefined") return;
+  const bubble = document.querySelector(`[data-mid="${mid}"]`);
+  if (!bubble) return;
+  const chips = YijReactions.reactionsFor(reactStore, state.activeConv.id, mid);
+  const mine = YijReactions.myReactions(reactStore, state.activeConv.id, mid, state.user.id);
+  let row = bubble.querySelector(".react-row");
+  if (!chips.length) { if (row) row.remove(); return; }
+  if (!row) {
+    row = document.createElement("div");
+    row.className = "react-row";
+    const small = bubble.querySelector("small");
+    if (small) bubble.insertBefore(row, small); else bubble.appendChild(row);
+  }
+  row.innerHTML = "";
+  for (const r of chips) {
+    const chip = document.createElement("button");
+    chip.className = "react-chip" + (mine.has(r.e) ? " mine" : "");
+    chip.textContent = r.e + (r.n > 1 ? " " + r.n : "");
+    chip.addEventListener("click", (ev) => { ev.stopPropagation(); sendReaction(mid, r.e); });
+    row.appendChild(chip);
+  }
+}
+// N7: شريط تفاعل سريع أعلى قائمة الرسالة (نص/صوتية/ملف — لطرفي المحادثة)
+function addReactBar(menu, m) {
+  if (typeof YijReactions === "undefined" || !m || m.id == null) return;
+  const bar = document.createElement("div");
+  bar.className = "react-bar";
+  for (const e of YijReactions.REACT_EMOJIS) {
+    const b = document.createElement("button");
+    b.textContent = e;
+    b.addEventListener("click", (ev) => { ev.stopPropagation(); menu.remove(); sendReaction(m.id, e); });
+    bar.appendChild(b);
+  }
+  menu.appendChild(bar);
+}
+
+// N8: سجل التفريغ المحلي — كل تفريغ صريح المصدر (device = نموذج الجهاز، manual = إملاء المستخدم)
+let trStore = {};
+let trReady = false;
+function trKey() {
+  return "yijeeb_tr_" + (state.user ? state.user.id : "x");
+}
+function trLoad() {
+  if (typeof YijVSearch === "undefined") return;
+  try {
+    const v = JSON.parse(localStorage.getItem(trKey()) || "{}");
+    if (v && typeof v === "object" && !Array.isArray(v)) trStore = v;
+  } catch { trStore = {}; }
+  trReady = true;
+}
+function trSave() {
+  try {
+    if (typeof YijVSearch !== "undefined") YijVSearch.trimTranscripts(trStore);
+    localStorage.setItem(trKey(), JSON.stringify(trStore));
+  } catch { /* اختياري */ }
+}
+
+// N9: الفهرس الموحد — يتغذى من كل ما فُكّ محليًا (نص/صوت مفكوك/ملف)، بسقف محلي
+let gidx = {};
+let gidxReady = false;
+function gidxKey() {
+  return "yijeeb_gidx_" + (state.user ? state.user.id : "x");
+}
+function gidxLoad() {
+  if (typeof YijVSearch === "undefined") return;
+  try {
+    const v = JSON.parse(localStorage.getItem(gidxKey()) || "{}");
+    if (v && typeof v === "object" && !Array.isArray(v)) gidx = v;
+  } catch { gidx = {}; }
+  gidxReady = true;
+}
+function gidxSave() {
+  try {
+    if (typeof YijVSearch !== "undefined") YijVSearch.trimIndex(gidx);
+    localStorage.setItem(gidxKey(), JSON.stringify(gidx));
+  } catch { /* اختياري */ }
+}
+function gidxFeed(m, kind, text) {
+  if (!gidxReady || typeof YijVSearch === "undefined") return;
+  const convId = m.conversationId != null ? m.conversationId : (state.activeConv && state.activeConv.id);
+  if (convId == null || m.id == null) return;
+  const added = YijVSearch.indexAdd(gidx, {
+    convId, mid: m.id, kind, text,
+    who: m.senderName || "", ts: Number(m.time) || Date.now(),
+  });
+  if (added) gidxSave();
+}
+
+// N9: البحث الشامل — فهرس محلي عبر كل المحادثات، والنتيجة تقفز للرسالة في محادثتها
+function openGSearch() {
+  const modal = $("gsearch-modal");
+  if (!modal) return;
+  modal.classList.remove("hidden");
+  $("gsearch-input").value = "";
+  renderGResults("");
+  $("gsearch-input").focus();
+}
+function renderGResults(q) {
+  const box = $("gsearch-results");
+  if (!box) return;
+  box.innerHTML = "";
+  if (!q || !q.trim()) {
+    const hint = document.createElement("p");
+    hint.className = "empty";
+    hint.textContent = t("gSearchHint");
+    box.appendChild(hint);
+    return;
+  }
+  const hits = (typeof YijVSearch !== "undefined") ? YijVSearch.searchAll(gidx, q) : [];
+  if (!hits.length) {
+    const empty = document.createElement("p");
+    empty.className = "empty";
+    empty.textContent = t("gSearchEmpty");
+    box.appendChild(empty);
+    return;
+  }
+  const KIND_ICONS = { text: "💬", voice: "🎙", file: "📎" };
+  for (const h of hits) {
+    const conv = state.convs.find((c) => String(c.id) === String(h.convId));
+    const row = document.createElement("button");
+    row.className = "g-row";
+    const b = document.createElement("b");
+    b.textContent = (KIND_ICONS[h.kind] || "💬") + " " + (conv ? convTitle(conv) : t("dm"));
+    const txt = document.createElement("span"); txt.className = "g-txt"; txt.textContent = h.x;
+    const meta = document.createElement("small");
+    meta.textContent = (h.who ? h.who + " · " : "") + fmtTime(h.ts);
+    row.append(b, txt, meta);
+    row.addEventListener("click", () => { $("gsearch-modal").classList.add("hidden"); jumpToHit(h); });
+    box.appendChild(row);
+  }
+}
+// القفز للرسالة — نمط التمييز المؤقت نفسه في addQuote
+function jumpToHit(h) {
+  const conv = state.convs.find((c) => String(c.id) === String(h.convId));
+  if (!conv) return;
+  const openAndJump = async () => {
+    if (!state.activeConv || String(state.activeConv.id) !== String(conv.id)) await openConversation(conv);
+    const tryJump = (tries) => {
+      const el = document.querySelector(`[data-mid="${h.mid}"]`);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        el.style.transition = "box-shadow .3s";
+        el.style.boxShadow = "0 0 0 2px var(--mint)";
+        setTimeout(() => (el.style.boxShadow = ""), 1200);
+      } else if (tries > 0) setTimeout(() => tryJump(tries - 1), 300);
+    };
+    tryJump(10);
+  };
+  openAndJump().catch(() => {});
+}
+$("gsearch-input").addEventListener("input", (e) => renderGResults(e.target.value));
+$("close-gsearch").addEventListener("click", () => $("gsearch-modal").classList.add("hidden"));
 function catDraftSave() {
   try { localStorage.setItem(catDraftKey(), JSON.stringify(catDraft || [])); } catch { /* اختياري */ }
 }
@@ -2128,6 +2420,11 @@ function renderEnvelope(m, env, prepend = false) {
     if (YijWebXDC.ingest(state.activeConv?.id, env, m.id) === "card") appendAppCard(m, env, prepend);
     return;
   }
+  // N7: تفاعل — لا فقاعة؛ يُغذّى للسجل المحلي وتُحدّث رقائق الرسالة الهدف
+  if (env.k === "react" && typeof YijReactions !== "undefined" && YijReactions.isReactEnv(env)) {
+    reactFeed(m, env);
+    return;
+  }
   // N2: بطاقة الطلب — الحمولة داخل الحاوية المشفرة، والتغذية للسجل المحلي هنا فقط
   // جولة 2026-12 (RV-ع3): مظروف مشوّه {k:"order"} من طرف غريب لا يكسر الرندر —
   // كان env.o.sid يُلاصق دون تحقق فيرمي TypeError داخل معالج الرسائل ويتوقف كل ما بعده
@@ -2143,9 +2440,22 @@ function renderEnvelope(m, env, prepend = false) {
     catalogFeed(m, env);
     return;
   }
-  if (env.k === "voice") appendVoice(m, env, prepend);
-  else if (env.k === "file") appendFile(m, env, prepend);
-  else appendText(m, env, prepend);
+  if (env.k === "voice") {
+    appendVoice(m, env, prepend);
+    // N8/N9: التفريغ المحلي إن وُجد يغذي الفهرس الموحد
+    const tr = (typeof YijVSearch !== "undefined" && state.activeConv)
+      ? YijVSearch.transcriptGet(trStore, state.activeConv.id, m.id) : null;
+    if (tr) gidxFeed(m, "voice", tr.t);
+    return;
+  }
+  if (env.k === "file") {
+    appendFile(m, env, prepend);
+    gidxFeed(m, "file", env.filename); // N9: أسماء الملفات مفهرسة
+    return;
+  }
+  // N9: النصوص تفهرس محليًا — فقط ما هو نص صريح
+  if (typeof env.x === "string" && env.x.trim()) gidxFeed(m, "text", env.x);
+  appendText(m, env, prepend);
 }
 
 function addQuote(div, env) {
@@ -2222,6 +2532,13 @@ function appendText(m, env, prepend = false) {
   }
   if (prepend) $("messages").prepend(div); else $("messages").appendChild(div);
   if (!prepend) $("messages").scrollTop = $("messages").scrollHeight;
+  appendReactRow(div, m); // N7: رقائق التفاعل إن وُجدت
+}
+
+// رقائق التفاعل تحت فقاعة الرسالة — تعاد قراءتها من السجل المحلي وقت الرندر
+function appendReactRow(div, m) {
+  if (!div || !m || m.id == null) return;
+  renderReactChips(m.id);
 }
 
 function appendFile(m, env, prepend = false) {
@@ -2242,6 +2559,7 @@ function appendFile(m, env, prepend = false) {
   div.append(att, small);
   if (prepend) $("messages").prepend(div); else $("messages").appendChild(div);
   if (!prepend) $("messages").scrollTop = $("messages").scrollHeight;
+  appendReactRow(div, m); // N7: رقائق التفاعل إن وُجدت
 
   loadAttachment(env, att).catch(() => {
     att.innerHTML = `<div class="file-card"><span class="f-ico">❌</span><div class="meta"><b></b><small>${t("fileFailed")}</small></div></div>`;
@@ -2270,13 +2588,65 @@ function appendVoice(m, env, prepend = false) {
     wave.appendChild(bar);
   }
   const dur = document.createElement("span"); dur.className = "v-dur"; dur.textContent = fmtDur(env.dur || 0);
-  row.append(play, wave, dur);
+  // N8: زر التفريغ المحلي — الجهاز حصرًا، لا مسار سحابي في الكود إطلاقًا (قاعدة الخطة الثالثة)
+  const trBtn = document.createElement("button");
+  trBtn.className = "tr-btn";
+  trBtn.title = t("trBtn");
+  trBtn.textContent = "📝";
+  row.append(play, wave, dur, trBtn);
   const small = document.createElement("small"); small.textContent = fmtTime(m.time) + (mine ? " ✓" : "");
   div.append(row, small);
+  // N8: تفريغ محفوظ مسبقًا يُعرض فورًا — ويغذي الفهرس الموحد هنا أيضًا
+  const existing = (typeof YijVSearch !== "undefined" && state.activeConv)
+    ? YijVSearch.transcriptGet(trStore, state.activeConv.id, m.id) : null;
+  if (existing) {
+    const tr = document.createElement("div");
+    tr.className = "transcript";
+    tr.textContent = "📝 " + existing.t;
+    div.insertBefore(tr, small);
+    gidxFeed(m, "voice", existing.t);
+  }
   if (prepend) $("messages").prepend(div); else $("messages").appendChild(div);
   if (!prepend) $("messages").scrollTop = $("messages").scrollHeight;
+  appendReactRow(div, m); // N7: رقائق التفاعل إن وُجدت
 
-  loadAttachment(env, null, async (audioBuf) => {
+  // نقطت وصل نموذج الجهاز: window.YijAsr.transcribe(buffer) إن وُجد؛ وإلا تفريغ يدوي
+  // محلي (إملاء المستخدم على جهازه) — المساران بلا أي نداء شبكة، والمصدر صريح في السجل
+  let audioData = null;
+  trBtn.addEventListener("click", async () => {
+    if (typeof YijVSearch === "undefined" || !state.activeConv) return;
+    let text = null;
+    let src = "manual";
+    if (window.YijAsr && typeof window.YijAsr.transcribe === "function" && audioData) {
+      try {
+        trBtn.textContent = "⏳";
+        const out = await window.YijAsr.transcribe(audioData);
+        if (typeof out === "string" && out.trim()) { text = out.trim(); src = "device"; }
+      } catch { /* يسقط للتفريغ اليدوي */ }
+    }
+    if (text == null) {
+      const typed = prompt(t("trManualPrompt"), "");
+      if (typed == null) { trBtn.textContent = "📝"; return; } // ألغى المستخدم
+      if (!typed.trim()) { alert(t("trEmpty")); trBtn.textContent = "📝"; return; }
+      text = typed.trim().slice(0, YijVSearch.TEXT_MAX);
+    }
+    YijVSearch.transcriptAdd(trStore, {
+      convId: state.activeConv.id, mid: m.id, t: text, ts: Date.now(), src,
+    });
+    trSave();
+    gidxFeed(m, "voice", text);
+    let tr = div.querySelector(".transcript");
+    if (!tr) {
+      tr = document.createElement("div");
+      tr.className = "transcript";
+      div.insertBefore(tr, small);
+    }
+    tr.textContent = "📝 " + text;
+    trBtn.textContent = "✓";
+  });
+
+  loadAttachment(env, null, (audioBuf) => {
+    audioData = audioBuf; // N8: متاح لنموذج الجهاز عند التفريغ الفعلي فقط — لا يُرسل أبدًا
     const blob = new Blob([audioBuf], { type: env.mime || "audio/webm" });
     const url = URL.createObjectURL(blob);
     const audio = new Audio(url);
@@ -2362,6 +2732,7 @@ function placeMenu(menu, anchorEl) {
 function showReplyMenu(m, env) {
   document.querySelectorAll(".msg-menu").forEach((e) => e.remove());
   const menu = document.createElement("div"); menu.className = "msg-menu";
+  addReactBar(menu, m); // N7: تفاعل سريع — للطرفين كلاهما
   const btn = document.createElement("button");
   btn.textContent = "↩ " + t("replyMsg");
   btn.onclick = () => { menu.remove(); setReply(m, env); };
@@ -2371,6 +2742,7 @@ function showReplyMenu(m, env) {
 function showMsgMenu(m, env, msgEl) {
   document.querySelectorAll(".msg-menu").forEach((e) => e.remove());
   const menu = document.createElement("div"); menu.className = "msg-menu";
+  addReactBar(menu, m); // N7: تفاعل سريع — للطرفين كلاهما
   const replyBtn = document.createElement("button");
   replyBtn.textContent = "↩ " + t("replyMsg");
   replyBtn.onclick = () => { menu.remove(); setReply(m, env); };

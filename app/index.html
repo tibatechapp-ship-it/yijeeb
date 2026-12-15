@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/style.css?v=9" />
+  <link rel="stylesheet" href="/style.css?v=10" />
   <title>يجيب — دردشة</title>
 </head>
 <body>
@@ -89,6 +89,8 @@
   </header>
 
   <!-- ===== G-2: نوافذ التطبيق الخمس — دردشة · مجموعات · حالات · المساعد · اتصال ===== -->
+  <!-- N6: رقائق المرشحات + زر البحث الشامل (ن9) — فوق قائمة الدردشة، محلية خالصة -->
+  <div id="conv-filters" class="conv-filters hidden"></div>
   <section id="list" class="list"></section>
 
   <section id="list-groups" class="list hidden">
@@ -405,6 +407,17 @@
   </div>
 </section>
 
+<!-- ===== N9: البحث الشامل — فهرس محلي عبر كل المحادثات، بلا أي نداء شبكي ===== -->
+<section id="gsearch-modal" class="modal hidden">
+  <div class="modal-card">
+    <h3 data-i18n="gSearchTitle">بحث شامل</h3>
+    <p class="hint" data-i18n="gSearchHint">ابحث في النص والصوت المفكوك وأسماء الملفات عبر كل المحادثات — الفهرس على جهازك حصرًا.</p>
+    <input id="gsearch-input" data-i18n-ph="gSearchPh" placeholder="ابحث في كل المحادثات…" autocomplete="off" />
+    <div id="gsearch-results" class="g-results"></div>
+    <button id="close-gsearch" class="ghost" data-i18n="close">إغلاق</button>
+  </div>
+</section>
+
 <div id="upload-status" class="upload-status hidden">
   <div class="upload-bar"><div id="upload-progress"></div></div>
   <span id="upload-label">جاري الرفع...</span>
@@ -435,7 +448,7 @@
 </section>
 
 <script src="/socket.io/socket.io.js"></script>
-<script src="/i18n.js?v=11"></script>
+<script src="/i18n.js?v=12"></script>
 <script src="/crypto.js?v=7"></script>
 <script src="/words-ar.js?v=1"></script>
 <script src="/identity.js?v=1"></script>
@@ -447,9 +460,12 @@
 <script src="/applock.js?v=1"></script>
 <script src="/merchant.js?v=1"></script>
 <script src="/catalog.js?v=1"></script>
+<script src="/listfilters.js?v=1"></script>
+<script src="/reactions.js?v=1"></script>
+<script src="/vsearch.js?v=1"></script>
 <script src="/vendor/qrcode.js?v=1"></script>
 <script src="/google.js?v=1"></script>
-<script src="/app.js?v=13"></script>
+<script src="/app.js?v=14"></script>
 <script src="/assistant.js?v=6"></script>
 <script src="/agents.js?v=6"></script>
 </body>
