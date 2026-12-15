@@ -202,7 +202,9 @@ let agentsRuntime = null;
 if (process.env.AGENTS_ENABLED !== "0") {
   try {
     const { build_runtime } = require("./agents");
-    agentsRuntime = build_runtime({ dataDir: DATA_DIR, io, pushModule: push, yijeebDbPath: dbPath });
+    // درس المراجعة 2026-12-16 (تشفير agents.db والصادرات): نفس كلمة مرور الخادم
+    // تُمرر للإطار — ذاكرات الوكلاء وملفات التصدير تُشفَّر أثناء السكون عند تفعيلها
+    agentsRuntime = build_runtime({ dataDir: DATA_DIR, io, pushModule: push, yijeebDbPath: dbPath, dbPassword: process.env.YIJEEB_DB_PASSWORD || null });
     console.log(`[agents] جاهز — ${Object.keys(agentsRuntime.orchestrator.agents).length} وكلاء · ${agentsRuntime.registry.names().length} أداة`);
   } catch (e) {
     console.error("[agents] تعذر بناء بيئة الوكلاء:", e.message);
@@ -360,6 +362,11 @@ app.delete("/api/conversations/:id/members/:userId", authRequired, (req, res) =>
   if (role.role === "admin" && targetRole.role === "admin") return res.status(403).json({ error: "admins cannot remove admins" });
   stmts.removeMember.run(req.params.id, targetId);
   stmts.deleteGroupKeyForUser.run(req.params.id, targetId);
+  stmts.deleteKeyVersionsForUser.run(req.params.id, targetId); // تقليل الاحتفاظ — ملفوفات غير عضو لا تُخدَم أصلًا
+  // درس المراجعة 2026-12-16 (العضو المُزال): يخرج من غرفة المحادثة فورًا —
+  // وكان يبقى مستقبِلًا أحداث الغرفة بعد إزالته. ثم يُبلغ شخصيًا لأنه خرج من الغرفة.
+  leaveConvRooms(targetId, Number(req.params.id));
+  emitToUser(targetId, "member:removed", { conversationId: Number(req.params.id), userId: targetId });
   io.to("conv:" + req.params.id).emit("member:removed", { conversationId: Number(req.params.id), userId: targetId }); // جولة 2026-12 (RV-ع5): نفس البث يحتاج الهوية للتدوير الحي
   res.json({ ok: true });
 });
@@ -389,6 +396,9 @@ app.post("/api/conversations/:id/group-key/bulk", authRequired, (req, res) => {
       if (!memberIds.has(e.userId)) continue;
       if (typeof e.wrapped_key !== "string" || typeof e.iv !== "string") continue;
       stmts.upsertGroupKey.run(req.params.id, e.userId, req.user.id, e.wrapped_key, e.iv, version, now);
+      // درس المراجعة 2026-12-16 (مفاتيح المجموعات): الإصدار append-only — لقطة ملفوف
+      // المغلِّف وقت اللف تبقى حية حتى بعد التدويرات اللاحقة (لا upsert يطمسها)
+      stmts.insertKeyVersion.run(req.params.id, e.userId, req.user.id, e.wrapped_key, e.iv, version, now);
       updated++;
     }
     stmts.setKeyVersion.run(version, req.params.id);
@@ -438,8 +448,30 @@ app.post("/api/conversations/:id/group-key/for-member", authRequired, (req, res)
   const existing = stmts.getGroupKey.get(req.params.id, userId);
   if (existing && existing.key_version === current) return res.status(409).json({ error: "already current" });
   stmts.upsertGroupKey.run(req.params.id, userId, req.user.id, wrapped_key, iv, current, Date.now());
+  // درس المراجعة 2026-12-16 (مفاتيح المجموعات): العلاج الحي يُسجل أيضًا إصدارًا
+  // append-only لصاحبه — لقطة ملفوف المغلِّف وقت اللف تنجو من التدويرات اللاحقة
+  stmts.insertKeyVersion.run(req.params.id, userId, req.user.id, wrapped_key, iv, current, Date.now());
   emitToUser(userId, "group-key:updated", { by: req.user.id, key_version: current, conversationId: Number(req.params.id), forYou: true });
   res.json({ ok: true, key_version: current });
+});
+
+// درس المراجعة 2026-12-16 (مفاتيح المجموعات): جلب الإصدارات الملولفة لي أنا فقط منذ
+// آخر إصدار عندي — من غاب عن تدويرين يجلب الملفوفات المحفوظة append-only ويفك ما لُفّ له
+// فحسب، فلا يفقد تاريخ النافذة الوسطى. لا ملفوف لغير صاحبه في أي ناتج.
+app.get("/api/conversations/:id/group-key/versions", authRequired, (req, res) => {
+  if (!stmts.isMember.get(req.params.id, req.user.id)) return res.status(403).json({ error: "forbidden" });
+  const conv = stmts.convById.get(req.params.id);
+  if (!conv) return res.status(404).json({ error: "not found" });
+  const sinceN = Number(req.query.since);
+  const since = (Number.isInteger(sinceN) && sinceN >= 0) ? sinceN : 0;
+  const rows = stmts.keyVersionsForUser.all(req.params.id, req.user.id, since);
+  res.json({
+    versions: rows.map((r) => ({
+      keyVersion: r.keyVersion, wrapped_key: r.wrapped_key, iv: r.iv,
+      owner_public_key: r.owner_public_key,
+    })),
+    current: conv.current_key_version || 1,
+  });
 });
 
 // المرحلة 3 (تقييم) — الأدوار: المالك فقط يرقّي/يخفّض، ولا يمس مالكًا
@@ -468,6 +500,9 @@ app.post("/api/conversations/:id/leave", authRequired, (req, res) => {
     // آخر عضو: الملفات تُحذف من القرص قبل أن يمسح CASCADE صفوفها
     const ids = stmts.convAttachmentIds.all(cid).map((a) => a.id);
     stmts.deleteConv.run(cid);
+    // المحادثة ميتة — كل المقابس تخرج من غرفتها فورًا (لا أحداث لأجسام محذوفة)
+    const deadSids = io.sockets.adapter.rooms.get("conv:" + cid);
+    if (deadSids) for (const sid of deadSids) { const s = io.sockets.sockets.get(sid); if (s) s.leave("conv:" + cid); }
     for (const id of ids) fs.promises.unlink(path.join(UPLOAD_DIR, id + ".bin")).catch(() => {});
     return res.json({ ok: true, deleted: true });
   }
@@ -477,6 +512,9 @@ app.post("/api/conversations/:id/leave", authRequired, (req, res) => {
   }
   stmts.removeMember.run(cid, req.user.id);
   stmts.deleteGroupKeyForUser.run(cid, req.user.id);
+  stmts.deleteKeyVersionsForUser.run(cid, req.user.id); // تقليل الاحتفاظ
+  // درس المراجعة 2026-12-16: المغادر يخرج من الغرفة فورًا قبل البث لبقية الأعضاء
+  leaveConvRooms(req.user.id, cid);
   emitToUser(req.user.id, "member:removed", { conversationId: cid, userId: req.user.id });
   io.to("conv:" + cid).emit("member:removed", { conversationId: cid, userId: req.user.id });
   res.json({ ok: true });
@@ -840,6 +878,20 @@ function userOnline(userId) {
   const room = io.sockets.adapter.rooms.get("user:" + userId);
   return Boolean(room && room.size > 0);
 }
+// درس المراجعة 2026-12-16 (العضو المُزال): كان يبقى في غرفة conv:<id> بعد إزالته
+// فيستمر مستقبِلًا لأحداث الغرفة (typing/read/member:*/group-key:updated) رغم خروج عضويته.
+// كل مقابس المستخدم (خريطة الحضور) تخرج من الغرفة فورًا — الإخراج قبل بث member:removed
+// لبقية الأعضاء حتى لا يعيد الحدث نفسه إليه.
+function leaveConvRooms(userId, convId) {
+  const sids = presence.get(userId);
+  if (!sids) return 0;
+  let n = 0;
+  for (const sid of sids) {
+    const s = io.sockets.sockets.get(sid);
+    if (s && s.rooms && s.rooms.has("conv:" + convId)) { s.leave("conv:" + convId); n++; }
+  }
+  return n;
+}
 function usersShareConversation(a, b) {
   const row = db.prepare(
     "SELECT COUNT(*) AS n FROM conversation_members a JOIN conversation_members b ON a.conversation_id = b.conversation_id WHERE a.user_id = ? AND b.user_id = ?"
@@ -950,8 +1002,10 @@ io.on("connection", (socket) => {
       time, keyVersion: key_version || 1, attachmentId, localId: cleanLocalId,
     });
     metrics.inc("messages");
-    // F4-ت4: بث لكل عضو برمز توجيهه الخاص — المظروف الخارجي {tk, ct, iv, id, time}
-    // بلا معرف محادثة ولا نوع ولا مرسل ولا اسم (كلها داخل الحمولة المشفرة أو عِندنا).
+    // F4-ت4 + درس المراجعة 2026-12-16 (انتحال المرسل): senderId مُصادَقًا من جلسة
+    // المقابس على الطريق — كان المستقبل يأخذ env.f من داخل الحمولة المشفرة على ثقله،
+    // فأي عضو مجموعة يستطيع نسبة رسالة لغيره. المحادثة/النوع/الاسم تبقى معتمة.
+    // بث لكل عضو برمز توجيهه الخاص — المظروف الخارجي {tk, ct, iv, id, time, senderId}
     // المرسل نفسه يستلم نسخته (mine) ليظهر صدى رسالته كما قبل.
     const memberRows = db.prepare(
       "SELECT user_id FROM conversation_members WHERE conversation_id = ?"
@@ -966,6 +1020,7 @@ io.on("connection", (socket) => {
         tk: tkOut,
         ciphertext: saved.ciphertext, iv: saved.iv,
         id: saved.id, time: saved.time,
+        senderId: uid,
         ephemeral_ttl: saved.ephemeral_ttl, key_version: saved.key_version,
         attachmentId: saved.attachmentId, mine: isSender,
       };
@@ -1051,34 +1106,39 @@ io.on("connection", (socket) => {
   });
 
   // ===== Call signaling =====
-  socket.on("call:offer", ({ to, offer, video, sas }) => {
+  // درس المراجعة 2026-12-16 (مفاتيح وسائط لكل مكالمة): mn = nonce سدس-عشري 64 حرفًا
+  // يمرر معتمًا كجزء من الإشارات (يولده كل طرف محليًا) — يدخل ملح HKDF للمفاتيح فلا
+  // تكرار IV عبر المكالمات. الغياب = عميل قديم = سلوك قديم.
+  const validMn = (mn) => (typeof mn === "string" && /^[0-9a-f]{64}$/.test(mn)) ? mn : undefined;
+  socket.on("call:offer", ({ to, offer, video, sas, mn }) => {
     if (!checkCallRate(socket)) return;
     if (!Number.isInteger(to) || to === uid || !offer || offer.type !== "offer" || typeof offer.sdp !== "string" || offer.sdp.length > 65536) return;
     if (!usersShareConversation(uid, to)) return socket.emit("call:error", { reason: "forbidden" });
     if (!userOnline(to)) return socket.emit("call:error", { reason: "offline" });
+    const callerMn = validMn(mn);
     // المرحلة 3-ت6 (تقييم): تخزين عرض المتصل الحالي أولًا — قد يكون هو الفائز في الـglare
-    callOfferByCaller.set(uid, { to, offer, video: !!video, sas: validSas(sas), name: socket.user.username });
+    callOfferByCaller.set(uid, { to, offer, video: !!video, sas: validSas(sas), mn: callerMn, name: socket.user.username });
     // Glare — الطرفان عرضا معًا؛ الأصغر معرفًا يتنازل ويستقبل عرض الأكبر المحفوظ
     if (activeCalls.get(uid) === to && activeCalls.get(to) === uid) {
       const loser = Math.min(uid, to), winner = Math.max(uid, to);
       const w = callOfferByCaller.get(winner);
       if (!w) return socket.emit("call:error", { reason: "busy" });
       emitToUser(loser, "call:error", { reason: "glare" });
-      emitToUser(loser, "call:incoming", { from: winner, name: w.name, offer: w.offer, video: w.video, sas: w.sas });
+      emitToUser(loser, "call:incoming", { from: winner, name: w.name, offer: w.offer, video: w.video, sas: w.sas, mn: w.mn });
       return;
     }
     if (callBusyCheck(socket, to)) return;
     activeCalls.set(uid, to);
     activeCalls.set(to, uid);
-    emitToUser(to, "call:incoming", { from: uid, name: socket.user.username, offer, video: !!video, sas: validSas(sas) });
+    emitToUser(to, "call:incoming", { from: uid, name: socket.user.username, offer, video: !!video, sas: validSas(sas), mn: callerMn });
   });
 
-  socket.on("call:answer", ({ to, answer, sas }) => {
+  socket.on("call:answer", ({ to, answer, sas, mn }) => {
     if (!checkCallRate(socket)) return;
     if (activeCalls.get(uid) !== to) return;
     if (!answer || answer.type !== "answer" || typeof answer.sdp !== "string") return;
     callOfferByCaller.delete(to); // المرحلة 3-ت6: عرض المتصل لم يعد لاحقًا بعد القبول
-    emitToUser(to, "call:answered", { from: uid, answer, sas: validSas(sas) });
+    emitToUser(to, "call:answered", { from: uid, answer, sas: validSas(sas), mn: validMn(mn) });
     // مزامنة بقية نوافذ نفس المستخدم (قبلت من نافذة — أغلق الرنين في الأخرى)
     emitToUser(uid, "call:taken", { from: uid }, socket.id);
   });

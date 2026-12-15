@@ -80,6 +80,20 @@ CREATE TABLE IF NOT EXISTS group_keys (
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (conversation_id, user_id)
 );
+-- درس المراجعة 2026-12-16 (مفاتيح المجموعات): السجل upsert كان يطمس النسخ السابقة —
+-- من فاتته جلبتان (تدويران) وهو غير متصل يفقد المفتاح الملفوف لنافذة التدوير الوسطى
+-- فيفقد تاريخها للأبد. جدول الإصدارات append-only يحفظ كل ملفوف لكل عضو لكل إصدار،
+-- ومن فاته يجلب ما بعد آخر إصدار عنده ويفك ما لُفّ له فحسب.
+CREATE TABLE IF NOT EXISTS group_key_versions (
+  conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  wrapped_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  wrapped_key TEXT NOT NULL,
+  iv TEXT NOT NULL,
+  key_version INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (conversation_id, user_id, key_version)
+);
 CREATE TABLE IF NOT EXISTS attachments (
   id TEXT PRIMARY KEY,
   conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -433,7 +447,9 @@ const stmts = {
      FROM messages m
      WHERE conversation_id = ?
        AND (m.ephemeral_ttl = 0 OR (m.time + m.ephemeral_ttl * 1000) > ?)
-     ORDER BY time DESC, id DESC LIMIT ?`
+     -- درس المراجعة 2026-12-16: time مضبّب (±5 أيام) — ترتيبه يبعثر الرسائل ويُفوّت صفحات؛
+     -- المؤشر id فالترتيب id حصرًا ليتطابق مع historyBefore/historyAfter
+     ORDER BY id DESC LIMIT ?`
   ),
   // ترقيم مؤشري (P0-5): جلب ما قبل معرّف رسالة — بلا OFFSET مكلف
   historyBefore: db.prepare(
@@ -445,7 +461,8 @@ const stmts = {
      WHERE conversation_id = ?
        AND id < ?
        AND (m.ephemeral_ttl = 0 OR (m.time + m.ephemeral_ttl * 1000) > ?)
-     ORDER BY time DESC, id DESC LIMIT ?`
+     -- ترتيب المؤشر نفسه — بلا طابع مضبّب
+     ORDER BY id DESC LIMIT ?`
   ),
   // ت9-ج: باكفيل عودة الاتصال — ما بعد معرف رسالة بترتيب تصاعدي (نفس مرشح الزوالية H-03)
   historyAfter: db.prepare(
@@ -548,6 +565,18 @@ const stmts = {
     FROM group_keys gk JOIN users u ON u.id = gk.wrapped_by
     WHERE gk.conversation_id = ? AND gk.user_id = ?
   `),
+  // درس المراجعة 2026-12-16: إصدارات المفاتيح append-only — لا تعديل ولا حذف إلا بموت المحادثة
+  insertKeyVersion: db.prepare(`
+    INSERT OR IGNORE INTO group_key_versions (conversation_id, user_id, wrapped_by, wrapped_key, iv, key_version, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `),
+  keyVersionsForUser: db.prepare(`
+    SELECT v.key_version AS keyVersion, v.wrapped_key, v.iv, v.wrapped_by AS wrappedBy,
+           u.public_key AS owner_public_key
+    FROM group_key_versions v JOIN users u ON u.id = v.wrapped_by
+    WHERE v.conversation_id = ? AND v.user_id = ? AND v.key_version > ?
+    ORDER BY v.key_version ASC LIMIT 100
+  `),
   setKeyVersion: db.prepare(`UPDATE conversations SET current_key_version = ? WHERE id = ?`),
   insertAttachment: db.prepare(
     `INSERT INTO attachments (id, conversation_id, uploader_id, size_bytes, created_at) VALUES (?, ?, ?, ?, ?)`
@@ -557,6 +586,9 @@ const stmts = {
   deleteMessage: db.prepare(`DELETE FROM messages WHERE id = ?`),
   updateMessage: db.prepare(`UPDATE messages SET ciphertext = ?, iv = ?, edited_at = ? WHERE id = ?`),
   deleteGroupKeyForUser: db.prepare(`DELETE FROM group_keys WHERE conversation_id = ? AND user_id = ?`),
+  // درس المراجعة 2026-12-16: خروج العضوية يمحو ملفوفاته من الإصدارات أيضًا —
+  // تقليل الاحتفاظ: صفوف لموظف لم يعد عضوًا لا تُخدَم أصلًا (نقطة النهاية للعضو حصرًا)
+  deleteKeyVersionsForUser: db.prepare(`DELETE FROM group_key_versions WHERE conversation_id = ? AND user_id = ?`),
   insertStory: db.prepare(
     `INSERT INTO stories (user_id, ciphertext, iv, type, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`
   ),
@@ -759,6 +791,10 @@ const _upsertGroupKey = stmts.upsertGroupKey;
 stmts.upsertGroupKey = { run: (cid, uid, by, wk, iv, ...rest) => _upsertGroupKey.run(cid, uid, by, atRest.enc(wk), atRest.enc(iv), ...rest) };
 const _getGroupKey = stmts.getGroupKey;
 stmts.getGroupKey = { get: (cid, uid) => encRow(_getGroupKey.get(cid, uid), ["wrapped_key", "iv"]) };
+const _insertKeyVersion = stmts.insertKeyVersion;
+stmts.insertKeyVersion = { run: (cid, uid, by, wk, iv, v, ts) => _insertKeyVersion.run(cid, uid, by, atRest.enc(wk), atRest.enc(iv), v, ts) };
+const _keyVersionsForUser = stmts.keyVersionsForUser;
+stmts.keyVersionsForUser = { all: (cid, uid, since) => (_keyVersionsForUser.all(cid, uid, since) || []).map((r) => encRow(r, ["wrapped_key", "iv"])) };
 const _setTotpSecret = stmts.setTotpSecret;
 stmts.setTotpSecret = { run: (secret, id) => _setTotpSecret.run(atRest.enc(secret), id) };
 

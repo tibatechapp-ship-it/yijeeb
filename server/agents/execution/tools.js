@@ -383,7 +383,9 @@ class DocCreateTool extends Tool {
     if (!content.trim()) return ToolResult({ success: false, error: "محتوى المستند فارغ" });
     const id = newId("doc");
     const p = path.join(this.ctx.store.docsDir, id + ".md");
-    fs.writeFileSync(p, "# " + title + "\n\n" + content, "utf8");
+    // درس المراجعة 2026-12-16 (تشفير ملفات الخادم): المستند يُكتب مشفرًا enc2 —
+    // البصمة والحجم تُحسبان على الملف المخزن (المشفر) فتبقى هوية الأداة متسقة
+    fs.writeFileSync(p, this.ctx.store.fileEnc(Buffer.from("# " + title + "\n\n" + content, "utf8")));
     try { fs.chmodSync(p, 0o600); } catch { /* بعض الأنظمة */ }
     const bytes = fs.statSync(p).size;
     const rec = { id, owner_id: String(actorId), title, path: p, bytes, sha256: sha256Hex(fs.readFileSync(p)), created_at: utcnow() };
@@ -576,7 +578,8 @@ class ExportDataTool extends Tool {
     const id = newId("exp");
     const p = path.join(this.ctx.store.exportDir, id + ".json");
     const body = JSON.stringify(payload, null, 2);
-    fs.writeFileSync(p, body, "utf8");
+    // درس المراجعة 2026-12-16: ملفات التصدير تحمل بيانات مستخدم — تُكتب مشفرة enc2
+    fs.writeFileSync(p, this.ctx.store.fileEnc(Buffer.from(body, "utf8")));
     try { fs.chmodSync(p, 0o600); } catch { /* بعض الأنظمة */ }
     const sha = sha256Hex(fs.readFileSync(p));
     this.ctx.store.insertExport({ id, owner_id: String(actorId), kind, path: p, count: items.length, sha256: sha, created_at: utcnow() });
@@ -587,7 +590,8 @@ class ExportDataTool extends Tool {
     const exp = result.data.export;
     // لقطة + قراءة عكسية مستقلة: إعادة قراءة الملف ومطابقة العدد والبصمة
     try {
-      const again = JSON.parse(fs.readFileSync(exp.path, "utf8"));
+      // الملف المخزن مشفر — الفك قبل التحقق المنطقي؛ البصمة على المخزن (المشفر) كما كُتبت
+      const again = JSON.parse(this.ctx.store.fileDec(fs.readFileSync(exp.path)).toString("utf8"));
       const ok = again.count === exp.count && again.kind === exp.kind && sha256Hex(fs.readFileSync(exp.path)) === exp.sha256;
       return [
         EvidenceArtifact("snapshot", "لقطة التصدير (" + exp.count + " سجل، " + exp.kind + ")", { row_count: exp.count }),
@@ -662,7 +666,7 @@ class ArchiveManageTool extends Tool {
   // قراءة جسم المستند الفعلي (بدون ترويسة doc.create) — الأرشفة كانت تحفظ نصًا بديلًا
   _docBody(doc) {
     try {
-      const raw = fs.readFileSync(doc.path, "utf8");
+      const raw = this.ctx.store.fileDec(fs.readFileSync(doc.path)).toString("utf8");
       const marker = "# " + doc.title + "\n\n";
       return raw.startsWith(marker) ? raw.slice(marker.length) : raw;
     } catch { return null; }

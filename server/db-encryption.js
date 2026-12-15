@@ -51,7 +51,9 @@ function decryptValue(key, stored) {
   const parts = stored.split(":");
   if (parts.length !== 4) throw new Error("قيمة مشفرة تالفة");
   try {
-    const d = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(parts[1], "base64url"));
+    // درس CI 2026-12-16: بلا authTagLength يقبَل tag مقصوص — 15 بايت تطابق بادئة
+    // البصمة الحقيقية فيُمرّ العبث! تثبيت 16 يرفض أي tag أقصر فورًا
+    const d = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(parts[1], "base64url"), { authTagLength: 16 });
     d.setAuthTag(Buffer.from(parts[3], "base64url"));
     return Buffer.concat([d.update(Buffer.from(parts[2], "base64url")), d.final()]).toString("utf8");
   } catch {
@@ -79,10 +81,38 @@ function makeFieldCipher(key) {
 /** وضع غير مشفر — مرور مباشر (اختبارات/تطوير) */
 const passthrough = makeFieldCipher(null);
 
+// درس المراجعة 2026-12-16: ملفات كاملة على الخادم (صادرات الوكلاء والمستندات) —
+// AES-256-GCM فوق الملف كله بصيغة enc2:<iv>:<ct>:<tag>؛ الملف بلا بادئة يُعاد كما
+// هو (توافق مع ملفات مكتوبة قبل التفعيل — يُعاد تشفيرها في الكتابة القادمة).
+const FILE_PREFIX = "enc2:";
+
+function encryptBuffer(key, buf) {
+  if (!key) return buf;
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const ct = Buffer.concat([c.update(buf), c.final()]);
+  return Buffer.concat([
+    Buffer.from(FILE_PREFIX, "utf8"),
+    Buffer.from(iv.toString("base64url") + ":" + ct.toString("base64url") + ":" + c.getAuthTag().toString("base64url"), "utf8"),
+  ]);
+}
+
+function decryptBuffer(key, stored) {
+  const buf = Buffer.isBuffer(stored) ? stored : Buffer.from(stored);
+  if (!buf.subarray(0, 5).toString("utf8").startsWith(FILE_PREFIX)) return buf;
+  const parts = buf.subarray(5).toString("utf8").split(":");
+  if (parts.length !== 3) throw new Error("ملف مشفر تالف");
+  // تثبيت طول البصمة 16 — يرفض tag مقصوصًا (كان يمر إذا طابق بادئة الحقيقي)
+  const d = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(parts[0], "base64url"), { authTagLength: 16 });
+  d.setAuthTag(Buffer.from(parts[2], "base64url"));
+  return Buffer.concat([d.update(Buffer.from(parts[1], "base64url")), d.final()]);
+}
+
 function newSaltB64() { return crypto.randomBytes(16).toString("base64"); }
 
 module.exports = {
-  PREFIX, DEFAULT_ITERATIONS, MARKER_PLAINTEXT,
+  PREFIX, DEFAULT_ITERATIONS, MARKER_PLAINTEXT, FILE_PREFIX,
   deriveKey, encryptValue, decryptValue, isEncrypted,
   makeFieldCipher, passthrough, newSaltB64,
+  encryptBuffer, decryptBuffer,
 };

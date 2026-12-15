@@ -43,17 +43,18 @@
     if (!v.optOut || typeof v.optOut !== "object" || Array.isArray(v.optOut)) return null;
     if (!v.sent || typeof v.sent !== "object" || Array.isArray(v.sent)) return null;
     const out = newStore();
-    out.seq = Number.isFinite(Number(v.seq)) ? Number(v.seq) : 0;
+    out.seq = num(v.seq) || 0;
     for (const l of v.lists) {
       if (!l || typeof l !== "object" || Array.isArray(l)) return null;
       if (typeof l.id !== "string" || !l.id || l.id.length > LIST_ID_MAX) return null;
       if (typeof l.name !== "string" || !l.name.trim() || l.name.length > NAME_MAX) return null;
       if (!Array.isArray(l.members)) return null;
-      if (!Number.isFinite(Number(l.ts))) return null;
+      if (num(l.ts) == null) return null;
       const members = [];
       const seen = new Set();
       for (const m of l.members) {
-        const k = m == null ? "" : String(m);
+        // العضو نص أو رقم محدود حصرًا — الكائن الشاذ يُسقط السجل كله بلا رمي
+        const k = typeof m === "string" ? m : (typeof m === "number" && Number.isFinite(m) ? String(m) : "");
         if (!k || k === "undefined" || k === "null" || seen.has(k)) return null;
         seen.add(k);
         members.push(k);
@@ -63,12 +64,12 @@
     }
     for (const k of Object.keys(v.optOut)) {
       if (!k || k === "undefined" || k === "null") return null;
-      if (!Number.isFinite(Number(v.optOut[k]))) return null;
-      out.optOut[k] = Number(v.optOut[k]);
+      if (num(v.optOut[k]) == null) return null;
+      out.optOut[k] = num(v.optOut[k]);
     }
     for (const k of Object.keys(v.sent)) {
-      if (!k || !Number.isFinite(Number(v.sent[k]))) return null;
-      out.sent[k] = Number(v.sent[k]);
+      if (!k || num(v.sent[k]) == null) return null;
+      out.sent[k] = num(v.sent[k]);
     }
     return out;
   }
@@ -94,9 +95,29 @@
     return null;
   }
 
+  // درس CI الأحمر (جولة 2026-12-16): Number([[{toString:null}]]) يرمي عبر
+  // Array.prototype.toString — أي رقم عامل مقصور على الأعداد والنصوص الرقمية حصرًا،
+  // وكل كائن غريب (حتى المصفوفات) رفض صامت بلا تحويل ولا رمي.
+  function num(v) {
+    if (typeof v === "number") return Number.isFinite(v) ? v : null;
+    if (typeof v === "string" && v !== "") {
+      const n = Number(v); // النص لا يرمي أبدًا في التحويل الرقمي
+      return Number.isFinite(n) ? n : null;
+    }
+    return null;
+  }
+
+  // مفتاح معرف آمن — بديل String(id || "") الذي كان يرمي على الكائنات الشاذة.
+  // النص والرقم المحدود حصرًا؛ الفراغ يعني «لا معرف» (رفض موحد في كل المواقع).
+  function idKey(v) {
+    if (typeof v === "string") return v;
+    if (typeof v === "number" && Number.isFinite(v)) return String(v);
+    return "";
+  }
+
   function findList(store, listId) {
     if (!store || !Array.isArray(store.lists)) return null;
-    return store.lists.find((l) => l && l.id === String(listId || "")) || null;
+    return store.lists.find((l) => l && l.id === idKey(listId)) || null;
   }
 
   // إنشاء قائمة — الرفض عند السقف أو الاسم الفاسد صامت وموثق بالعودة (لا رمي)
@@ -104,8 +125,8 @@
     const cur = normalizeStore(store) || newStore();
     const out = { lists: cur.lists.slice(), optOut: plainMap(cur.optOut), sent: plainMap(cur.sent), seq: cur.seq };
     const n = cleanName(name);
-    const t = Number(now);
-    if (!n || !Number.isFinite(t)) return { store: out, list: null };
+    const t = num(now);
+    if (!n || t == null) return { store: out, list: null };
     if (out.lists.length >= LIST_CAP) return { store: out, list: null };
     const list = { id: genListId(), name: n, ts: Math.floor(t), members: [] };
     out.lists.push(list);
@@ -116,9 +137,9 @@
     const cur = normalizeStore(store) || newStore();
     const out = { lists: cur.lists.slice(), optOut: plainMap(cur.optOut), sent: plainMap(cur.sent), seq: cur.seq };
     const before = out.lists.length;
-    out.lists = out.lists.filter((l) => l.id !== String(listId || ""));
+    out.lists = out.lists.filter((l) => l.id !== idKey(listId));
     const removed = out.lists.length < before;
-    if (removed) delete out.sent[String(listId)];
+    if (removed) delete out.sent[idKey(listId)];
     return { store: out, removed };
   }
 
@@ -155,8 +176,8 @@
     const cur = normalizeStore(store) || newStore();
     const out = { lists: cur.lists.slice(), optOut: plainMap(cur.optOut), sent: plainMap(cur.sent), seq: cur.seq };
     const key = normConvId(convId);
-    const t = Number(now);
-    if (!key || !Number.isFinite(t)) return { store: out, changed: false };
+    const t = num(now);
+    if (!key || t == null) return { store: out, changed: false };
     out.optOut[key] = Math.floor(t);
     return { store: out, changed: true };
   }
@@ -182,7 +203,9 @@
     const byId = new Map();
     for (const c of convs) {
       if (!c || c.id == null) continue;
-      byId.set(String(c.id), c);
+      const ck = idKey(c.id);
+      if (!ck) continue;
+      byId.set(ck, c);
     }
     const targets = [];
     let skippedOptOut = 0;
@@ -202,21 +225,22 @@
   // غياب المفتاح = لم يُبثّ أصلًا → بلا تهدئة (0 طابع حقيقي لا يخلط مع «أبدًا»)
   function canSend(store, listId, now) {
     if (!store || !store.sent || typeof store.sent !== "object") return { ok: true, waitMs: 0 };
-    const t = Number(now);
-    if (!Number.isFinite(t)) return { ok: true, waitMs: 0 };
-    const key = String(listId || "");
-    if (!hasOwn(store.sent, key)) return { ok: true, waitMs: 0 };
-    const last = Number(store.sent[key]) || 0;
+    const t = num(now);
+    if (t == null) return { ok: true, waitMs: 0 };
+    const key = idKey(listId);
+    if (!key || !hasOwn(store.sent, key)) return { ok: true, waitMs: 0 };
+    const last = num(store.sent[key]) || 0;
     const waitMs = Math.max(0, last + COOLDOWN_MS - t);
     return { ok: waitMs === 0, waitMs };
   }
 
   // نافذة حد الإرسال — خالصة: النافذة مصفوفة أطوار حية على الجهاز (لا تُخزن)
   function gateWindow(winArr, now) {
-    const win = Array.isArray(winArr) ? winArr.filter((x) => Number.isFinite(Number(x))) : [];
-    const t = Number(now);
-    if (!Number.isFinite(t)) return { ok: false, waitMs: WINDOW_MS, kept: [] };
-    const kept = win.map(Number).filter((x) => x > t - WINDOW_MS && x <= t);
+    // النافذة أطوار حية — القيم الرقمية حصرًا؛ المصفوفة الشاذة تُسقط عناصرها بلا رمي
+    const win = Array.isArray(winArr) ? winArr.map(num).filter((x) => x != null) : [];
+    const t = num(now);
+    if (t == null) return { ok: false, waitMs: WINDOW_MS, kept: [] };
+    const kept = win.filter((x) => x > t - WINDOW_MS && x <= t);
     if (kept.length < WINDOW_MAX) return { ok: true, waitMs: 0, kept };
     const waitMs = Math.max(1, Math.min(...kept) + WINDOW_MS - t);
     return { ok: false, waitMs, kept };
@@ -233,10 +257,10 @@
   function recordSend(store, listId, ts) {
     const cur = normalizeStore(store) || newStore();
     const out = { lists: cur.lists.slice(), optOut: plainMap(cur.optOut), sent: plainMap(cur.sent), seq: cur.seq };
-    const t = Number(ts);
+    const t = num(ts);
     // التهدئة تُسجَّل لقائمة موجودة حصرًا — معرف خاطئ لا يصنع تهدئة صامتة
-    if (!findList(cur, listId) || !Number.isFinite(t)) return { store: out, recorded: false };
-    out.sent[String(listId)] = Math.floor(t);
+    if (!findList(cur, listId) || t == null) return { store: out, recorded: false };
+    out.sent[idKey(listId)] = Math.floor(t);
     return { store: out, recorded: true };
   }
 

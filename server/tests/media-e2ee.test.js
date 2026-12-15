@@ -123,3 +123,73 @@ test("الدور الواحد: مفتاها إرسال/استقبال لكل ط�
   const intruder = YijMedia.createMediaE2EE({ role: "callee", keys: otherKeys });
   await assert.rejects(() => intruder.decryptFrame(enc3), "الوسيط لا يملك المفتاح");
 });
+
+/* ============ درس المراجعة 2026-12-16: مفاتيح وسائط لكل مكالمة ============ */
+// سر ECDH بمفاتيح ثابتة يتكرر عبر المكالمات — nonce من الطرفين يدخل الملح
+// فمكالمة ثانية بنفس السر تحمل مفاتيح مختلفة: إطار مكالمة أولى لا يُفك في الثانية.
+const HEX = (b) => [...crypto.getRandomValues(new Uint8Array(b))].map((x) => x.toString(16).padStart(2, "0")).join("");
+
+test("مفاتيح لكل مكالمة: نفس السر + nonces مختلفة → إطار المكالمة الأولى لا يُفك في الثانية", async () => {
+  const call1 = { caller: HEX(32), callee: HEX(32) };
+  const call2 = { caller: HEX(32), callee: HEX(32) };
+  const k1 = await YijMedia.deriveKeys(globalThis.__shared, { callerNonce: call1.caller, calleeNonce: call1.callee });
+  const c1 = YijMedia.createMediaE2EE({ role: "caller", keys: k1 });
+  const payload = crypto.getRandomValues(new Uint8Array(100));
+  const enc = await c1.encryptFrame({ data: payload.slice().buffer, timestamp: 1 });
+  // الطرفان نفسهما في مكالمة ثانية (نفس السر الخام) بمفاتيح المكالمة الثانية
+  const k2 = await YijMedia.deriveKeys(globalThis.__shared, { callerNonce: call2.caller, calleeNonce: call2.callee });
+  const c2 = YijMedia.createMediaE2EE({ role: "callee", keys: k2 });
+  await assert.rejects(() => c2.decryptFrame(enc), "إطار مكالمة أولى لا يُفك بمفاتيح مكالمة ثانية");
+});
+
+test("الطرفان بنفس nonce المكالمة يتفقان على المفاتيح — بالدورين معًا ودور المتصل محفوظ", async () => {
+  const nC = HEX(32), nE = HEX(32);
+  const kCaller = await YijMedia.deriveKeys(globalThis.__shared, { callerNonce: nC, calleeNonce: nE });
+  const kCallee = await YijMedia.deriveKeys(globalThis.__shared, { callerNonce: nC, calleeNonce: nE });
+  const caller = YijMedia.createMediaE2EE({ role: "caller", keys: kCaller });
+  const callee = YijMedia.createMediaE2EE({ role: "callee", keys: kCallee });
+  const payload = crypto.getRandomValues(new Uint8Array(80));
+  const enc = await caller.encryptFrame({ data: payload.slice().buffer, timestamp: 2 });
+  const dec = await callee.decryptFrame(enc);
+  assert.deepEqual(new Uint8Array(dec.data), payload, "المكالمة نفسها: مفاتيح الطرفين متطابقة");
+});
+
+test("الاتجاه العكسي داخل المكالمة يعمل (b2a) — والغائبان nonces يعيدان سلوك v1 حرفيًا", async () => {
+  const nC = HEX(32), nE = HEX(32);
+  const kCaller = await YijMedia.deriveKeys(globalThis.__shared, { callerNonce: nC, calleeNonce: nE });
+  const kCallee = await YijMedia.deriveKeys(globalThis.__shared, { callerNonce: nC, calleeNonce: nE });
+  const caller = YijMedia.createMediaE2EE({ role: "caller", keys: kCaller });
+  const callee = YijMedia.createMediaE2EE({ role: "callee", keys: kCallee });
+  const payload = crypto.getRandomValues(new Uint8Array(60));
+  const up = await callee.encryptFrame({ data: payload.slice().buffer, timestamp: 3 });
+  const down = await caller.decryptFrame(up);
+  assert.deepEqual(new Uint8Array(down.data), payload, "b2a داخل المكالمة نفسها سليم");
+  // توافق قديم: بلا nonces → نفس مفاتيح v1 سلوكيًا (تشفير يُفك عبر اشتقاقين مستقلين)
+  const legacy1 = await YijMedia.deriveKeys(globalThis.__shared, {});
+  const legacy2 = await YijMedia.deriveKeys(globalThis.__shared);
+  const l1 = YijMedia.createMediaE2EE({ role: "caller", keys: legacy1 });
+  const l2 = YijMedia.createMediaE2EE({ role: "callee", keys: legacy2 });
+  const encL = await l1.encryptFrame({ data: payload.slice().buffer, timestamp: 4 });
+  const decL = await l2.decryptFrame(encL);
+  assert.deepEqual(new Uint8Array(decL.data), payload, "بلا nonces = سلوك v1 القديم");
+});
+
+test("nonce شاذ (قصير/غير سدس-عشري) يعامل كغياب — ووعد المفاتيح يحسم عند أول إطار", async () => {
+  const nC = HEX(32), nE = HEX(32);
+  // nonce فاسد كليًا → ملح فارغ → يطابق المسار القديم
+  const bad1 = await YijMedia.deriveKeys(globalThis.__shared, { callerNonce: "zz-not-hex", calleeNonce: nE });
+  const bad2 = await YijMedia.deriveKeys(globalThis.__shared);
+  const b1 = YijMedia.createMediaE2EE({ role: "caller", keys: bad1 });
+  const b2 = YijMedia.createMediaE2EE({ role: "callee", keys: bad2 });
+  const payload = crypto.getRandomValues(new Uint8Array(40));
+  const encB = await b1.encryptFrame({ data: payload.slice().buffer, timestamp: 5 });
+  const decB = await b2.decryptFrame(encB);
+  assert.deepEqual(new Uint8Array(decB.data), payload, "nonce الفاسد = غياب = سلوك قديم");
+  // مفاتيح كوعد (مسار المكالمة الحي) — أول إطار ينتظر الحسم ويُفك عند القرين
+  const keysP = Promise.resolve(await YijMedia.deriveKeys(globalThis.__shared, { callerNonce: nC, calleeNonce: nE }));
+  const pCaller = YijMedia.createMediaE2EE({ role: "caller", keys: keysP });
+  const pCallee = YijMedia.createMediaE2EE({ role: "callee", keys: Promise.resolve(await YijMedia.deriveKeys(globalThis.__shared, { callerNonce: nC, calleeNonce: nE })) });
+  const encP = await pCaller.encryptFrame({ data: payload.slice().buffer, timestamp: 6 });
+  const decP = await pCallee.decryptFrame(encP);
+  assert.deepEqual(new Uint8Array(decP.data), payload, "وعد المفاتيح يحسم قبل أول إطار");
+});

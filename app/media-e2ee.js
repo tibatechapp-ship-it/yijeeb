@@ -15,12 +15,30 @@ const YijMedia = (() => {
   const unb64 = (s) =>
     (typeof atob === "function" ? Uint8Array.from(atob(s), (c) => c.charCodeAt(0)) : Uint8Array.from(Buffer.from(s, "base64")));
 
-  /** مشتق مفتاحي الاتجاهين من سر ECDH الخام — حتمي للطرفين */
-  async function deriveKeys(rawSharedB64) {
+  /** درس المراجعة 2026-12-16 (مفاتيح وسائط لكل مكالمة): سر ECDH بمفاتيح ثابتة
+   * يتكرر عبر المكالمات — وبادئة IV العشوائية 32-بت + عداد يبدأ من صفر تعني
+   * احتمال تكرار IV فعلي عبر المكالمات في GCM. العلاج بنمط ZRTP: nonce من الطرفين
+   * (32 بايت لكل طرف تعبر الإشارات معتمة) يدخل ملح HKDF — مفاتيح لكل مكالمة
+   * حتى مع السر نفسه. بلا nonces → السلوك القديم حرفيًا (توافق كامل).
+   * nonce سدس-عشري 64 حرفًا حصرًا — غير صالح يعامل كغياب (توافق مع عميل قديم). */
+  function nonceBytes(n) {
+    if (typeof n !== "string" || !/^[0-9a-fA-F]{64}$/.test(n)) return null;
+    const out = new Uint8Array(32);
+    for (let i = 0; i < 32; i++) out[i] = parseInt(n.slice(i * 2, i * 2 + 2), 16);
+    return out;
+  }
+
+  async function deriveKeys(rawSharedB64, opts = {}) {
     if (!rawSharedB64) throw new Error("السر المشترك مطلوب لمفاتيح الوسائط");
+    const nA = nonceBytes(opts.callerNonce);
+    const nB = nonceBytes(opts.calleeNonce);
+    // الملح: nonce المتصل ثم nonce المستقبل بترتيب قياسي متفق عليه — الطرفان يحسبان
+    // نفس الملح مهما كان دورهما؛ الغياب (عميل قديم) = ملح فارغ = مفاتيح v1 نفسها
+    const salt = nA && nB ? new Uint8Array(64) : new Uint8Array(0);
+    if (nA && nB) { salt.set(nA, 0); salt.set(nB, 32); }
     const base = await crypto.subtle.importKey("raw", unb64(rawSharedB64), "HKDF", false, ["deriveKey"]);
     const mk = (info) => crypto.subtle.deriveKey(
-      { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: enc.encode(info) },
+      { name: "HKDF", hash: "SHA-256", salt, info: enc.encode(info) },
       base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]
     );
     return { a2b: await mk("yijeeb-media-v1/caller-to-callee"), b2a: await mk("yijeeb-media-v1/callee-to-caller") };
@@ -46,11 +64,25 @@ const YijMedia = (() => {
     return { code, fp };
   }
 
-  /** مثيل تشفير/فك لإطار واحد حسب الدور */
+  /** مثيل تشفير/فك لإطار واحد حسب الدور — keys قد تكون وعدًا (مفاتيح لكل مكالمة
+   * تُحسم عند وصول nonce الطرف؛ الإطارات لا تجري قبل اكتمال تفاوض ICE أصلًا) */
   function createMediaE2EE({ role, keys }) {
     if (role !== "caller" && role !== "callee") throw new Error("الدور غير معروف (caller|callee)");
-    const sendKey = role === "caller" ? keys.a2b : keys.b2a;
-    const recvKey = role === "caller" ? keys.b2a : keys.a2b;
+    let sendKey = null;
+    let recvKey = null;
+    async function ensureKeys() {
+      if (sendKey) return;
+      const k = keys instanceof Promise ? await keys : keys;
+      if (!k || !k.a2b || !k.b2a) throw new Error("مفاتيح الوسائط غير جاهزة");
+      sendKey = role === "caller" ? k.a2b : k.b2a;
+      recvKey = role === "caller" ? k.b2a : k.a2b;
+    }
+    // مفاتيح متزامنة (الاختبارات والمسار القديم) تُثبت فورًا كالسابق — بلا microtask
+    if (!(keys instanceof Promise)) {
+      if (!keys || !keys.a2b || !keys.b2a) throw new Error("مفاتيح الوسائط غير جاهزة");
+      sendKey = role === "caller" ? keys.a2b : keys.b2a;
+      recvKey = role === "caller" ? keys.b2a : keys.a2b;
+    }
     const prefix = crypto.getRandomValues(new Uint8Array(4));
     let counter = 0;
 
@@ -69,6 +101,7 @@ const YijMedia = (() => {
         throw new Error("إطار غير صالح");
       }
       const data = chunk.data instanceof Uint8Array ? chunk.data : new Uint8Array(chunk.data);
+      await ensureKeys();
       const iv = nextIv();
       const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, sendKey, data);
       const out = new Uint8Array(12 + ct.byteLength);
@@ -80,12 +113,13 @@ const YijMedia = (() => {
     async function decryptFrame(chunk) {
       const buf = chunk.data instanceof Uint8Array ? chunk.data : new Uint8Array(chunk.data);
       if (buf.length < 13) throw new Error("إطار مشفر قصير جدًا");
+      await ensureKeys();
       const iv = buf.slice(0, 12);
       const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, recvKey, buf.slice(12));
       return { ...chunk, data: pt };
     }
 
-    return { role, encryptFrame, decryptFrame, sendKey, recvKey };
+    return { role, encryptFrame, decryptFrame, get sendKey() { return sendKey; }, get recvKey() { return recvKey; } };
   }
 
   /** هل يدعم المتصفح حقن المحولات؟ (legacy insertable streams أو ScriptTransform) */
