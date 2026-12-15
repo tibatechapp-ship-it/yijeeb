@@ -756,6 +756,7 @@ async function enterApp() {
   await loadConversations();
   // N2/N3/N4: سجل التاجر المحلي — يُحمّل بعد معرفة الهوية، والفحص الدوري للتذكير كل دقيقة
   mLedgerLoad();
+  mCatalogLoad(); // N1: الكتالوج المحلي — نفس دورة السجل
   if (!merchantTimerStarted) {
     merchantTimerStarted = true;
     merchantTimerHandle = setInterval(updateOrderRemindBar, 60 * 1000);
@@ -897,6 +898,7 @@ async function openSafety() {
   $("safety-result").textContent = "";
   $("safety-manual").value = "";
   $("safety-video").classList.add("hidden");
+  updateSafetyState(); // ن10: حالة التوثيق الحالية تظهر مع فتح البطاقة
   $("safety-modal").classList.remove("hidden");
 }
 function closeSafety() { stopSafetyScan(); $("safety-modal").classList.add("hidden"); }
@@ -904,7 +906,11 @@ async function verifyPeerKey(key) {
   if (!state.activeConv || !state.myKeys || !key) return;
   const num = await YijCrypto.safetyNumber(state.myKeys.publicKey, String(key).trim());
   const expected = await YijCrypto.safetyNumber(state.myKeys.publicKey, state.activeConv.peerPublicKey);
-  $("safety-result").textContent = (num === expected ? t("safetyMatch") : t("safetyMismatch")) + "\n" + formatSafety(num);
+  const match = num === expected;
+  // ن10: المطابقة (بالمسح أو اللصق) توثّق المفتاح لهذه المحادثة محليًا
+  if (match) markVerified(state.activeConv.id, state.activeConv.peerPublicKey);
+  $("safety-result").textContent = (match ? t("safetyMatchVerified") : t("safetyMismatch")) + "\n" + formatSafety(num);
+  updateSafetyState();
 }
 async function scanSafetyQr() {
   if (!("BarcodeDetector" in window)) { $("safety-result").textContent = t("qrUnsupported"); return; }
@@ -926,6 +932,42 @@ async function scanSafetyQr() {
     }, 400);
   } catch { stopSafetyScan(); $("safety-result").textContent = t("safetyScanFail"); }
 }
+
+/* ===== N10: توثيق مفتاح الطرف — بطاقة QR + رقم أمان + قرار موثق محليًا =====
+   المطابقة (بالمسح أو المقارنة البصرية) قرار إنساني — يُحفظ على الجهاز فقط:
+   yijeeb_verified_<userId> = { convId: {pk, ts} } — مربوط بالمفتاح نفسه فإذا
+   استُبدل مفتاح الطرف سقط التوثيق تلقائيًا (TOFU صريح). لا يغادر الجهاز أبدًا. */
+function verifiedKeyOf() { return "yijeeb_verified_" + (state.user ? state.user.id : "x"); }
+let verifiedMap = null;
+function verifiedLoad() {
+  if (verifiedMap) return verifiedMap;
+  try { verifiedMap = JSON.parse(localStorage.getItem(verifiedKeyOf()) || "{}"); } catch { verifiedMap = {}; }
+  if (!verifiedMap || typeof verifiedMap !== "object" || Array.isArray(verifiedMap)) verifiedMap = {};
+  return verifiedMap;
+}
+function markVerified(convId, peerPublicKey) {
+  const m = verifiedLoad();
+  m[String(convId)] = { pk: String(peerPublicKey), ts: Date.now() };
+  try { localStorage.setItem(verifiedKeyOf(), JSON.stringify(m)); } catch { /* اختياري */ }
+}
+function isVerified(convId) {
+  const m = verifiedLoad();
+  const e = m[String(convId)];
+  const conv = state.activeConv;
+  return !!(e && conv && String(conv.id) === String(convId) && e.pk === conv.peerPublicKey);
+}
+function trustPeerKey() {
+  const conv = state.activeConv;
+  if (!conv || !conv.peerPublicKey) return;
+  markVerified(conv.id, conv.peerPublicKey);
+  updateSafetyState();
+  $("safety-result").textContent = t("safetyTrusted");
+}
+function updateSafetyState() {
+  const el = $("safety-state");
+  if (el && state.activeConv) el.textContent = t(isVerified(state.activeConv.id) ? "safetyStateOk" : "safetyStateNo");
+}
+$("safety-trust").addEventListener("click", trustPeerKey);
 
 /* ================== P0-2: 2FA + الجلسات · WS-3.2: الأجهزة ================== */
 async function loadSecurityPanel() {
@@ -1611,6 +1653,44 @@ function mLedgerSave() {
     localStorage.setItem(mLedgerKey(), JSON.stringify(mLedger));
   } catch { /* السجل اختياري — لا يمنع الإرسال */ }
 }
+// N1: الكتالوج المشفر — سجل محلي لكل محادثة (أحدث إصدار يفوز) بمفتاح لكل مستخدم،
+// ومسودة محرر تُحفظ محليًا ولا تُرسل إلا بموافقة صريحة (نمط الموافقة المرتبطة)
+let mCatalog = {};
+let mCatalogReady = false;
+let catDraft = null;
+function mCatalogKey() {
+  return "yijeeb_mcatalog_" + (state.user ? state.user.id : "x");
+}
+function catDraftKey() {
+  return "yijeeb_mcatalog_draft_" + (state.user ? state.user.id : "x");
+}
+function mCatalogLoad() {
+  if (typeof YijCatalog === "undefined") return;
+  try {
+    const v = JSON.parse(localStorage.getItem(mCatalogKey()) || "{}");
+    if (v && typeof v === "object" && !Array.isArray(v)) mCatalog = v;
+  } catch { mCatalog = {}; }
+  try { catDraft = JSON.parse(localStorage.getItem(catDraftKey()) || "[]"); } catch { catDraft = []; }
+  if (!Array.isArray(catDraft)) catDraft = [];
+  mCatalogReady = true;
+}
+function mCatalogSave() {
+  try {
+    if (typeof YijCatalog !== "undefined") YijCatalog.trimCatalogs(mCatalog);
+    localStorage.setItem(mCatalogKey(), JSON.stringify(mCatalog));
+  } catch { /* اختياري — لا يمنع الإرسال */ }
+}
+function catDraftSave() {
+  try { localStorage.setItem(catDraftKey(), JSON.stringify(catDraft || [])); } catch { /* اختياري */ }
+}
+function catalogFeed(m, env) {
+  if (!mCatalogReady || typeof YijCatalog === "undefined") return;
+  const convId = m.conversationId != null ? m.conversationId : (state.activeConv && state.activeConv.id);
+  const before = mCatalog[convId] ? mCatalog[convId].rev : 0;
+  YijCatalog.applyCatalog(mCatalog, convId, env, Number(m.time) || Date.now());
+  const after = mCatalog[convId] ? mCatalog[convId].rev : 0;
+  if (after !== before) mCatalogSave();
+}
 function mLedgerFeed(m, env, mine) {
   if (!mLedgerReady || typeof YijMerchant === "undefined") return;
   const o = YijMerchant.isOrderEnv(env);
@@ -1736,6 +1816,69 @@ function appendOrderCard(m, env, prepend = false) {
   if (prepend) $("messages").prepend(div); else $("messages").appendChild(div);
   if (!prepend) $("messages").scrollTop = $("messages").scrollHeight;
 }
+// N1: بطاقة الكتالوج — بنود وأسعار داخل الحاوية المشفرة + شارة توثيق المفتاح (ن10) للـDM
+function appendCatalogCard(m, env, prepend = false) {
+  const mine = m.senderId === state.user.id;
+  const v = YijCatalog.isCatalogEnv(env);
+  if (!v) return;
+  const div = document.createElement("div");
+  div.className = "msg " + (mine ? "mine" : "other");
+  div.dataset.mid = m.id;
+  if (!mine) {
+    const who = document.createElement("div"); who.className = "who"; who.textContent = m.senderName;
+    div.appendChild(who);
+  }
+  const card = document.createElement("div"); card.className = "cat-card";
+  const head = document.createElement("div"); head.className = "cat-head";
+  const b = document.createElement("b"); b.textContent = "🛍️ " + t("catTitle");
+  const rev = document.createElement("span"); rev.className = "cat-rev";
+  rev.textContent = t("catRev").replace("{n}", String(v.rev));
+  head.append(b, rev);
+  card.appendChild(head);
+  // ن10: شارة توثيق مفتاح المرسل في الـDM — الثقة تُبنى للناس لا للمهندسين
+  const conv = state.activeConv;
+  if (conv && conv.type === "dm") {
+    const badge = document.createElement("span");
+    badge.className = "cat-badge " + (isVerified(conv.id) ? "ok" : "warn");
+    badge.textContent = t(isVerified(conv.id) ? "catVerified" : "catUnverified");
+    card.appendChild(badge);
+  }
+  const list = document.createElement("div"); list.className = "cat-list";
+  for (const it of v.items) {
+    const row = document.createElement("div"); row.className = "cat-item";
+    const name = document.createElement("b"); name.textContent = it.n;
+    const price = document.createElement("span"); price.className = "cat-price"; price.textContent = it.p;
+    row.append(name, price);
+    if (it.d) { const d = document.createElement("small"); d.textContent = it.d; row.appendChild(d); }
+    list.appendChild(row);
+  }
+  card.appendChild(list);
+  const small = document.createElement("small");
+  small.textContent = fmtTime(m.time) + (mine ? " ✓" : "");
+  div.append(card, small);
+  if (prepend) $("messages").prepend(div); else $("messages").appendChild(div);
+  if (!prepend) $("messages").scrollTop = $("messages").scrollHeight;
+}
+// N1: إرسال الكتالوج — نفس مسار الطلب تمامًا: ختم داخل الحاوية بلا نوع خادمي جديد
+async function sendCatalog() {
+  if (!state.activeKey || !state.activeConv) return alert(t("keyNotReady"));
+  if (!catDraft || !catDraft.length) return alert(t("catEmpty"));
+  const prev = mCatalog[state.activeConv.id];
+  const env = YijCatalog.catalogEnv(catDraft, (prev ? prev.rev : 0) + 1);
+  if (!env) return alert(t("catMax"));
+  env.f = state.user.id;
+  const { ciphertext, iv } = await sealEnvelope(env);
+  const wire = {
+    localId: newLocalId(),
+    ciphertext, iv, type: "text", // النوع الخارجي ثابت نصي — الخادم لا يميز الكتالوجات (zero metadata)
+    ts: YijCrypto.obfuscateTs(Date.now()),
+    key_version: state.activeConv.type === "dm" ? 1 : (state.activeKeyVersion || 1),
+  };
+  if (state.activeConv.token) wire.tk = state.activeConv.token;
+  else wire.conversationId = state.activeConv.id;
+  await emitWithOutbox(wire);
+  flashStatus(t("catSent"));
+}
 // N4: شريط التذكير — يظهر داخل المحادثة على جهاز التاجر لطلب تجاوز زمن الرد المقرر
 function updateOrderRemindBar() {
   const bar = $("order-remind");
@@ -1793,8 +1936,48 @@ function renderMerchantDash() {
     box.appendChild(row);
   }
 }
+// N1: محرر الكتالوج داخل لوحة التاجر — مسودة محلية خالصة، والإرسال بموافقة صريحة
+function renderCatalogEditor() {
+  const box = $("cat-items");
+  if (!box || typeof YijCatalog === "undefined") return;
+  box.innerHTML = "";
+  if (!catDraft || !catDraft.length) { box.innerHTML = `<p class="empty">${t("catEmpty")}</p>`; return; }
+  for (const it of catDraft) {
+    const row = document.createElement("div"); row.className = "dash-row cat-draft-row";
+    const b = document.createElement("b"); b.textContent = it.n;
+    const p = document.createElement("small"); p.textContent = it.p + (it.d ? " · " + it.d : "");
+    const x = document.createElement("button"); x.className = "ghost"; x.textContent = t("catRemove");
+    x.addEventListener("click", () => {
+      catDraft = catDraft.filter((e) => e.id !== it.id);
+      catDraftSave(); renderCatalogEditor();
+    });
+    row.append(b, p, x);
+    box.appendChild(row);
+  }
+}
+$("cat-add").addEventListener("click", () => {
+  if (typeof YijCatalog === "undefined") return;
+  const name = String($("cat-name").value || "").trim();
+  const price = String($("cat-price").value || "").trim();
+  const desc = String($("cat-desc").value || "").trim();
+  if (!name || !price) return;
+  if (catDraft.length >= YijCatalog.CATALOG_MAX_ITEMS) { flashStatus(t("catMax")); return; }
+  catDraft.push({
+    id: YijCatalog.genItemId(),
+    n: name.slice(0, YijCatalog.ITEM_NAME_MAX),
+    p: price.slice(0, YijCatalog.ITEM_PRICE_MAX),
+    ...(desc ? { d: desc.slice(0, YijCatalog.ITEM_DESC_MAX) } : {}),
+  });
+  $("cat-name").value = ""; $("cat-price").value = ""; $("cat-desc").value = "";
+  catDraftSave(); renderCatalogEditor();
+});
+$("cat-send").addEventListener("click", async () => {
+  $("merchant-modal").classList.add("hidden");
+  await sendCatalog();
+});
 $("merchant-btn").addEventListener("click", () => {
   renderMerchantDash();
+  renderCatalogEditor();
   $("merchant-modal").classList.remove("hidden");
 });
 $("close-merchant").addEventListener("click", () => $("merchant-modal").classList.add("hidden"));
@@ -1951,6 +2134,13 @@ function renderEnvelope(m, env, prepend = false) {
   if (env.k === "order" && typeof YijMerchant !== "undefined" && YijMerchant.isOrderEnv(env)) {
     appendOrderCard(m, env, prepend);
     mLedgerFeed(m, env, m.senderId === state.user.id);
+    return;
+  }
+  // N1: بطاقة الكتالوج — الحمولة داخل الحاوية المشفرة، والسجل المحلي هنا فقط
+  // (نفس تحصين RV-ع3: مظروف مشوّه لا يكسر الرندر — المدقق يرفض الشكل الغريب)
+  if (env.k === "catalog" && typeof YijCatalog !== "undefined" && YijCatalog.isCatalogEnv(env)) {
+    appendCatalogCard(m, env, prepend);
+    catalogFeed(m, env);
     return;
   }
   if (env.k === "voice") appendVoice(m, env, prepend);

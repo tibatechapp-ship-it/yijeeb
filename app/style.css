@@ -344,3 +344,18 @@ header{display:flex;align-items:center;padding:10px 14px;background:var(--panel-
 .dash-row small{flex:1;opacity:.8}
 #merchant-btn.has-alert{color:#facc15;animation:yijpulse 1.6s infinite}
 @keyframes yijpulse{50%{opacity:.45}}
+/* ===== N1/N10: بطاقة الكتالوج + محرره + شارة توثيق المفتاح ===== */
+.cat-card{display:flex;flex-direction:column;gap:6px;background:rgba(13,148,136,.08);border:1px solid rgba(13,148,136,.35);border-radius:12px;padding:10px 12px;max-width:100%}
+.cat-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.cat-rev{font-size:.72rem;opacity:.7}
+.cat-badge{font-size:.72rem;padding:2px 9px;border-radius:999px;width:fit-content}
+.cat-badge.ok{background:rgba(22,163,74,.15);color:#16a34a;border:1px solid rgba(22,163,74,.5)}
+.cat-badge.warn{background:rgba(250,204,21,.12);color:#ca8a04;border:1px solid rgba(250,204,21,.5)}
+.cat-list{display:flex;flex-direction:column;gap:6px}
+.cat-item{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;border-top:1px dashed var(--line);padding-top:6px}
+.cat-item:first-child{border-top:0;padding-top:0}
+.cat-item small{flex-basis:100%;opacity:.8}
+.cat-price{margin-inline-start:auto;font-weight:700;color:var(--mint)}
+.cat-row{display:grid;grid-template-columns:1fr;gap:6px;margin:8px 0}
+.cat-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
+.cat-draft-row small{flex:1}

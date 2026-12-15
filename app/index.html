@@ -357,7 +357,11 @@
       <button id="safety-verify" class="primary" data-i18n="safetyVerify">تحقق</button>
     </div>
     <video id="safety-video" class="safety-video hidden" autoplay playsinline muted></video>
+    <p id="safety-state" class="hint"></p>
     <p id="safety-result" class="hint"></p>
+    <div class="safety-actions">
+      <button id="safety-trust" class="ghost" data-i18n="safetyTrustBtn">طابقُه بصريًا — وثّق المفتاح</button>
+    </div>
     <button id="safety-close" class="ghost" data-i18n="close">إغلاق</button>
   </div>
 </section>
@@ -385,6 +389,18 @@
     </div>
     <h4 class="dash-h" data-i18n="mDashFollow">تحتاج متابعة</h4>
     <div id="dash-follow"></div>
+    <h4 class="dash-h" data-i18n="catMine">كتالوجي المشفر</h4>
+    <p class="hint" data-i18n="catHint">بنود وأسعار داخل الحاوية المشفرة نفسها — يُشارك كرسالة عادية، والخادم لا يرى شيئًا.</p>
+    <div id="cat-items"></div>
+    <div class="cat-row">
+      <input id="cat-name" maxlength="80" data-i18n-ph="catNamePh" placeholder="اسم البند">
+      <input id="cat-price" maxlength="24" data-i18n-ph="catPricePh" placeholder="السعر">
+      <input id="cat-desc" maxlength="200" data-i18n-ph="catDescPh" placeholder="وصف (اختياري)">
+    </div>
+    <div class="cat-actions">
+      <button id="cat-add" class="ghost" data-i18n="catAdd">إضافة بند</button>
+      <button id="cat-send" data-i18n="catSend">مشاركة الكتالوج مع المحادثة الحالية</button>
+    </div>
     <button id="close-merchant" class="ghost" data-i18n="close">إغلاق</button>
   </div>
 </section>
@@ -430,9 +446,10 @@
 <script src="/vault.js?v=1"></script>
 <script src="/applock.js?v=1"></script>
 <script src="/merchant.js?v=1"></script>
+<script src="/catalog.js?v=1"></script>
 <script src="/vendor/qrcode.js?v=1"></script>
 <script src="/google.js?v=1"></script>
-<script src="/app.js?v=12"></script>
+<script src="/app.js?v=13"></script>
 <script src="/assistant.js?v=6"></script>
 <script src="/agents.js?v=6"></script>
 </body>

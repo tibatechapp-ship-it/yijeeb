@@ -1,4 +1,4 @@
-const CACHE = "yijeeb-v15"; // جولة 2026-12: خادمة إشعارات محسّنة (tag/lang/dir)
+const CACHE = "yijeeb-v16"; // جولة 2026-12: ن1 كتالوج التاجر + ن10 التوثيق
 // أصول التطبيق تُسبق التخزين عند التثبيت — TYB-7: كانت القائمة ناقصة 8 ملفات (identity،
 // media-e2ee، fanout، webxdc، vault، applock، local-rules، words-ar) وتطبيقات webxdc
 // نفسها، فكان أول تحميل أوفلاين يفشل. الطلبات ذات ?v= تُخزَّن بمفتاحها الكامل.
@@ -8,7 +8,7 @@ const ASSETS = [
   "/", "/index.html", "/style.css", "/app.js", "/i18n.js", "/crypto.js", "/ratchet.js",
   "/vendor/qrcode.js", "/assistant.js", "/agents.js", "/local-rules.js", "/words-ar.js",
   "/identity.js", "/media-e2ee.js", "/fanout.js", "/webxdc.js", "/vault.js", "/applock.js",
-  "/google.js", "/merchant.js", // G-1 + N2/N3/N4: وحدة وضع التاجر النقية
+  "/google.js", "/merchant.js", "/catalog.js", // G-1 + N1/N2/N3/N4: وحدات وضع التاجر النقية
   "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png",
   "/webxdc/xdc-bridge.js", "/webxdc/poll/index.html", "/webxdc/poll/app.js",
   "/webxdc/list/index.html", "/webxdc/list/app.js",
