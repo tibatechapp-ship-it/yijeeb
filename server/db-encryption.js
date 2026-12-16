@@ -86,26 +86,55 @@ const passthrough = makeFieldCipher(null);
 // هو (توافق مع ملفات مكتوبة قبل التفعيل — يُعاد تشفيرها في الكتابة القادمة).
 const FILE_PREFIX = "enc2:";
 
-function encryptBuffer(key, buf) {
+// الجولة البحثية (درس AWS Encryption SDK — ربط السياق بـAAD): صيغة enc3 تربط
+// اسم الملف بالبصمة — نسخ ملف مشفر تحت اسم آخر يُرفض فكّه فورًا، فلا إعادة
+// وسام ولا تبديل هوية تشفيريًا. enc2 يبقى مقروءًا (توافق خلفي) ولا يُكتب جديدًا.
+const FILE_PREFIX_V3 = "enc3:";
+
+function fileAAD(name) {
+  return Buffer.from("yijeeb-file:" + String(name), "utf8");
+}
+
+function encryptBuffer(key, buf, name) {
   if (!key) return buf;
   const iv = crypto.randomBytes(12);
   const c = crypto.createCipheriv("aes-256-gcm", key, iv);
+  if (typeof name === "string" && name) c.setAAD(fileAAD(name));
   const ct = Buffer.concat([c.update(buf), c.final()]);
+  const prefix = (typeof name === "string" && name) ? FILE_PREFIX_V3 : FILE_PREFIX;
+  const head = (typeof name === "string" && name)
+    ? Buffer.from(name, "utf8").toString("base64url") + ":" : "";
   return Buffer.concat([
-    Buffer.from(FILE_PREFIX, "utf8"),
-    Buffer.from(iv.toString("base64url") + ":" + ct.toString("base64url") + ":" + c.getAuthTag().toString("base64url"), "utf8"),
+    Buffer.from(prefix, "utf8"),
+    Buffer.from(head + iv.toString("base64url") + ":" + ct.toString("base64url") + ":" + c.getAuthTag().toString("base64url"), "utf8"),
   ]);
 }
 
-function decryptBuffer(key, stored) {
+function decryptBuffer(key, stored, name) {
   const buf = Buffer.isBuffer(stored) ? stored : Buffer.from(stored);
-  if (!buf.subarray(0, 5).toString("utf8").startsWith(FILE_PREFIX)) return buf;
-  const parts = buf.subarray(5).toString("utf8").split(":");
-  if (parts.length !== 3) throw new Error("ملف مشفر تالف");
+  const head = buf.subarray(0, 5).toString("utf8");
+  const isV2 = head.startsWith(FILE_PREFIX);
+  const isV3 = head.startsWith(FILE_PREFIX_V3);
+  if (!isV2 && !isV3) return buf;
+  const body = buf.subarray(isV3 ? 5 : 5).toString("utf8");
+  const parts = body.split(":");
+  if (isV3 && parts.length !== 4) throw new Error("ملف مشفر تالف");
+  if (isV2 && parts.length !== 3) throw new Error("ملف مشفر تالف");
+  // enc3 بلا اسم المستدعي يُرفض — ملف مربوط بسياق لا يُفك بلا سياقه
+  if (isV3 && !(typeof name === "string" && name)) throw new Error("ملف مربوط بسياق مفقود");
+  const storedName = isV3 ? Buffer.from(parts[0], "base64url").toString("utf8") : null;
+  const ivPart = isV3 ? parts[1] : parts[0];
+  const ctPart = isV3 ? parts[2] : parts[1];
+  const tagPart = isV3 ? parts[3] : parts[2];
+  // enc3: الوسام المُعلن في الترويسة يجب أن يطابق سياق المستدعي — الترويسة خارج
+  // البصمة فتلاعبها معلن؛ AAD مشتق من اسم المستدعي حصرًا لا من الترويسة القابلة للتحرير
+  if (isV3 && storedName !== name) throw new Error("إعادة وسام مرفوضة — الملف مربوط بسياق آخر");
   // تثبيت طول البصمة 16 — يرفض tag مقصوصًا (كان يمر إذا طابق بادئة الحقيقي)
-  const d = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(parts[0], "base64url"), { authTagLength: 16 });
-  d.setAuthTag(Buffer.from(parts[2], "base64url"));
-  return Buffer.concat([d.update(Buffer.from(parts[1], "base64url")), d.final()]);
+  const d = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(ivPart, "base64url"), { authTagLength: 16 });
+  d.setAuthTag(Buffer.from(tagPart, "base64url"));
+  // enc3: AAD = سياق المستدعي — أي خلط ملفين يكسر البصمة ويرمي
+  if (isV3) d.setAAD(fileAAD(name));
+  return Buffer.concat([d.update(Buffer.from(ctPart, "base64url")), d.final()]);
 }
 
 function newSaltB64() { return crypto.randomBytes(16).toString("base64"); }

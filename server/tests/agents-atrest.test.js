@@ -126,16 +126,19 @@ describe("AgentStore بكلمة مرور — القاعدة والملفات ع�
     const ev = store.allLedgerEvents()[0];
     assert.deepEqual(ev.payload, { tool: "memory.add", args: "سرية" }, "الفك الشفاف يعيد الحمولة للتحقق");
   });
-  test("ملفات التصدير والمستندات على القرص: enc2 حصرًا — والقراءة العكسية صحيحة", () => {
-    // ملف صادرات يدوي عبر fileEnc — ومستند عبر fileEnc نفسه
+  test("ملفات التصدير والمستندات على القرص: enc3 بسياق اسمها — والقراءة العكسية صحيحة", () => {
+    // ملف صادرات يدوي عبر fileEnc — ومستند عبر fileEnc نفسه — الجولة البحثية:
+    // enc3 يربط اسم الملف بالبصمة بـAAD فلا إعادة وسام تحت اسم آخر
     const expPath = path.join(store.exportDir, "exp-test.json");
     const docPath = path.join(store.docsDir, "doc-test.md");
-    fs.writeFileSync(expPath, store.fileEnc(Buffer.from(JSON.stringify({ kind: "memory", count: 1, items: [{ content: "سرية" }] })), "utf8"));
-    fs.writeFileSync(docPath, store.fileEnc(Buffer.from("# تقرير\n\nمحتوى", "utf8")));
-    assert.equal(fs.readFileSync(expPath).toString("utf8", 0, 5), "enc2:", "الصادرة مشفرة على القرص");
-    assert.equal(fs.readFileSync(docPath).toString("utf8", 0, 5), "enc2:", "المستند مشفر على القرص");
-    assert.deepEqual(JSON.parse(store.fileDec(fs.readFileSync(expPath)).toString("utf8")).items[0].content, "سرية");
-    assert.equal(store.fileDec(fs.readFileSync(docPath)).toString("utf8"), "# تقرير\n\nمحتوى");
+    fs.writeFileSync(expPath, store.fileEnc(Buffer.from(JSON.stringify({ kind: "memory", count: 1, items: [{ content: "سرية" }] })), "exp-test.json"));
+    fs.writeFileSync(docPath, store.fileEnc(Buffer.from("# تقرير\n\nمحتوى", "utf8"), "doc-test.md"));
+    assert.equal(fs.readFileSync(expPath).toString("utf8", 0, 5), "enc3:", "الصادرة مشفرة بسياق اسمها");
+    assert.equal(fs.readFileSync(docPath).toString("utf8", 0, 5), "enc3:", "المستند مشفر بسياق اسمه");
+    assert.deepEqual(JSON.parse(store.fileDec(fs.readFileSync(expPath), "exp-test.json").toString("utf8")).items[0].content, "سرية");
+    assert.equal(store.fileDec(fs.readFileSync(docPath), "doc-test.md").toString("utf8"), "# تقرير\n\nمحتوى");
+    // تحكم معكوس: نفس البايتات تحت اسم آخر (إعادة وسام) تُرفض عند الفك
+    assert.throws(() => store.fileDec(fs.readFileSync(expPath), "doc-test.md"), /إعادة وسام/);
   });
   test("ملح التشفير محفوظ في meta — وإعادة فتح بنفس الكلمة يقرأ البيانات نفسها", () => {
     const raw = new (require("node:sqlite").DatabaseSync)(path.join(dir, "agents.db"), { readOnly: true });

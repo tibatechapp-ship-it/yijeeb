@@ -363,6 +363,9 @@ app.delete("/api/conversations/:id/members/:userId", authRequired, (req, res) =>
   stmts.removeMember.run(req.params.id, targetId);
   stmts.deleteGroupKeyForUser.run(req.params.id, targetId);
   stmts.deleteKeyVersionsForUser.run(req.params.id, targetId); // تقليل الاحتفاظ — ملفوفات غير عضو لا تُخدَم أصلًا
+  // الجولة البحثية (درس MLS RFC 9420 / Sender-Keys): المُزال كان يعرف المفتاح الحالي —
+  // العلم يضمن أن أول مشرف يفتح المحادثة يلف إصدارًا جديدًا حتى بلا مشرف متصل لحظة الإزالة
+  stmts.setKeyRotationPending.run(1, req.params.id);
   // درس المراجعة 2026-12-16 (العضو المُزال): يخرج من غرفة المحادثة فورًا —
   // وكان يبقى مستقبِلًا أحداث الغرفة بعد إزالته. ثم يُبلغ شخصيًا لأنه خرج من الغرفة.
   leaveConvRooms(targetId, Number(req.params.id));
@@ -396,6 +399,8 @@ app.post("/api/conversations/:id/group-key/bulk", authRequired, (req, res) => {
       if (!memberIds.has(e.userId)) continue;
       if (typeof e.wrapped_key !== "string" || typeof e.iv !== "string") continue;
       stmts.upsertGroupKey.run(req.params.id, e.userId, req.user.id, e.wrapped_key, e.iv, version, now);
+      // الجولة البحثية: أول لف ناجح بعد تغيّر العضوية يمحو علم التدوير المضمون
+      stmts.setKeyRotationPending.run(0, req.params.id);
       // درس المراجعة 2026-12-16 (مفاتيح المجموعات): الإصدار append-only — لقطة ملفوف
       // المغلِّف وقت اللف تبقى حية حتى بعد التدويرات اللاحقة (لا upsert يطمسها)
       stmts.insertKeyVersion.run(req.params.id, e.userId, req.user.id, e.wrapped_key, e.iv, version, now);
@@ -431,11 +436,13 @@ app.get("/api/conversations/:id/key-state", authRequired, (req, res) => {
     current: conv?.current_key_version || 1,
     mine: mine?.key_version || 0,
     up_to_date: (mine?.key_version || 0) === (conv?.current_key_version || 1),
+    // الجولة البحثية (MLS/Sender-Keys): تغيّر عضوية منذ آخر تدوير — التدوير مطلوب
+    rotation_pending: !!(conv && conv.key_rotation_pending),
   });
 });
 
 // المرحلة 3 (تقييم) — علاج حي: لفّ المفتاح الحالي لعضو يفتقده (مشرف/مالك فقط، بلا رفع إصدار)
-// بلا bump خادمي إجباري: غياب المشرف لا يجمّد المحادثة — التدوير عند الإزالة عميلي بأفضل جهد
+// غياب المشرف لا يجمّد المحادثة — والتدوير عند تغيّر العضوية مضمون بعلم key_rotation_pending
 app.post("/api/conversations/:id/group-key/for-member", authRequired, (req, res) => {
   const { userId, wrapped_key, iv } = req.body || {};
   const role = stmts.memberRole.get(req.params.id, req.user.id);
@@ -513,6 +520,8 @@ app.post("/api/conversations/:id/leave", authRequired, (req, res) => {
   stmts.removeMember.run(cid, req.user.id);
   stmts.deleteGroupKeyForUser.run(cid, req.user.id);
   stmts.deleteKeyVersionsForUser.run(cid, req.user.id); // تقليل الاحتفاظ
+  // الجولة البحثية (MLS/Sender-Keys): المغادر يعرف المفتاح الحالي — التدوير مضمون عند الفتح
+  stmts.setKeyRotationPending.run(1, cid);
   // درس المراجعة 2026-12-16: المغادر يخرج من الغرفة فورًا قبل البث لبقية الأعضاء
   leaveConvRooms(req.user.id, cid);
   emitToUser(req.user.id, "member:removed", { conversationId: cid, userId: req.user.id });

@@ -123,8 +123,9 @@ class AgentStore {
   close() { try { this.db.close(); } catch { /* أُغلق سابقًا */ } }
 
   // تشفير/فك ملفات الخادم (صادرات JSON ومستندات MD) — بلا مفتاح = مرور مباشر
-  fileEnc(buf) { return enc.encryptBuffer(this.fileKey, buf); }
-  fileDec(buf) { return enc.decryptBuffer(this.fileKey, buf); }
+  // الجولة البحثية: الاسم يربط الملف بسياقه بـAAD (enc3) — إعادة الوسام تُرفض تشفيريًا
+  fileEnc(buf, name) { return enc.encryptBuffer(this.fileKey, buf, name); }
+  fileDec(buf, name) { return enc.decryptBuffer(this.fileKey, buf, name); }
 
   /* ---------------- meta ---------------- */
   setMeta(key, value) {

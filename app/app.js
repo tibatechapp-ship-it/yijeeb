@@ -1365,23 +1365,10 @@ function connectSocket() {
       if (state.activeConv && state.activeConv.id === conversationId) { $("back").click(); flashStatus(t("removedFromGroup")); }
       return;
     }
-    // تدوير فوري من مشرف متصل (أفضل جهد — 409 إن سبقني مشرف آخر فنعيد الجلب)
+    // تدوير فوري من مشرف متصل — وحدة التدوير نفسها؛ العلم الخادمي يضمنه عند الفتح أيضًا
     if (!state.activeConv || state.activeConv.id !== conversationId || !state.activeKey || state.activeConv.type === "dm") return;
     try {
-      const { members } = await api(`/api/conversations/${conversationId}/members`);
-      const me = members.find((m) => m.id === state.user.id);
-      if (!me || !["owner", "admin"].includes(me.role)) return;
-      const st = await api(`/api/conversations/${conversationId}/key-state`);
-      const newKey = await YijCrypto.generateGroupKey();
-      const entries = [];
-      for (const m of members) {
-        if (!m.public_key) continue;
-        const w = await YijCrypto.wrapGroupKeyForMember(newKey, state.myKeys.privateKey, m.public_key);
-        entries.push({ userId: m.id, ...w });
-      }
-      const v = st.current + 1;
-      await api(`/api/conversations/${conversationId}/group-key/bulk`, { method: "POST", body: JSON.stringify({ entries, key_version: v }) });
-      state.activeKey = newKey; state.activeKeyVersion = v;
+      await rotateGroupKey(state.activeConv);
     } catch { try { state.activeKey = null; await ensureGroupKey(state.activeConv); } catch { /* سبقنا مشرف آخر */ } }
   });
   state.socket.on("member:role", async ({ userId, role }) => {
@@ -2669,6 +2656,15 @@ async function openConversation(conv) {
       const meAdmin = (members || []).find((m) => m.id === state.user.id);
       $("manage-group").classList.toggle("hidden", !(meAdmin && ["owner", "admin"].includes(meAdmin.role)));
       healGroupKeys(conv).catch(() => {});
+      // الجولة البحثية (MLS/Sender-Keys): تدوير مضمون عند تغيّر العضوية — العلم الخادمي
+      // يجعل أول مشرف يفتح المحادثة يلف إصدارًا جديدًا حتى بلا مشرف متصل لحظة التغيّر
+      try {
+        const st = await api(`/api/conversations/${conv.id}/key-state`);
+        if (st.rotation_pending && meAdmin && ["owner", "admin"].includes(meAdmin.role)) {
+          await rotateGroupKey(conv);
+          flashStatus(t("keyUpdated"));
+        }
+      } catch { /* 409 سبقنا مشرف آخر — المحاولة التالية عند الفتح */ }
     } catch { state.membersMap[conv.id] = {}; $("manage-group").classList.add("hidden"); }
   }
 
@@ -3421,24 +3417,34 @@ $("group-form").addEventListener("submit", async (e) => {
 $("rotate-key").addEventListener("click", async () => {
   if (!state.activeConv || state.activeConv.type === "dm") return;
   if (!confirm("🔄?")) return;
-  try {
-    const { members } = await api(`/api/conversations/${state.activeConv.id}/members`);
-    const newKey = await YijCrypto.generateGroupKey();
-    const entries = [];
-    for (const m of members) {
-      if (!m.public_key) continue;
-      const w = await YijCrypto.wrapGroupKeyForMember(newKey, state.myKeys.privateKey, m.public_key);
-      entries.push({ userId: m.id, ...w });
-    }
-    const st = await api(`/api/conversations/${state.activeConv.id}/key-state`);
-    const v = st.current + 1;
-    await api(`/api/conversations/${state.activeConv.id}/group-key/bulk`, { method: "POST", body: JSON.stringify({ entries, key_version: v }) });
-    state.activeKey = newKey;
-    state.activeKeyVersion = v;
-  } catch (e) { alert("✗ " + e.message); }
+  try { await rotateGroupKey(state.activeConv); }
+  catch (e) { alert("✗ " + e.message); }
 });
 
 // ===== المرحلة 3 (تقييم): إدارة المجموعة — أدوار/إزالة/مغادرة + علاج المفاتيح =====
+// الجولة البحثية (درس MLS RFC 9420 / Sender-Keys): التدوير إجراء واحد لا اجتهاد فيه —
+// كل تغيّر عضوية يرفع الإصدار: المشرف المتصل يدوّر حيًا، ومن فاته العلم الخادمي يجعله
+// أول من يفتح المحادثة يلف إصدارًا جديدًا حتى لو كان الجميع متقطعين لحظة التغيّر.
+async function rotateGroupKey(conv) {
+  if (!conv || conv.type === "dm") return null;
+  const { members } = await api(`/api/conversations/${conv.id}/members`);
+  const me = members.find((m) => m.id === state.user.id);
+  if (!me || !["owner", "admin"].includes(me.role)) return null;
+  const st = await api(`/api/conversations/${conv.id}/key-state`);
+  const newKey = await YijCrypto.generateGroupKey();
+  const entries = [];
+  for (const m of members) {
+    if (!m.public_key) continue;
+    const w = await YijCrypto.wrapGroupKeyForMember(newKey, state.myKeys.privateKey, m.public_key);
+    entries.push({ userId: m.id, ...w });
+  }
+  const v = st.current + 1;
+  await api(`/api/conversations/${conv.id}/group-key/bulk`, { method: "POST", body: JSON.stringify({ entries, key_version: v }) });
+  state.activeKey = newKey;
+  state.activeKeyVersion = v;
+  return v;
+}
+
 async function healGroupKeys(conv) {
   if (!state.activeKey || !conv || conv.type === "dm") return;
   try {
