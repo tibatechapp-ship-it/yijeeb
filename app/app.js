@@ -665,6 +665,8 @@ $("auth-form").addEventListener("submit", async (e) => {
       state.myKeys = kp;
       await storeKeypair(kp);
       const code = YijCrypto.generateRecoveryCode();
+      // نسخة مفاتيح الحساب الخادمية تبقى v1: الخادم يحفظ ciphertext/iv/salt/iterations
+      // فقط (مقيد بالحساب user_id) — ربط AAD هنا يُسقط عند التخزين فيكسر الاستعادة.
       const backup = await YijCrypto.createKeyBackup(code, kp);
       await api("/api/auth/key-backup", { method: "POST", body: JSON.stringify(backup) });
       showRecoveryCode(code);
@@ -3791,9 +3793,9 @@ if (backupExportBtn) backupExportBtn.addEventListener("click", async () => {
   $("backup-status").textContent = "…";
   try {
     const raw = await api("/api/backup/export");
-    // تشفير محلي بعبارة المستخدم: PBKDF2-SHA256 600k + AES-GCM (نمط T1)
-    const encrypted = await YijCrypto.createKeyBackup(pass, raw);
-    const blob = new Blob([JSON.stringify({ format: "yijeeb-backup", v: 1, ...encrypted })], { type: "application/json" });
+    // تشفير محلي بعبارة المستخدم مربوط بالحساب: PBKDF2-SHA256 600k + AES-GCM + AAD (M2.4 v2)
+    const encrypted = await YijCrypto.createKeyBackup(pass, raw, { aad: state.user.username });
+    const blob = new Blob([JSON.stringify({ format: "yijeeb-backup", ...encrypted })], { type: "application/json" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = "yijeeb-backup-" + new Date().toISOString().slice(0, 10) + ".json";
@@ -3857,6 +3859,7 @@ async function handleGoogleCredential(credential) {
       state.myKeys = kp;
       await storeKeypair(kp);
       const code = YijCrypto.generateRecoveryCode();
+      // نسخة مفاتيح الحساب الخادمية تبقى v1 — نفس سبب تدفق التسجيل
       const backup = await YijCrypto.createKeyBackup(code, kp);
       await api("/api/auth/key-backup", { method: "POST", body: JSON.stringify(backup) });
       showRecoveryCode(code);
@@ -3909,8 +3912,8 @@ if (gcloudSaveBtn) gcloudSaveBtn.addEventListener("click", async () => {
   $("gcloud-status").textContent = "…";
   try {
     const raw = await api("/api/backup/export");
-    const encrypted = await YijCrypto.createKeyBackup(pass, raw);
-    await api("/api/backup/cloud", { method: "POST", body: JSON.stringify({ format: "yijeeb-backup", v: 1, ...encrypted }) });
+    const encrypted = await YijCrypto.createKeyBackup(pass, raw, { aad: state.user.username });
+    await api("/api/backup/cloud", { method: "POST", body: JSON.stringify({ format: "yijeeb-backup", ...encrypted }) });
     $("gcloud-status").textContent = t("gCloudSaved");
   } catch (e) { $("gcloud-status").textContent = "✗ " + (e && e.message || ""); }
 });
@@ -3921,7 +3924,8 @@ if (gcloudRestoreBtn) gcloudRestoreBtn.addEventListener("click", async () => {
     const r = await api("/api/backup/cloud");
     const pass = prompt(t("backupImportPass"));
     if (!pass) { $("gcloud-status").textContent = ""; return; }
-    const payload = await YijCrypto.restoreFromBackup(pass, r.blob);
+    // السحابي مقيد بالحساب — نصرّح بالسياق لرفض أي نسخة منقولة لحساب آخر (M2.4 v2)
+    const payload = await YijCrypto.restoreFromBackup(pass, r.blob, { aad: state.user.username });
     if (!payload || !Array.isArray(payload.conversations)) throw new Error("bad payload");
     const imp = await api("/api/backup/import", { method: "POST", body: JSON.stringify({ conversations: payload.conversations }) });
     await loadConversations();

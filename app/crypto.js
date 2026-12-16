@@ -126,19 +126,36 @@
     const hex = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
     return hex.match(/.{8}/g).join("-");
   }
-  async function createKeyBackup(recoveryCode, keys) {
+  async function createKeyBackup(recoveryCode, keys, opts) {
     const salt = crypto.getRandomValues(new Uint8Array(16));
     const saltB64 = b64(salt);
     const iterations = 600000;
     const backupKey = await deriveBackupKey(recoveryCode, saltB64, iterations);
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, backupKey, enc.encode(JSON.stringify(keys)));
-    return { ciphertext: b64(ct), iv: b64(iv), salt: saltB64, iterations };
+    // v2 (M2.4): ربط سياق الحساب — AAD يمنع عرض النسخة المخترقة/المنقولة في
+    // سياق حساب آخر: أي تحريف بالغلاف أو باسم الحساب يفشل فك GCM فورًا.
+    const aad = opts && opts.aad != null ? enc.encode("yijeeb-backup-v2|" + String(opts.aad)) : null;
+    const ct = await crypto.subtle.encrypt(
+      aad ? { name: "AES-GCM", iv, additionalData: aad } : { name: "AES-GCM", iv },
+      backupKey, enc.encode(JSON.stringify(keys))
+    );
+    return aad
+      ? { v: 2, ciphertext: b64(ct), iv: b64(iv), salt: saltB64, iterations, aad: String(opts.aad) }
+      : { ciphertext: b64(ct), iv: b64(iv), salt: saltB64, iterations };
   }
-  async function restoreFromBackup(recoveryCode, payload) {
+  async function restoreFromBackup(recoveryCode, payload, opts) {
     const backupKey = await deriveBackupKey(recoveryCode, payload.salt, payload.iterations);
+    // v2: لا سياق معلَن = فك بسياق الغلاف نفسه (مسار الاستعادة المحلي)؛
+    // سياق مُصرَّح به لا يطابق المربوط = فشل GCM صريح (رفض نسخة مخترقة/منقولة).
+    const isV2 = payload && payload.v === 2 && payload.aad != null;
+    const aadBytes = isV2
+      ? enc.encode("yijeeb-backup-v2|" + (opts && opts.aad != null ? String(opts.aad) : payload.aad))
+      : null;
     const pt = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: unb64(payload.iv) }, backupKey, unb64(payload.ciphertext)
+      aadBytes
+        ? { name: "AES-GCM", iv: unb64(payload.iv), additionalData: aadBytes }
+        : { name: "AES-GCM", iv: unb64(payload.iv) },
+      backupKey, unb64(payload.ciphertext)
     );
     return JSON.parse(dec.decode(pt));
   }

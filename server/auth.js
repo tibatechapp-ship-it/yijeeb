@@ -416,6 +416,105 @@ router.get("/devices/key-wrap", authRequired, (req, res) => {
   res.json({ payload: JSON.parse(row.payload), from_device_id: row.from_device_id, updated_at: row.updated_at });
 });
 
+/* ================== ربط الأجهزة بالتحقق البصري المتبادل (WS-3.2c / M2.3) ==================
+   جهاز المالك يولّد زوج مفاتيح P-256 عابرًا ويضع في QR: {v, u, id, pub}.
+   الجهاز الجديد يمسح QR ويشير عند الخادم بمفتاحه العام العابر نفسه.
+   كل جهاز يعرض الرقم الأمني H(pubA|pubB) + 3 كلمات عربية — متطابقان
+   للطرفين بلا استبدال، ومختلفان فور أي استبدال مفتاح (كشف MITM بصريًا).
+   الخادم ناقل أعمى فقط: لا يملك أي مفتاح خاص فلا يستطيع اشتقاق السر ولا
+   تزوير الرقم الأمني. الجلسات في الذاكرة بسقف ومهلة قصيرة — بلا قاعدة
+   بيانات ولا أثر بعدها. */
+const DEVICE_LINK_TTL_MS = (() => {
+  const n = Number(process.env.DEVICE_LINK_TTL_MS);
+  return Number.isFinite(n) && n > 0 ? n : 5 * 60 * 1000;
+})();
+const DEVICE_LINKS_PER_USER_MAX = 3;
+const LINK_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
+const deviceLinks = new Map(); // `${userId}|${linkId}` -> { userId, linkId, pubA, pubB, createdAt }
+
+function sweepDeviceLinks(now) {
+  for (const [k, s] of deviceLinks) {
+    if (now - s.createdAt > DEVICE_LINK_TTL_MS) deviceLinks.delete(k);
+  }
+}
+
+function activeDeviceLinkCount(userId) {
+  let n = 0;
+  for (const s of deviceLinks.values()) if (s.userId === userId) n++;
+  return n;
+}
+
+// مفتاح عام مكشوف: base64 قياسي بطول معقول (SPKI DER لـP-256 ≈ 124 حرفًا)
+function validLinkPub(pub) {
+  return typeof pub === "string" && pub.length >= 64 && pub.length <= 2048 && WRAP_FIELD_RE.test(pub);
+}
+
+// بدء جلسة ربط: جهاز المالك يعلن (linkId, pubA) الموجّهين إلى QR
+router.post("/devices/link/start", authRequired, (req, res) => {
+  const { linkId, pub } = req.body || {};
+  if (!LINK_ID_RE.test(String(linkId || ""))) return res.status(400).json({ error: "invalid linkId" });
+  if (!validLinkPub(pub)) return res.status(400).json({ error: "invalid public key" });
+  sweepDeviceLinks(Date.now());
+  const key = `${req.user.id}|${linkId}`;
+  if (!deviceLinks.has(key)) {
+    if (activeDeviceLinkCount(req.user.id) >= DEVICE_LINKS_PER_USER_MAX) {
+      metrics.inc("device_link_rejects");
+      return res.status(429).json({ error: "too many active links" });
+    }
+    deviceLinks.set(key, { userId: req.user.id, linkId: String(linkId), pubA: pub, pubB: null, createdAt: Date.now() });
+  } else {
+    deviceLinks.get(key).createdAt = Date.now(); // نبض المالك يمدّ المهلة
+  }
+  metrics.inc("device_link_starts");
+  res.json({ ok: true, ttlMs: DEVICE_LINK_TTL_MS });
+});
+
+// إشارة الجهاز الجديد: يمسح QR فيرفع مفتاحه العام العابر (pubB) لجلسة المالك
+router.post("/devices/link/claim", authRequired, (req, res) => {
+  const { linkId, pub, owner } = req.body || {};
+  if (!LINK_ID_RE.test(String(linkId || "")) || !validLinkPub(pub)) {
+    return res.status(400).json({ error: "invalid payload" });
+  }
+  // تحكم إيجابي: المالك في QR يجب أن يطابق صاحب الرمز — لا ادعاء عبر مستخدم آخر
+  if (String(owner || "") !== req.user.username) {
+    metrics.inc("device_link_rejects");
+    return res.status(403).json({ error: "owner mismatch" });
+  }
+  // فحص الجلسة المستهدفة أولًا: منتهية معلومة = 410 دقيقة، مجهولة = 404 بعد المسح
+  const key = `${req.user.id}|${linkId}`;
+  const s = deviceLinks.get(key);
+  if (!s) {
+    sweepDeviceLinks(Date.now());
+    return res.status(404).json({ error: "link session not found" });
+  }
+  if (Date.now() - s.createdAt > DEVICE_LINK_TTL_MS) {
+    deviceLinks.delete(key);
+    return res.status(410).json({ error: "link expired" });
+  }
+  if (s.pubB) return res.status(409).json({ error: "already claimed" });
+  s.pubB = pub;
+  metrics.inc("device_link_claims");
+  res.json({ ok: true, pubA: s.pubA }); // صدى مفتاح المالك ليتأكد المستلم من الجلسة
+});
+
+// استطلاع المالك: يجلب مفتاح الجهاز الجديد ليحسب الرقم الأمني ويعرضه
+router.get("/devices/link/:linkId", authRequired, (req, res) => {
+  const linkId = String(req.params.linkId || "");
+  if (!LINK_ID_RE.test(linkId)) return res.status(400).json({ error: "invalid linkId" });
+  // فحص الجلسة المستهدفة أولًا: منتهية معلومة = 410 دقيقة، مجهولة = 404 بعد المسح
+  const key = `${req.user.id}|${linkId}`;
+  const s = deviceLinks.get(key);
+  if (!s) {
+    sweepDeviceLinks(Date.now());
+    return res.status(404).json({ error: "link session not found" });
+  }
+  if (Date.now() - s.createdAt > DEVICE_LINK_TTL_MS) {
+    deviceLinks.delete(key);
+    return res.status(410).json({ error: "link expired" });
+  }
+  res.json({ claimed: !!s.pubB, pubB: s.pubB, pubA: s.pubA });
+});
+
 /* ================== 2FA / TOTP (P0-2) ================== */
 router.post("/2fa/setup", authRequired, (req, res) => {
   const row = stmts.findTotpById.get(req.user.id);
