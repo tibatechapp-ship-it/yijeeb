@@ -169,7 +169,7 @@ async function benchmarkPqw1(iters = 40) {
   const pt = cryptoNode.randomBytes(1024);
   for (let i = 0; i < 3; i++) { // تسخين
     const env = (await sealPqw1({ recipient: bundle, plaintext: pt })).envelope;
-    openPqw1({ recipient: bundle, envelope: env });
+    await openPqw1({ recipient: bundle, envelope: env });
   }
   let sealMs = 0, openMs = 0, envBytes = 0;
   for (let i = 0; i < iters; i++) {

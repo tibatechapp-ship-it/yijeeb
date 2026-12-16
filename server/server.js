@@ -10,6 +10,7 @@ const { router: authRouter, verifyToken, authRequired, sessionValid, setOnPublic
 const { router: googleRouter } = require("./google");
 const { normalizeAddress } = require("./address");
 const security = require("./security");
+const mfaGuard = require("./mfa-guard"); // تنظيف دوري لخريطة محاولات 2FA (ث2: clearExpired كان بلا مستدعٍ)
 const push = require("./push");
 const metrics = require("./metrics");
 const rtc = require("./rtc");
@@ -1243,6 +1244,9 @@ function sweepOnce() {
       } catch (e) { console.error("[sweep-orphan]", e.message); }
     }
     purgeOrphanAttachments(expired.map((r) => r.attachment_id)); // TYB-10: مرفقات الزوالية الممسوحة
+    // جولة المراجعة 2026-12-17: كنس مدخلات حارس 2FA المنتهية — الخريطة كانت تنمو
+    // بلا كنس (clearExpired معرَّف بلا مستدعٍ)؛ كل مسح دوري يرمي الصفوف الميتة
+    try { mfaGuard.clearExpired(now); } catch { /* تحسين — فشله لا يمنع الكنس */ }
   } catch (e) { console.error("[sweep]", e.message); }
 }
 sweepOnce(); // كنس الإقلاع

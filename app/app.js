@@ -4226,7 +4226,8 @@ async function getIceServers() {
   return rtcConfig;
 }
 const call = { pc: null, role: null, peerId: 0, video: false, local: null, pendingOffer: null,
-  ringT: null, audioCtx: null, durT: null, timeout: null, accepted: false, connected: false, remoteSASfp: null, restarted: false };
+  ringT: null, audioCtx: null, durT: null, timeout: null, accepted: false, connected: false, remoteSASfp: null, restarted: false,
+  e2eeAttempted: false };
 // F4-ت28: إبقاء الشاشة مضاءة أثناء المكالمة (Screen Wake Lock API)
 let wakeLockSentinel = null;
 async function acquireWakeLock() {
@@ -4346,8 +4347,13 @@ async function attachMediaE2EE(pc) {
   try {
     const conv = state.convs.find((c) => c.type === "dm" && c.peerId === call.peerId);
     const peerPub = (conv && conv.peerPublicKey) || null;
-    if (!peerPub || !state.myKeys || typeof YijMedia === "undefined" || !YijMedia.supported(pc)) return;
-    call.e2eeAttempted = true; // طُلبت الطبقة وبدأت — الشارة تعلن فعاليتها لا مجرد محاولتها
+    if (!peerPub || !state.myKeys || typeof YijMedia === "undefined") return;
+    // درس المراجعة 2026-12-17: العلم يُرفع بمجرد نيّة طبقة الإطارات — فتظهر شارة
+    // «DTLS فقط» الصادقة في المتصفحات بلا Insertable Streams (كانت الشارة تخفى
+    // لأن supported() كان يُرجع true على ScriptTransform بلا ربط فعلي، فيظهر
+    // رمز SAS توهمًا أن الإطارات مشفرة بينما attach لم يربط شيئًا).
+    call.e2eeAttempted = true;
+    if (!YijMedia.supported(pc)) { mediaE2EE = null; mediaSAS = null; return; }
     const raw = await YijCrypto.deriveSharedBits(state.myKeys.privateKey, peerPub);
     // ت21: SAS من السر نفسه — يُشتق محليًا ولا يُرسل؛ فشله لا يمنع طبقة الإطارات
     try { mediaSAS = await YijMedia.deriveSAS(raw); } catch { mediaSAS = null; }
@@ -4361,8 +4367,10 @@ async function attachMediaE2EE(pc) {
       });
     })();
     mediaE2EE = YijMedia.createMediaE2EE({ role: call.role, keys: keysP });
-    YijMedia.attach(pc, mediaE2EE);
-  } catch { mediaE2EE = null; /* بلا طبقة إضافية — تبقى DTLS-SRTP الأصلية */ }
+    const wired = YijMedia.attach(pc, mediaE2EE);
+    // لا شارة نجاح بلا نقطة مربوطة فعلًا — attach يعيد عدد المسارات المربوطة
+    if (!wired) { mediaE2EE = null; mediaSAS = null; }
+  } catch { mediaE2EE = null; mediaSAS = null; /* بلا طبقة إضافية — تبقى DTLS-SRTP الأصلية */ }
 }
 
 async function startCall(video) {
@@ -4519,6 +4527,7 @@ function resetCall() {
   if (call.pc) { try { call.pc.close(); } catch {} }
   call.pc = null; call.role = null; call.peerId = 0; call.video = false;
   call.local = null; call.pendingOffer = null; call.accepted = false; call.connected = false; call.restarted = false;
+  call.e2eeAttempted = false; // علم الشارة يُصفّر مع كل مكالمة — لا تسرّب شارة مكالمة سابقة
   mediaE2EE = null; // التقنية 4: تفريغ مفاتيح الوسائط عند الإنهاء
   mediaSAS = null; call.remoteSASfp = null; // ت21: تفريغ رمز التحقق وبصمة الطرف
   $("call-sas").classList.add("hidden");

@@ -69,6 +69,8 @@ const YijZatca = (() => {
     const fields = {};
     let i = 0;
     while (i < u8.length) {
+      // بايت الطول مفقود في نهاية الحمولة = TLV مبتور — لا يُقرأ كقيمة فارغة صامتة
+      if (i + 1 >= u8.length) throw new Error("TLV تالف");
       const tag = u8[i];
       const len = u8[i + 1];
       if (i + 2 + len > u8.length) throw new Error("TLV تالف");

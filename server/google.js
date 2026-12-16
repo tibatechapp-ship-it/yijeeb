@@ -23,6 +23,9 @@ const metrics = require("./metrics");
 const {
   authRequired, createSession, signToken, publicUser, verifySecondFactor, USERNAME_RE, resolveDevice,
 } = require("./auth");
+// جولة المراجعة 2026-12-17: نفس حارس محاولات 2FA المستخدم في /login و/2fa/disable —
+// مسار جوجل كان يسمح بتخمين رمز التحقق بلا حصر لكل حساب (الحد IP الوحيد لا يكفي)
+const mfaGuard = require("./mfa-guard");
 
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
 const GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs";
@@ -121,7 +124,12 @@ router.post("/google", async (req, res) => {
   let row = stmts.findUserByGoogleSub.get(payload.sub);
   if (row && row.totp_enabled) {
     if (!code) return res.json({ totp_required: true, user: publicUser(row) });
-    if (!verifySecondFactor(row, code)) return res.status(401).json({ error: "invalid 2fa code" });
+    if (!mfaGuard.allowed(row.id)) return res.status(429).json({ error: "too many 2fa attempts" });
+    if (!verifySecondFactor(row, code)) {
+      mfaGuard.recordFail(row.id);
+      return res.status(401).json({ error: "invalid 2fa code" });
+    }
+    mfaGuard.reset(row.id);
   }
   if (!row) {
     // 2) ربط: بريد جوجل موثق يطابق حسابًا قائمًا (البريد مؤكد من جوجل نفسه)
@@ -130,7 +138,12 @@ router.post("/google", async (req, res) => {
     if (linked) {
       if (linked.totp_enabled) {
         if (!code) return res.json({ totp_required: true, user: publicUser(linked) });
-        if (!verifySecondFactor(linked, code)) return res.status(401).json({ error: "invalid 2fa code" });
+        if (!mfaGuard.allowed(linked.id)) return res.status(429).json({ error: "too many 2fa attempts" });
+        if (!verifySecondFactor(linked, code)) {
+          mfaGuard.recordFail(linked.id);
+          return res.status(401).json({ error: "invalid 2fa code" });
+        }
+        mfaGuard.reset(linked.id);
       }
       if (!linked.google_sub) {
         stmts.setGoogleIdentity.run(payload.sub, email, linked.id);

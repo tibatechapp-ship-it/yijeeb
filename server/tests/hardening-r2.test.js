@@ -55,6 +55,15 @@ describe("ث1: validMessageWire — حمولة رسالة سليمة الأنو�
     assert.equal(S.validMessageWire({ ...good, tk: "x".repeat(65) }), false);
     assert.equal(S.validMessageWire({ ...good, tk: 123 }), false);
   });
+  test("attachmentId: hex-32 حصرًا — كائن JSON كان يرمي TypeError داخل node:sqlite", () => {
+    assert.equal(S.validMessageWire({ ...good, attachmentId: "a".repeat(32) }), true);
+    assert.equal(S.validMessageWire({ ...good, attachmentId: undefined }), true); // غياب = بلا مرفق
+    assert.equal(S.validMessageWire({ ...good, attachmentId: null }), true);
+    assert.equal(S.validMessageWire({ ...good, attachmentId: { evil: 1 } }), false);
+    assert.equal(S.validMessageWire({ ...good, attachmentId: 42 }), false);
+    assert.equal(S.validMessageWire({ ...good, attachmentId: "XYZ-_not-hex" }), false);
+    assert.equal(S.validMessageWire({ ...good, attachmentId: "a".repeat(31) }), false);
+  });
 });
 
 describe("ث2: حارس 2FA لكل حساب (OWASP)", () => {
