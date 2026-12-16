@@ -1471,7 +1471,16 @@ function lastRenderedMid() {
   }
   return best || null;
 }
+// حارس تسلسل (لا تخطي): استدعاءان متزامنان (connect + تحديث) يُنفذان بالترتيب
+// واحدة بعد الأخرى — لا سباق بين حلقتين، ولا ضياع باكفيل لأن كل استدعاء
+// ينفذ فعليًا عند نوبته بدل إهماله إن كانت حلقة أخرى جارية.
+let backfillChain = Promise.resolve();
 async function backfillMissed() {
+  const run = backfillChain.catch(() => { /* حلقة سابقة فشلت — نكمل */ }).then(() => backfillRun());
+  backfillChain = run;
+  return run;
+}
+async function backfillRun() {
   const conv = state.activeConv;
   if (!conv) return false;
   const cursor = lastRenderedMid();
@@ -2794,6 +2803,12 @@ async function ensureGroupKey(conv) {
 
 // ===== RENDER =====
 function renderEnvelope(m, env, prepend = false) {
+  // مضاد التكرار النهائي (نقطة تحكم واحدة): رسالة الخادم نفسها لا تُرسم مرتين
+  // مهما تعددت المسارات المتزامنة — باكفيل تزايدي يتقاطع مع تسليم حي، حلقتا
+  // باكفيل متزامنتان عند إعادة الاتصال، أو إعادة بناء تتزامن مع حدث حي.
+  // المطابقة بمعرف الخادم (data-mid) — التحديثات (تعديل/حذف/حالة) تمر عبر
+  // استعلامات DOM مباشرة فلا تتأثر، والرسائل بلا معرف (صدى محلي) تتجاوز الحارس.
+  if (m && m.id && document.querySelector(`#messages [data-mid="${m.id}"]`)) return;
   if (!env) { appendLocked(m, prepend); return; }
   // F7-ت22: بطاقة تطبيق مصغّر للجذري — والتحديثات تُبتلع صامتًا (لا فقاعات) وتُمرر للإطار
   if (typeof YijWebXDC !== "undefined" && YijWebXDC.isAppEnv(env)) {
