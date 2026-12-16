@@ -239,6 +239,12 @@ try { db.exec("ALTER TABLE sessions ADD COLUMN device_id TEXT"); } catch { /* م
 // أجهزة المالك. قابل للفراغ (أجهزة سجلت قبل هذه النسخة) حتى الدخول التالي.
 try { db.exec("ALTER TABLE devices ADD COLUMN device_public_key TEXT"); } catch { /* موجود */ }
 
+// الجولة البحثية (درس MLS RFC 9420 / Sender-Keys): كل تغيّر عضوية يرفع الإصدار —
+// علم «تدوير مطلوب» على المحادثة يضمن التدوير عند الفتح حتى بلا مشرف متصل لحظتها.
+// الخادم أعمى: لا يلف مفتاحًا، فقط يطلب التدوير فيمحو العملاء المتعاقبون العلم.
+try { db.exec("ALTER TABLE conversations ADD COLUMN key_rotation_pending INTEGER NOT NULL DEFAULT 0"); }
+catch (e) { /* موجود */ }
+
 // ===== التقنية 2: عمود العنوان المشتق من المفتاح العام (YJ-XXXX-XXXX-XXXX) =====
 const { deriveAddress, normalizeAddress } = require("./address");
 // SQLite لا يدعم ADD COLUMN ... UNIQUE — يُضاف العمود ثم فهرس فريد منفصل
@@ -578,6 +584,8 @@ const stmts = {
     ORDER BY v.key_version ASC LIMIT 100
   `),
   setKeyVersion: db.prepare(`UPDATE conversations SET current_key_version = ? WHERE id = ?`),
+  // الجولة البحثية: علم التدوير المضمون — يرفع عند تغيّر العضوية ويمحوه أول تدوير ناجح
+  setKeyRotationPending: db.prepare(`UPDATE conversations SET key_rotation_pending = ? WHERE id = ?`),
   insertAttachment: db.prepare(
     `INSERT INTO attachments (id, conversation_id, uploader_id, size_bytes, created_at) VALUES (?, ?, ?, ?, ?)`
   ),
