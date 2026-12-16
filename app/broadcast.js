@@ -234,6 +234,62 @@
     return { ok: waitMs === 0, waitMs };
   }
 
+  // ===== M1.4 — خيار الإيقاف داخل رسالة البث نفسها وسجل إيقاف موحد =====
+  // رسالة البث تحمل نوعًا داخليًا معروفًا {k:"bcast", x} داخل الحاوية المشفرة نفسها —
+  // النوع الخارجي يبقى نصًا ثابتًا (صفر ميتاداتا)، والعميل القديم يرى النص كما هو
+  // عبر مسار appendText الاحتياطي — توافق ثنائي الاتجاه بلا أي ترقية إلزامية.
+  const BCAST_KIND = "bcast";
+  const STOP_KIND = "bstop";
+  const STOP_VER = 1;
+
+  // مظروف البث — نص مركب مسبقًا عبر composeText (قصّ وتنظيف واحد) وإلا رفض
+  function bcastEnv(text) {
+    const s = composeText(text);
+    if (!s) return null;
+    return { k: BCAST_KIND, x: s };
+  }
+
+  // مدقق صارم للمظروف الوارد — الشكل الشاذ يرفض ولا يُعرض كبث (يدخل النص الاحتياطي)
+  function isBcastEnv(env) {
+    if (!env || typeof env !== "object" || Array.isArray(env)) return false;
+    if (env.k !== BCAST_KIND) return false;
+    if (typeof env.x !== "string") return false;
+    const s = env.x.trim();
+    if (!s || s.length > MSG_MAX) return false;
+    return true;
+  }
+
+  // طلب إيقاف من المستلم — حمولة ثابتة بإصدار، وحاملها هو صاحب المحادثة نفسه
+  // (الخادم يوثق المرسل على المحادثة، والتشفير الطرف-لطرف يمنع التزييف)
+  function stopEnv() {
+    return { k: STOP_KIND, v: STOP_VER };
+  }
+
+  function isStopEnv(env) {
+    if (!env || typeof env !== "object" || Array.isArray(env)) return false;
+    return env.k === STOP_KIND && env.v === STOP_VER;
+  }
+
+  // سجل الإيقاف الموحد — المصدر الوحيد الذي يقرأه addMember وplanSend معًا:
+  // يدويًا من لوحة التاجر أو من طلب المستلم الوارد عبر رسالة البث نفسها.
+  // من دخل هذا السجل: يُمنع إعادة إضافته (reason:"optout") ويُستثنى من البث التالي
+  // فورًا (skippedOptOut) — دون أي إجراء إضافي ولا أي لمسة للخادم.
+  function applyStopRequest(store, convId, now) {
+    const cur = normalizeStore(store) || newStore();
+    const out = { lists: cur.lists.slice(), optOut: plainMap(cur.optOut), sent: plainMap(cur.sent), seq: cur.seq };
+    const key = normConvId(convId);
+    const t = num(now);
+    if (!key || t == null) return { store: out, changed: false, inLists: 0 };
+    const ts = Math.floor(t);
+    const existing = hasOwn(out.optOut, key) ? num(out.optOut[key]) : null;
+    // أحدث طلب يفوز — السجل يعكس آخر إفاد من المستلم لا أولها
+    out.optOut[key] = existing != null && existing > ts ? existing : ts;
+    const changed = existing == null || existing !== out.optOut[key];
+    let inLists = 0;
+    for (const l of out.lists) if (l.members.indexOf(key) >= 0) inLists++;
+    return { store: out, changed, inLists };
+  }
+
   // نافذة حد الإرسال — خالصة: النافذة مصفوفة أطوار حية على الجهاز (لا تُخزن)
   function gateWindow(winArr, now) {
     // النافذة أطوار حية — القيم الرقمية حصرًا؛ المصفوفة الشاذة تُسقط عناصرها بلا رمي
@@ -267,8 +323,10 @@
   return {
     LIST_CAP, MEMBER_CAP, MSG_MAX, NAME_MAX, LIST_ID_MAX,
     WINDOW_MS, WINDOW_MAX, COOLDOWN_MS,
+    BCAST_KIND, STOP_KIND, STOP_VER,
     newStore, normalizeStore, genListId, createList, deleteList,
     addMember, removeMember, optOutSet, optOutClear, isOptedOut,
     planSend, canSend, gateWindow, composeText, recordSend,
+    bcastEnv, isBcastEnv, stopEnv, isStopEnv, applyStopRequest,
   };
 });

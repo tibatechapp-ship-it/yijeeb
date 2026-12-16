@@ -274,6 +274,9 @@ window.I18N = {
     bcPlan: "سيُرسل إلى {n} · تخطي {s} طلب إيقاف · {m} غير متاح",
     bcCooldown: "بُثّت هذه القائمة حديثًا — انتظر {m} دقيقة (ضوابط سبام)",
     bcDone: "أُرسل البث إلى {n} عميل ✓", bcDoneRate: "أُرسل إلى {n} وتوقّف عند حد الإرسال — أكمل بعد قليل", bcDoneFail: "أُرسل إلى {n} وفشل {f}",
+    bcTag: "📢 إعلان", bcStopAsk: "إيقاف الإعلانات", bcStopConfirm: "سيُرسل طلب إيقاف إلى هذا التاجر عبر قناتك المشفرة ولن يصلك بثه القادم — متابعة؟",
+    bcStopSent: "تم إرسال طلب الإيقاف ✓", bcStopGot: "🚫 {n} طلب إيقاف الإعلانات — استُثني من البث القادم ولن يُعاد إدراجه",
+    accLink: "إفصاح إمكانية الوصول",
     wkTitle: "أداء سبعة أيام", wkHint: "تُحسب محليًا من سجل طلباتك على جهازك — لا تُرسل أبدًا.",
     wkDay: "اليوم", wkStarted: "بدأت", wkAnswered: "أُجيبت", wkAvg: "متوسط الرد",
     wkTotals: "الإجمالي", wkToday: "اليوم", wkYesterday: "أمس"
@@ -553,6 +556,9 @@ window.I18N = {
     bcPlan: "Will send to {n} · skip {s} opted-out · {m} unavailable",
     bcCooldown: "This list was broadcast recently — wait {m} min (spam controls)",
     bcDone: "Broadcast sent to {n} customers ✓", bcDoneRate: "Sent to {n}, stopped at the send cap — continue later", bcDoneFail: "Sent to {n}, {f} failed",
+    bcTag: "📢 Broadcast", bcStopAsk: "Stop broadcasts", bcStopConfirm: "A stop request will be sent to this merchant over your encrypted channel and their future broadcasts will not reach you — continue?",
+    bcStopSent: "Stop request sent ✓", bcStopGot: "🚫 {n} requested to stop broadcasts — excluded from the next broadcast and cannot be re-added",
+    accLink: "Accessibility statement",
     wkTitle: "7-day performance", wkHint: "Computed on your device from your orders log — never sent.",
     wkDay: "Day", wkStarted: "Started", wkAnswered: "Answered", wkAvg: "Avg reply",
     wkTotals: "Total", wkToday: "Today", wkYesterday: "Yesterday"
@@ -832,6 +838,9 @@ window.I18N = {
     bcPlan: "Envoi à {n} · {s} désinscrits ignorés · {m} indisponibles",
     bcCooldown: "Liste diffusée récemment — attendez {m} min (anti-spam)",
     bcDone: "Diffusion envoyée à {n} clients ✓", bcDoneRate: "Envoyé à {n}, arrêté à la limite d'envoi — continuez plus tard", bcDoneFail: "Envoyé à {n}, {f} échecs",
+    bcTag: "📢 Diffusion", bcStopAsk: "Arrêter les diffusions", bcStopConfirm: "Une demande d'arrêt sera envoyée à ce marchand via votre canal chiffré et ses prochaines diffusions ne vous parviendront plus — continuer ?",
+    bcStopSent: "Demande d'arrêt envoyée ✓", bcStopGot: "🚫 {n} a demandé l'arrêt des diffusions — exclu de la prochaine diffusion et non réajoutable",
+    accLink: "Déclaration d'accessibilité",
     wkTitle: "Performance 7 jours", wkHint: "Calculée localement depuis votre journal de commandes — jamais envoyée.",
     wkDay: "Jour", wkStarted: "Démarrées", wkAnswered: "Répondues", wkAvg: "Rép. moyenne",
     wkTotals: "Total", wkToday: "Aujourd'hui", wkYesterday: "Hier"

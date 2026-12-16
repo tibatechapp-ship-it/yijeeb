@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>إفصاح إمكانية الوصول — يجيب</title>
+<style>
+:root{--bg:#eefaf7;--panel:#ffffff;--panel2:#f0faf7;--line:#cfeae4;--txt:#0b3d3a;--muted:#4f6e67;--teal:#0D9488;--teal-dark:#0F766E;--mint:#5EEAD4;--err:#dc2626;--ok:#0F766E}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'Cairo','Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(--txt);line-height:1.8}
+:focus-visible{outline:3px solid var(--teal-dark);outline-offset:2px;border-radius:4px}
+.skip{position:absolute;right:-9999px;top:8px;background:var(--teal-dark);color:#fff;padding:10px 16px;border-radius:8px;z-index:10}
+.skip:focus{right:8px}
+.wrap{max-width:860px;margin:0 auto;padding:32px 20px 64px}
+header{border-bottom:3px solid var(--teal);padding-bottom:14px;margin-bottom:24px}
+h1{font-size:1.7rem;font-weight:900;color:var(--teal-dark)}
+header p{color:var(--muted);font-size:.95rem;margin-top:6px}
+h2{font-size:1.2rem;font-weight:800;margin:28px 0 10px;color:var(--teal-dark)}
+h3{font-size:1rem;font-weight:800;margin:16px 0 6px}
+p,li{font-size:.95rem}
+ul{padding-inline-start:22px;margin:8px 0}
+li{margin-bottom:6px}
+.badge{display:inline-block;background:var(--teal-dark);color:#fff;font-size:.75rem;font-weight:800;border-radius:999px;padding:3px 12px;margin-inline-start:8px;vertical-align:middle}
+table{width:100%;border-collapse:collapse;margin:12px 0;font-size:.9rem;background:var(--panel)}
+caption{text-align:right;color:var(--muted);font-size:.82rem;padding-bottom:6px}
+th,td{border:1px solid var(--line);padding:8px 12px;text-align:right}
+th{background:var(--panel2);font-weight:800}
+.pass{color:var(--ok);font-weight:800}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin:12px 0}
+.status-closed{color:var(--ok);font-weight:800}
+.status-open{color:var(--err);font-weight:800}
+footer{margin-top:32px;border-top:1px solid var(--line);padding-top:14px;color:var(--muted);font-size:.85rem}
+footer a{color:var(--teal-dark)}
+code{background:var(--panel2);padding:1px 6px;border-radius:6px;font-size:.85em;direction:ltr;display:inline-block}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">تجاوز إلى المحتوى الرئيسي</a>
+<div class="wrap">
+<header>
+  <h1>إفصاح إمكانية الوصول <span class="badge">الإصدار 1 — 2026-12-16</span></h1>
+  <p>يجيب — دردشة مشفرة طرف-لطرف. هذا الإفصاح موثق وفق مهمة M1.5 من الخطة التنفيذية، وتفاصيل المنهجية والأرقام الكاملة في <code>docs/wcag-disclosure.md</code>.</p>
+</header>
+<main id="main">
+  <section aria-labelledby="commitment">
+    <h2 id="commitment">الالتزام</h2>
+    <p>نستهدف التوافق مع <strong>WCAG 2.1 المستوى AA</strong> للواجهة العربية RTL. التدقيق الأساسي الأول نُفّذ على <strong>2026-12-16</strong> بالمنهجية الموثقة أدناه، وعيوبه إما مغلقة في هذا الإصدار أو مسجلة صراحةً — لا إفصاح شكلي بلا أرقام.</p>
+  </section>
+
+  <section aria-labelledby="implemented">
+    <h2 id="implemented">ما هو منجز في الواجهة</h2>
+    <ul>
+      <li>الاتجاه واللغة أصليان: <code>lang="ar" dir="rtl"</code> على الجذر، والاتجاه RTL في كل الشاشات بما فيها الإشعارات (<code>dir:"rtl"</code> في Web Push).</li>
+      <li>بنية دلالية: عناوين بمستويات، وعناصر <code>label</code> مربوطة بحقول النماذج، وأزرار بعناوين نصية صريحة عبر <code>title</code> وسمات <code>aria-label</code> في مواضع الأيقونات.</li>
+      <li>مؤشر تركيز مرئي عالمي <code>:focus-visible</code> أُضيف في هذا الإصدار (كان أول عيوب التدقيق).</li>
+      <li>تشغيل بلوحة المفاتيح على المسار الأساسي: تسجيل الدخول، الكتابة والإرسال، التنقل بين المحادثات، وفتح الإعدادات.</li>
+      <li>تباين الألوان محسوب برمجيًا (WCAG النسب النسبية للإضاءة) على المظهرين الداكن والفاتح — الجدول أدناه بأرقام ما بعد الإصلاح.</li>
+      <li>حجم النص يعتمد على إعدادات المتصفح دون قيود <code>px</code> مطلقة على الجذر.</li>
+      <li>الرسائل الصوتية بديل نصي دائم: زر التفريغ المحلي 📝 أو الإملاء اليدوي — لا مسار يعتمد على الصوت وحده.</li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="contrast">
+    <h2 id="contrast">نتائج التباين المحسوبة (بعد الإصلاحات)</h2>
+    <table>
+      <caption>نسب التباين WCAG للزوجين المستخدمين فعليًا في الواجهة — عتبة AA للنص العادي 4.5 وللنص الكبير 3.0</caption>
+      <thead>
+        <tr><th scope="col">الزوج</th><th scope="col">داكن</th><th scope="col">فاتح</th><th scope="col">الحكم</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>النص الأساسي / الخلفية</td><td>15.47</td><td>11.28</td><td class="pass">AA ✓</td></tr>
+        <tr><td>النص الأساسي / اللوحة</td><td>13.61</td><td>12.05</td><td class="pass">AA ✓</td></tr>
+        <tr><td>النص الثانوي / اللوحة</td><td>6.74</td><td>5.59</td><td class="pass">AA ✓</td></tr>
+        <tr><td>النص الثانوي / الخلفية</td><td>7.65</td><td>5.23</td><td class="pass">AA ✓</td></tr>
+        <tr><td>نص الأزرار والفقاعات الصادرة / خلفيتها</td><td>4.74</td><td>4.74</td><td class="pass">AA ✓</td></tr>
+        <tr><td>لون الخطأ / اللوحة</td><td>6.37</td><td>4.83</td><td class="pass">AA ✓</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section aria-labelledby="findings">
+    <h2 id="findings">عيوب التدقيق الأساسي — مغلقة ومسجلة</h2>
+    <table>
+      <caption>قائمة العيوب وفق معيار القبول: قائمة مغلقة أو مسجلة — لا عيب بلا حالة</caption>
+      <thead>
+        <tr><th scope="col">#</th><th scope="col">العيب</th><th scope="col">الحالة</th><th scope="col">الإجراء</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>1</td><td>لا مؤشر تركيز مرئي عام للوحة المفاتيح (كان التركيز حدود حقول فقط)</td><td class="status-closed">مغلق</td><td><code>:focus-visible</code> عالمي بلون مِنت في الداكن و<code>teal-dark</code> في الفاتح</td></tr>
+        <tr><td>2</td><td>النص الثانوي في المظهر الفاتح تحت AA (4.37 على اللوحة، 4.09 على الخلفية)</td><td class="status-closed">مغلق</td><td><code>--muted</code> الفاتح من <code>#5f7f7b</code> إلى <code>#4f6e67</code> → 5.59/5.23</td></tr>
+        <tr><td>3</td><td>نص الأزرار على خلفية teal تحت AA (4.25 داكن، 3.74 فاتح)</td><td class="status-closed">مغلق</td><td><code>--mine-txt</code> إلى <code>#021c1a</code> في المظهرين → 4.74</td></tr>
+        <tr><td>4</td><td>لون نص مميز (mint) يُستخدم على أسطح فاتحة حيث ينخفض إلى 1.38</td><td class="status-closed">مغلق</td><td>متغير <code>--mint-ink</code>: النصوص تبدّل إلى <code>#0F766E</code> في الفاتح (≥5.1) وmint يبقى زخرفيًا على الداكن</td></tr>
+        <tr><td>5</td><td>تدقيق قارئ شاشة حي (NVDA سطح المكتب / TalkBack أندرويد) على أجهزة حقيقية لم يُنفذ بعد</td><td class="status-open">مسجل</td><td>مؤجل صراحةً إلى جهاز التقييم المرجعي — لا يُدّعى اجتياز لم يُقَس</td></tr>
+        <tr><td>6</td><td>لا ترجمة نصية لحظية للمكالمات الصوتية</td><td class="status-open">مسجل</td><td>قيد تصميمي معلن: بلا مسار سحابي للصوت إطلاقًا — البديل الرسمي التفريغ المحلي أو النص</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section aria-labelledby="feedback">
+    <h2 id="feedback">الملاحظات والبلاغات</h2>
+    <p>أي عائق وصول يُبلَّغ عنه عبر قنوات التواصل المنسق المعلنة في <a href="https://github.com/tibatechapp-ship-it/yijeeb/blob/main/SECURITY.md">SECURITY.md</a> أو من داخل التطبيق (الإعدادات). البلاغات تُقيَّم بنفس دورة العيوب أعلاه: إما إغلاق بإصدار أو تسجيل صريح بسبب موثق.</p>
+  </section>
+</main>
+<footer>
+  <p>إفصاح إمكانية الوصول — يجيب · آخر تحديث: 2026-12-16 · المنهجية والقياسات الكاملة: <code>docs/wcag-disclosure.md</code> · <a href="/">العودة إلى التطبيق</a></p>
+</footer>
+</div>
+</body>
+</html>

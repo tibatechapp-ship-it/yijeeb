@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>أداة قياس التفريغ المحلي — بروتوكول ADR-003</title>
+<style>
+:root{--bg:#0b1f1e;--panel:#0e2b29;--panel2:#123835;--line:#1d4f4b;--txt:#e7f7f4;--muted:#8fb5b0;--teal:#0D9488;--mint:#5EEAD4;--err:#f28b94;--ok:#5EEAD4}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'Cairo','Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(--txt);line-height:1.8;padding:24px}
+:focus-visible{outline:3px solid var(--mint);outline-offset:2px;border-radius:4px}
+.wrap{max-width:900px;margin:0 auto}
+h1{font-size:1.4rem;font-weight:900;color:var(--mint)}
+.sub{color:var(--muted);font-size:.9rem;margin-bottom:18px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin:12px 0}
+h2{font-size:1.05rem;font-weight:800;color:var(--mint);margin-bottom:8px}
+button{font-family:inherit;background:var(--teal);color:#021c1a;border:0;border-radius:10px;padding:10px 16px;font-weight:800;cursor:pointer;font-size:.95rem}
+button:disabled{opacity:.45;cursor:default}
+button.ghost{background:transparent;border:1px solid var(--line);color:var(--txt)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:10px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:.9rem;margin-top:8px}
+.kv b{color:var(--mint)}
+.bar{height:10px;background:var(--panel2);border-radius:999px;overflow:hidden;margin-top:10px}
+.bar>i{display:block;height:100%;background:var(--teal);width:0%;transition:width .2s}
+.warn{color:var(--err);font-weight:700}
+.ok{color:var(--ok);font-weight:700}
+table{width:100%;border-collapse:collapse;margin-top:10px;font-size:.88rem}
+th,td{border:1px solid var(--line);padding:6px 10px;text-align:right}
+th{background:var(--panel2)}
+pre{background:#061413;border:1px solid var(--line);border-radius:10px;padding:12px;overflow:auto;direction:ltr;text-align:left;font-size:.78rem;max-height:280px;margin-top:10px}
+code{background:var(--panel2);padding:1px 6px;border-radius:6px;font-size:.85em;direction:ltr;display:inline-block}
+input[type=file]{color:var(--muted);font-size:.85rem}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>أداة قياس التفريغ المحلي — بروتوكول ADR-003</h1>
+  <p class="sub">صفحة قياس مستقلة بلا تأثير على الإنتاج: تقيس عتبات القرار المعلنة سلفًا (زمن ≤ 2.5×realtime · ذاكرة ≤ 800MB · تنزيل أول ≤ 90MB) وتصدّر JSON موثقًا — لا قرار لاحق بالهواء.</p>
+
+  <div class="card" id="state-card">
+    <h2>1) حالة البيئة</h2>
+    <div class="kv" id="env-kv"></div>
+  </div>
+
+  <div class="card">
+    <h2>2) الحزمة (كسولة بعد موافقة صريحة)</h2>
+    <p class="sub">الوضع الحقيقي يجلب محرك whisper tiny عبر CDN ويخزن ملفات النموذج في كاش الـService Worker المخصص <code>yijeeb-asr-v1</code> (بلا شبكة بعد أول تنزيل). وضع <code>?engine=stub</code> تجربة جافة حتمية بلا شبكة.</p>
+    <div class="row">
+      <button id="dl-btn">الموافقة والتنزيل الكسول</button>
+      <button id="clear-btn" class="ghost">مسح الحزمة المخزنة</button>
+      <button id="stats-btn" class="ghost">جرد الحزمة</button>
+      <span id="dl-state"></span>
+    </div>
+    <div class="bar"><i id="dl-bar"></i></div>
+  </div>
+
+  <div class="card">
+    <h2>3) المجموعة الثابتة والمقاطع</h2>
+    <p class="sub">حمّل ملف بيان (manifest) للمجموعة العربية الثابتة (20 مقطعًا مع نص مرجعي) أو مقطعًا واحدًا للتجربة. ملف البيان: JSON بمصفوفة <code>[{"name","url","ref"}]</code> — المقاطع تُجلب عبر نقل الـSW نفسه فتعمل الأوفلاين بعد أول تنزيل.</p>
+    <div class="row">
+      <input type="file" id="manifest-file" accept="application/json">
+      <input type="file" id="clip-file" accept="audio/*">
+    </div>
+    <div id="manifest-state" class="sub"></div>
+  </div>
+
+  <div class="card">
+    <h2>4) التنفيذ والقياس</h2>
+    <div class="row">
+      <button id="run-btn" disabled>تشغيل البروتوكول</button>
+      <button id="export-btn" class="ghost" disabled>تصدير JSON</button>
+      <span id="run-state"></span>
+    </div>
+    <div class="bar"><i id="run-bar"></i></div>
+    <div id="results"></div>
+    <pre id="json-out" hidden></pre>
+  </div>
+</div>
+
+<script src="../app/asr-local.js"></script>
+<script>
+"use strict";
+/* أداة القياس وفق ADR-003 حرفيًا — الأرقام الحقيقية فقط، لا محاكاة تُعرض كنتائج */
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const ENGINE = params.get("engine") === "real" ? "real" : "stub";
+const MODEL_URLS = [
+  "https://huggingface.co/onnx-community/whisper-tiny/resolve/main/onnx/encoder_model_quantized.onnx",
+  "https://huggingface.co/onnx-community/whisper-tiny/resolve/main/onnx/decoder_model_merged_quantized.onnx",
+];
+let pipeline = null;
+let manifest = null;   // [{name,url,ref}]
+let results = null;
+
+const env = {
+  engine: ENGINE,
+  transport: "—",
+  swControlled: !!(navigator.serviceWorker && navigator.serviceWorker.controller),
+  memoryApi: typeof performance !== "undefined" && !!performance.memory,
+  ua: navigator.userAgent.slice(0, 120),
+};
+(function renderEnv() {
+  const kv = $("env-kv");
+  if (navigator.serviceWorker) env.transport = "Service Worker (yijeeb-asr-v1)";
+  else env.transport = "بلا SW — على file:// يعمل المحرك بكاشه الداخلي";
+  kv.innerHTML = "";
+  for (const [k, v] of Object.entries(env)) {
+    const b = document.createElement("b"); b.textContent = k;
+    const s = document.createElement("span"); s.textContent = String(v);
+    kv.append(b, s);
+  }
+})();
+
+function memProbe() {
+  return (typeof performance !== "undefined" && performance.memory && Number.isFinite(performance.memory.usedJSHeapSize))
+    ? performance.memory.usedJSHeapSize : null;
+}
+
+// نقل SW إن توفر — وإلا نقل مباشر بعدّ بايتات صادق (وضع file://)
+// الحذر هنا موثق: serviceWorker.ready على الأصول غير الآمنة (file://) يبقى معلقًا
+// أبدًا لا يُرفض — فالتقييد على الأصول المُقدَّمة وتسابق زمني قصير، وإلا نقل مباشر.
+async function makeTransport() {
+  const swReady = navigator.serviceWorker
+    && (location.protocol === "https:" || ["localhost", "127.0.0.1"].includes(location.hostname));
+  if (swReady) {
+    try {
+      if (!navigator.serviceWorker.controller) {
+        await Promise.race([navigator.serviceWorker.ready, new Promise((r) => setTimeout(r, 2000))]);
+      }
+      if (navigator.serviceWorker.controller) return YijAsrLocal.swTransport(navigator.serviceWorker);
+    } catch { /* بلا SW — نقل مباشر */ }
+  }
+  return {
+    async fetch(url) {
+      const t0 = performance.now();
+      const res = await fetch(url, { mode: "cors" });
+      if (!res.ok) return { ok: false, error: "HTTP " + res.status };
+      const buf = await res.arrayBuffer();
+      return { ok: true, cached: false, bytes: buf.byteLength, buf, ms: Math.round(performance.now() - t0) };
+    },
+    async stats() { return { ok: false, error: "direct-transport" }; },
+    async clear() { return { ok: true, cleared: false }; },
+  };
+}
+
+// المحرك الحتمي (stub): يثبت خط الأنابيب كاملًا بلا شبكة — لا يُعرض كنتائج حقيقية أبدًا
+function stubEngine() {
+  let n = 0;
+  return { async transcribe() { n++; return { text: "[stub] مقطع تجريبي " + n }; } };
+}
+
+// المحرك الحقيقي: transformers.js عبر CDN — يعمل في الصفحة المستقلة (بلا CSP)،
+// ويستخدم كاشه الداخلي للأوفلاين بعد أول تنزيل. الحجم الأول يقاس عبر نقل SW على ملفات النموذج نفسها.
+let realEngine = null;
+async function makeRealEngine() {
+  if (realEngine) return realEngine;
+  const mod = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.5");
+  mod.env.allowLocalModels = false;
+  const asr = await mod.pipeline("automatic-speech-recognition", "onnx-community/whisper-tiny", { dtype: "q8" });
+  realEngine = {
+    async transcribe(chunk, cfg) {
+      const out = await asr(chunk, { language: (cfg && cfg.language) || "ar", task: "transcribe" });
+      return { text: (out && out.text) || "" };
+    },
+  };
+  return realEngine;
+}
+
+(async function initPipeline() {
+  const transport = await makeTransport();
+  pipeline = YijAsrLocal.createPipeline({ transport, engine: null, memoryProbe: () => memProbe() });
+  $("dl-state").textContent = transport ? "" : "لا بيئة نقل — افتح الصفحة من أصل مُقدَّم (أو file:// مع محرك stub حصرًا)";
+})();
+
+function setBar(id, p) { $(id).style.width = Math.max(0, Math.min(100, p * 100)) + "%"; }
+
+$("dl-btn").addEventListener("click", async () => {
+  const btn = $("dl-btn");
+  btn.disabled = true;
+  $("dl-state").textContent = "";
+  try {
+    const engine = ENGINE === "real" ? await makeRealEngine() : stubEngine();
+    pipeline = YijAsrLocal.createPipeline({ transport: await makeTransport(), engine, memoryProbe: () => memProbe() });
+    if (ENGINE === "real") {
+      const r = await pipeline.ensureModel(MODEL_URLS);
+      if (!r.ok) throw new Error(r.reason);
+      $("dl-state").innerHTML = '<span class="ok">حزمة النموذج: ' + Math.round(r.bytes / 1048576) + "MB · كاش كامل: " + r.cachedAll + "</span>";
+    } else {
+      $("dl-state").innerHTML = '<span class="ok">وضع stub: لا حزمة شبكية — خط الأنابيب كامل بمحرك حتمي</span>';
+    }
+    $("run-btn").disabled = false;
+  } catch (e) {
+    $("dl-state").innerHTML = '<span class="warn">فشل التنزيل: ' + String(e && e.message || e) + "</span>";
+  } finally { btn.disabled = false; }
+});
+
+$("clear-btn").addEventListener("click", async () => {
+  const r = await pipeline.clear();
+  $("dl-state").textContent = r.ok ? "مُسحت الحزمة المخزنة ✓" : "المسح متاح على أصل مُقدَّم حصرًا";
+});
+
+$("stats-btn").addEventListener("click", async () => {
+  const r = await pipeline.stats();
+  if (!r.ok) { $("dl-state").textContent = "الجرد متاح على أصل مُقدَّم حصرًا"; return; }
+  $("dl-state").textContent = "الحزمة المخزنة: " + r.items.length + " ملفًا · " + Math.round(r.totalBytes / 1048576) + "MB";
+});
+
+$("manifest-file").addEventListener("change", async (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  try {
+    const data = JSON.parse(await f.text());
+    if (!Array.isArray(data) || !data.length) throw new Error("شكل خاطئ");
+    manifest = data.filter((x) => x && typeof x.url === "string");
+    $("manifest-state").textContent = "البيان: " + manifest.length + " مقطعًا مرجعيًا ✓";
+    $("run-btn").disabled = false;
+  } catch (err) {
+    manifest = null;
+    $("manifest-state").textContent = "بيان فاسد: " + String(err && err.message || err);
+  }
+});
+
+$("clip-file").addEventListener("change", (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  manifest = [{ name: f.name, url: URL.createObjectURL(f), ref: "" }];
+  $("manifest-state").textContent = "مقطع مفرد: " + f.name;
+  $("run-btn").disabled = false;
+});
+
+// فك الصوت إلى PCM 16kHz عبر OfflineAudioContext — مدخل المحرك الموحد
+async function decodeTo16k(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  const buf = await res.arrayBuffer();
+  const AC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  const probe = new (window.AudioContext || window.webkitAudioContext)();
+  const decoded = await probe.decodeAudioData(buf);
+  await probe.close().catch(() => {});
+  const frames = Math.ceil(decoded.duration * YijAsrLocal.SAMPLE_RATE);
+  const off = new AC(1, frames, YijAsrLocal.SAMPLE_RATE);
+  const src = off.createBufferSource();
+  src.buffer = decoded;
+  src.connect(off.destination);
+  src.start();
+  const rendered = await off.startRendering();
+  return rendered.getChannelData(0);
+}
+
+function wordError(ref, hyp) {
+  // مقياس مساعد صريح — لا يُدّعى أنه تقييم بشري (عتبة الدقة البديهية تقييم بشري وفق ADR-003)
+  const a = String(ref || "").trim().split(/\s+/).filter(Boolean);
+  const b = String(hyp || "").trim().split(/\s+/).filter(Boolean);
+  if (!a.length) return b.length ? 1 : 0;
+  const dp = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)
+    dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return dp[a.length][b.length] / a.length;
+}
+
+$("run-btn").addEventListener("click", async () => {
+  const btn = $("run-btn");
+  if (!pipeline || !manifest || !manifest.length) return;
+  btn.disabled = true;
+  $("run-state").textContent = "جارٍ التنفيذ…";
+  const runs = [];
+  let firstDownload = null;
+  try {
+    for (let i = 0; i < manifest.length; i++) {
+      const clip = manifest[i];
+      $("run-state").textContent = "المقطع " + (i + 1) + "/" + manifest.length + " — " + (clip.name || "");
+      const pcm = await decodeTo16k(clip.url);
+      const r = await pipeline.transcribe(pcm, {
+        sampleRate: YijAsrLocal.SAMPLE_RATE, language: "ar",
+        onProgress: (p) => setBar("run-bar", (i + p.done / p.total) / manifest.length),
+      });
+      runs.push({
+        name: clip.name || ("clip" + (i + 1)),
+        ref: clip.ref || "",
+        hyp: r.text || "",
+        ok: r.ok, reason: r.reason,
+        rtf: r.meta ? r.meta.rtf : null,
+        wallMs: r.meta ? r.meta.wallMs : null,
+        audioSec: r.meta ? r.meta.audioSec : null,
+        chunks: r.meta ? r.meta.chunks : null,
+        memPeakMB: r.meta && r.meta.memPeakBytes != null ? Math.round(r.meta.memPeakBytes / 1048576) : null,
+        wer: clip.ref ? Math.round(wordError(clip.ref, r.text) * 1000) / 1000 : null,
+        withinAdr003: r.meta ? r.meta.withinAdr003 : null,
+      });
+    }
+    const st = await pipeline.stats();
+    firstDownload = st.ok ? { items: st.items.length, totalBytes: st.totalBytes, dlCapMB: YijAsrLocal.DL_CAP_MB } : null;
+    results = {
+      protocol: "ADR-003",
+      date: new Date().toISOString(),
+      env,
+      thresholds: { rtLimit: YijAsrLocal.RT_LIMIT, memCapMB: YijAsrLocal.MEM_CAP_MB, dlCapMB: YijAsrLocal.DL_CAP_MB },
+      firstDownload,
+      deviceNote: "【الجهاز المرجعي والتاريخ — يُكمل المُختبِر عند التشغيل الفعلي على الجهاز】",
+      runs,
+      summary: {
+        clips: runs.length,
+        maxRtf: Math.max(...runs.map((r) => r.rtf || 0)),
+        maxMemPeakMB: Math.max(0, ...runs.map((r) => r.memPeakMB || 0)),
+        meanWer: runs.filter((r) => r.wer != null).length
+          ? Math.round((runs.reduce((s, r) => s + r.wer, 0) / runs.filter((r) => r.wer != null).length) * 1000) / 1000 : null,
+        allWithinRt: runs.every((r) => r.withinAdr003),
+      },
+    };
+    renderResults();
+    $("json-out").hidden = false;
+    $("json-out").textContent = JSON.stringify(results, null, 2);
+    $("export-btn").disabled = false;
+    $("run-state").innerHTML = '<span class="ok">اكتمل — صدّر JSON ووثّقه في ADR-003</span>';
+    setBar("run-bar", 1);
+  } catch (e) {
+    $("run-state").innerHTML = '<span class="warn">فشل: ' + String(e && e.message || e) + "</span>";
+  } finally { btn.disabled = false; }
+});
+
+function renderResults() {
+  const box = $("results");
+  box.innerHTML = "";
+  const s = results.summary;
+  const head = document.createElement("p");
+  head.innerHTML = "الحد الأقصى ×realtime: <b>" + s.maxRtf + "</b> · ذروة الذاكرة: <b>" + s.maxMemPeakMB + "MB</b>" +
+    (s.meanWer != null ? " · متوسط WER: <b>" + s.meanWer + "</b>" : "") +
+    ' · عتبات ADR-003: <span class="' + (s.allWithinRt ? "ok\">ضمن العتبات ✓" : "warn\">تجاوز ✗") + "</span>";
+  box.appendChild(head);
+  const t = document.createElement("table");
+  t.innerHTML = "<thead><tr><th>المقطع</th><th>×realtime</th><th>جداري ms</th><th>ثوانٍ</th><th>ذروة MB</th><th>WER</th><th>الحالة</th></tr></thead>";
+  const tb = document.createElement("tbody");
+  for (const r of results.runs) {
+    const tr = document.createElement("tr");
+    for (const v of [r.name, r.rtf, r.wallMs, r.audioSec, r.memPeakMB, r.wer, r.ok ? "✓" : (r.reason || "✗")]) {
+      const td = document.createElement("td"); td.textContent = String(v); tr.appendChild(td);
+    }
+    tb.appendChild(tr);
+  }
+  t.appendChild(tb);
+  box.appendChild(t);
+}
+
+$("export-btn").addEventListener("click", () => {
+  if (!results) return;
+  const blob = new Blob([JSON.stringify(results, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "adr003-asr-measurement-" + new Date().toISOString().slice(0, 10) + ".json";
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+</script>
+</body>
+</html>

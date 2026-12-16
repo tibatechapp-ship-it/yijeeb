@@ -2555,7 +2555,7 @@ $("bc-send").addEventListener("click", async () => {
       if (!g.ok) { stopped = true; break; } // حد الإرسال بلغ — الباقي يُجّل لا يُرمى
       win.push(Date.now());
       try {
-        const { ciphertext, iv } = await sealForConv(conv, { x: text });
+        const { ciphertext, iv } = await sealForConv(conv, YijBroadcast.bcastEnv(text) || { x: text }); // M1.4: شارة البث داخل الحاوية — يبقى النوع الخارجي نصًا
         const wire = {
           localId: newLocalId(),
           ciphertext, iv, type: "text", // النوع الخارجي ثابت نصي — الخادم لا يميز البث (zero metadata)
@@ -2818,6 +2818,18 @@ function renderEnvelope(m, env, prepend = false) {
     catalogFeed(m, env);
     return;
   }
+  // M1.4: رسالة بث — النص داخل الحاوية بشارة معروفة، وخيار الإيقاف من داخل الرسالة
+  // نفسها (العميل القديم يرى النص عبر مسار appendText الاحتياطي — توافق ثنائي الاتجاه)
+  if (env.k === "bcast" && typeof YijBroadcast !== "undefined" && YijBroadcast.isBcastEnv(env)) {
+    gidxFeed(m, "text", env.x);
+    appendBcast(m, env, prepend);
+    return;
+  }
+  // M1.4: طلب إيقاف وصل عبر القناة المشفرة نفسها — سجل الإيقاف الموحد يُطبق فورًا
+  if (env.k === "bstop" && typeof YijBroadcast !== "undefined" && YijBroadcast.isStopEnv(env)) {
+    bcStopFeed(m);
+    return;
+  }
   if (env.k === "voice") {
     appendVoice(m, env, prepend);
     // N8/N9: التفريغ المحلي إن وُجد يغذي الفهرس الموحد
@@ -2913,6 +2925,70 @@ function appendText(m, env, prepend = false) {
   appendReactRow(div, m); // N7: رقائق التفاعل إن وُجدت
 }
 
+// M1.4: بطاقة البث — النص نفسه يُرى بشارة «إعلان»، وخيار الإيقاف داخل الرسالة نفسها
+// للطرف المستلم في DM حصرًا — الضغطة ترسل {k:"bstop"} عبر القناة المشفرة نفسها
+// (النوع الخارجي نص ثابت — الخادم لا يميز البث ولا طلب الإيقاف، صفر ميتاداتا)
+function appendBcast(m, env, prepend = false) {
+  const mine = m.senderId === state.user.id;
+  const div = document.createElement("div");
+  div.className = "msg " + (mine ? "mine" : "other") + " bcast";
+  div.dataset.mid = m.id;
+  if (!mine) {
+    const who = document.createElement("div"); who.className = "who"; who.textContent = m.senderName;
+    div.appendChild(who);
+  }
+  const tag = document.createElement("span"); tag.className = "bc-tag"; tag.textContent = t("bcTag");
+  const span = document.createElement("span"); span.className = "text"; span.textContent = env.x;
+  const small = document.createElement("small"); small.textContent = fmtTime(m.time) + (mine ? " ✓" : "");
+  div.append(tag, span, small);
+  const conv = state.activeConv;
+  if (!mine && conv && conv.type === "dm") {
+    const stopBtn = document.createElement("button");
+    stopBtn.className = "ghost bc-stop";
+    stopBtn.textContent = t("bcStopAsk");
+    stopBtn.addEventListener("click", async () => {
+      // الموافقة المرتبطة بالضغطة نفسها — لا إيقاف صامت أبداً
+      if (!confirm(t("bcStopConfirm"))) return;
+      stopBtn.disabled = true;
+      try {
+        const { ciphertext, iv } = await sealEnvelope(YijBroadcast.stopEnv());
+        const wire = {
+          localId: newLocalId(),
+          ciphertext, iv, type: "text", // الخادم لا يميز طلب الإيقاف — صفر ميتاداتا
+          ts: YijCrypto.obfuscateTs(Date.now()),
+          key_version: 1,
+        };
+        if (conv.token) wire.tk = conv.token; else wire.conversationId = conv.id;
+        await emitWithOutbox(wire);
+        stopBtn.textContent = "✓";
+        flashStatus(t("bcStopSent"));
+      } catch {
+        // فشل الإرسال لا يفقد الخيار — الزر يعود متاحًا ليعاود المحاولة
+        stopBtn.disabled = false;
+        stopBtn.textContent = t("bcStopAsk");
+      }
+    });
+    div.appendChild(stopBtn);
+  }
+  if (prepend) $("messages").prepend(div); else $("messages").appendChild(div);
+  if (!prepend) $("messages").scrollTop = $("messages").scrollHeight;
+}
+
+// M1.4: طلب إيقاف وصل من المستلم — يُطبق على سجل الإيقاف الموحد فورًا بلا أي إجراء
+// يدوي: يُستثنى من البث القادم ويُمنع إعادة إدراجه، ويبقى في القائمة بعلامة 🚫 بلا محو صامت
+function bcStopFeed(m) {
+  if (typeof YijBroadcast === "undefined" || !bcReady) return;
+  if (m.senderId === state.user.id) return; // صدى رسالتي لا يوقفني — المصدر الطرف الآخر حصرًا
+  const conv = state.convs.find((c) => c && String(c.id) === String(m._convId));
+  if (!conv || conv.type !== "dm") return; // الإيقاف دلالته في DM حصرًا
+  const r = YijBroadcast.applyStopRequest(bcStore, conv.id, Date.now());
+  if (!r.changed) return;
+  bcStore = r.store;
+  bcSave();
+  renderBcAll();
+  flashStatus(t("bcStopGot").replace("{n}", m.senderName || ""));
+}
+
 // رقائق التفاعل تحت فقاعة الرسالة — تعاد قراءتها من السجل المحلي وقت الرندر
 function appendReactRow(div, m) {
   if (!div || !m || m.id == null) return;
@@ -2998,7 +3074,10 @@ function appendVoice(m, env, prepend = false) {
     if (window.YijAsr && typeof window.YijAsr.transcribe === "function" && audioData) {
       try {
         trBtn.textContent = "⏳";
-        const out = await window.YijAsr.transcribe(audioData);
+        // M1.3: وسيط تقدم اختياري (0..1) — الموفر القديم يتجاهله بأمان والوحدة المحلية تشير به
+        const out = await window.YijAsr.transcribe(audioData, (p) => {
+          trBtn.textContent = (typeof p === "number" && p > 0 && p < 1) ? "⏳ " + Math.round(p * 100) + "%" : "⏳";
+        });
         if (typeof out === "string" && out.trim()) { text = out.trim(); src = "device"; }
       } catch { /* يسقط للتفريغ اليدوي */ }
     }

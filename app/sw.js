@@ -1,4 +1,4 @@
-const CACHE = "yijeeb-v18"; // الجولة الرابعة: ن5 تسميات محلية مشفرة + ن11 بث تجميعي بضوابط سبام + ن12 بطاقة أداء سبعة أيام
+const CACHE = "yijeeb-v19"; // المرحلة 1: M1.4 إيقاف البث من داخل الرسالة + M1.5 صفحة إفصاح الوصول + وحدة التفريغ المحلي asr-local
 // أصول التطبيق تُسبق التخزين عند التثبيت — TYB-7: كانت القائمة ناقصة 8 ملفات (identity،
 // media-e2ee، fanout، webxdc، vault، applock، local-rules، words-ar) وتطبيقات webxdc
 // نفسها، فكان أول تحميل أوفلاين يفشل. الطلبات ذات ?v= تُخزَّن بمفتاحها الكامل.
@@ -11,6 +11,7 @@ const ASSETS = [
   "/google.js", "/merchant.js", "/catalog.js", // G-1 + N1/N2/N3/N4: وحدات وضع التاجر النقية
   "/listfilters.js", "/reactions.js", "/vsearch.js", // الجولة الثالثة: ن6/ن7/ن8/ن9 — وحدات نقية محلية
   "/conv-labels.js", "/broadcast.js", "/insights.js", // الجولة الرابعة: ن5/ن11/ن12 — وحدات نقية محلية
+  "/asr-local.js", "/accessibility.html", // المرحلة 1: M1.3 وحدة التفريغ المحلي النقية + M1.5 صفحة إفصاح الوصول
   "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png",
   "/webxdc/xdc-bridge.js", "/webxdc/poll/index.html", "/webxdc/poll/app.js",
   "/webxdc/list/index.html", "/webxdc/list/app.js",
@@ -48,6 +49,79 @@ self.addEventListener("fetch", (e) => {
     if (e.request.mode === "navigate") return caches.match("/index.html");
     return Response.error();
   })());
+});
+
+// ===== M1.3 — نقل نموذج التفريغ المحلي داخل Service Worker (ADR-003) =====
+// بيئة تشغيل ن8 هي الـSW نفسه: كاش مخصص منفصل عن كاش الأصول (yijeeb-asr-v1) حتى
+// لا تُمس نسخة الأصول ولا تُمسح عند ترقية التطبيق، والحزمة كسولة بعد موافقة صريحة
+// وبلا شبكة بعد أول تنزيل. السكربتات المضمنة هنا تنقل البايتات حصرًا — لا محتوى
+// رسائل ولا مفاتيح تمر من هذا المسار أبدًا.
+const ASR_CACHE = "yijeeb-asr-v1";
+const ASR_FILE_CAP = 100 * 1024 * 1024; // سقف الملف الواحد — لا فيضان ذاكرة بالغلط
+
+function asrReply(e, id, payload, transfer) {
+  // الرد على المنفذ المُحوَّل أولًا (MessageChannel من الصفحة) — وe.source احتياطًا
+  const port = e.ports && e.ports[0];
+  const src = port || e.source || (e.data && e.data.port);
+  if (src && typeof src.postMessage === "function") src.postMessage({ id, ...payload }, transfer || []);
+}
+
+self.addEventListener("message", (e) => {
+  const d = e.data || {};
+  if (!d || typeof d.t !== "string" || typeof d.id === "undefined") return;
+  if (d.t === "asr-fetch") {
+    // جلب كسول كاش-أولًا: أول تنزيل يخزّن في الكاش المخصص، وما بعده يعمل بلا شبكة
+    e.waitUntil((async () => {
+      try {
+        const url = typeof d.url === "string" && (d.url.startsWith("https://") || d.url.startsWith("http://")) ? d.url : null;
+        if (!url) throw new Error("bad-url");
+        const c = await caches.open(ASR_CACHE);
+        let res = await c.match(url);
+        let cached = !!res;
+        if (!res) {
+          res = await fetch(url, { mode: "cors", credentials: "omit" });
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          if (res.body) {
+            const len = Number(res.headers.get("content-length") || 0);
+            if (len > ASR_FILE_CAP) throw new Error("too-big");
+          }
+          await c.put(url, res.clone());
+        }
+        const buf = await res.arrayBuffer();
+        if (buf.byteLength > ASR_FILE_CAP) throw new Error("too-big");
+        asrReply(e, d.id, { ok: true, cached, bytes: buf.byteLength, buf }, [buf]); // نقل بلا نسخ
+      } catch (err) {
+        asrReply(e, d.id, { ok: false, error: String((err && err.message) || err) });
+      }
+    })());
+  } else if (d.t === "asr-clear") {
+    // مسح صريح بموافقة المستخدم — الحزمة لا تُمسح عند ترقية كاش الأصول
+    e.waitUntil((async () => {
+      try {
+        const ok = await caches.delete(ASR_CACHE);
+        asrReply(e, d.id, { ok, cleared: true });
+      } catch (err) {
+        asrReply(e, d.id, { ok: false, error: String((err && err.message) || err) });
+      }
+    })());
+  } else if (d.t === "asr-stats") {
+    // جرد الحزمة المخزنة — عدّاد صادق للتنزيل الأول وحجمه
+    e.waitUntil((async () => {
+      try {
+        const c = await caches.open(ASR_CACHE);
+        const keys = await c.keys();
+        const items = [];
+        for (const k of keys) {
+          const r = await c.match(k);
+          const b = r ? (await r.arrayBuffer()).byteLength : 0;
+          items.push({ url: k.url, bytes: b });
+        }
+        asrReply(e, d.id, { ok: true, items, totalBytes: items.reduce((s, i) => s + i.bytes, 0) });
+      } catch (err) {
+        asrReply(e, d.id, { ok: false, error: String((err && err.message) || err) });
+      }
+    })());
+  }
 });
 
 // ===== Web Push =====
