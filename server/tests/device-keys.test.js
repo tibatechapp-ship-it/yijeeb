@@ -15,7 +15,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-const PORT = 3221;
+const PORT = 3253;
 const BASE = `http://127.0.0.1:${PORT}`;
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "yijeeb-devkeys-test-"));
 const SERVER = path.join(__dirname, "..", "server.js");

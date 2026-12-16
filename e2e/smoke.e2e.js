@@ -371,11 +371,26 @@ function totp(secret) {
     try {
       const dump = async (name, p) => {
         try {
-          const html = await p.evaluate(() => (document.querySelector("#messages")?.innerHTML || "").slice(-600));
-          console.error(`[dump ${name}]`, html.replace(/<[^>]+>/g, " ").slice(-400));
+          const info = await p.evaluate(() => ({
+            n: document.querySelectorAll("#messages .msg").length,
+            mids: [...document.querySelectorAll("#messages .msg")].map((el) => el.dataset.mid || "-").slice(-12),
+            tail: (document.querySelector("#messages")?.textContent || "").slice(-500),
+          }));
+          console.error(`[dump ${name}] msgs=${info.n} mids=[${info.mids.join(",")}] tail=${info.tail.replace(/\s+/g, " ").slice(-300)}`);
         } catch (de) { console.error(`[dump ${name}] unavailable:`, de.message); }
       };
       await dump("A", page); if (page2) await dump("B", page2);
+      // تشخيص إضافي: آخر رسائل الخادم للمحادثة النشطة — هل وصلت الرسالة المفقودة للخادم أصلًا؟
+      try {
+        const srv = await page.evaluate(async () => {
+          const c = state.activeConv;
+          if (!c) return null;
+          const r = await fetch(`/api/conversations/${c.id}/messages`, { headers: { Authorization: "Bearer " + localStorage.getItem("yijeeb_token") } });
+          const d = await r.json();
+          return (d.messages || []).slice(-8).map((m) => m.id + ":" + (m.ciphertext || "").length + "b");
+        });
+        console.error(`[server-tail]`, srv && srv.join(" | "));
+      } catch (de) { console.error("[server-tail] unavailable:", de.message); }
     } catch { /* */ }
     console.error("LOGS:", logs.slice(-3000));
     try { await browser.close(); } catch { /* */ }

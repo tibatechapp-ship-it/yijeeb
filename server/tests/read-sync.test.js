@@ -13,7 +13,7 @@ const os = require("os");
 const path = require("path");
 const { io } = require("socket.io-client");
 
-const PORT = 3221;
+const PORT = 3252;
 const BASE = `http://127.0.0.1:${PORT}`;
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "yijeeb-readsync-test-"));
 const SERVER = path.join(__dirname, "..", "server.js");
