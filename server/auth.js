@@ -382,9 +382,16 @@ router.get("/devices/events", authRequired, (req, res) => {
 const WRAP_FIELD_RE = /^[A-Za-z0-9+/=]+$/;
 function validWrapPayload(p) {
   if (!p || typeof p !== "object") return false;
-  return ["wrapped_key", "iv", "sender_public_key"].every((k) =>
+  const base = ["wrapped_key", "iv", "sender_public_key"].every((k) =>
     typeof p[k] === "string" && p[k].length >= 16 && p[k].length <= 4096 && WRAP_FIELD_RE.test(p[k])
   );
+  if (!base) return false;
+  // M3.3: الحقول الهجينة اختيارية — إن وُجد kc وجب f:"dpqw1" وطول معقول (نص KEM 1088 بايت)
+  if (p.kc != null) {
+    if (p.f !== "dpqw1") return false;
+    if (typeof p.kc !== "string" || p.kc.length < 100 || p.kc.length > 2000 || !WRAP_FIELD_RE.test(p.kc)) return false;
+  }
+  return true;
 }
 // المرسل يغلّف مفاتيح الحساب إلى جهاز مستقبل مسجّل لنفس المستخدم
 router.post("/devices/key-wrap", authRequired, (req, res) => {
@@ -513,6 +520,28 @@ router.get("/devices/link/:linkId", authRequired, (req, res) => {
     return res.status(410).json({ error: "link expired" });
   }
   res.json({ claimed: !!s.pubB, pubB: s.pubB, pubA: s.pubA });
+});
+
+// M3.3: نشر مفتاح ML-KEM-768 العام للجهاز الحالي — التغليفات الهجينة dpqw1 تُبنى
+// تلقائيًا عند توفره. الخام 1184 بايت (b64 ≈ 1578 حرفًا)؛ الخاص لا يقبل الإرسال أصلًا.
+router.post("/devices/pq-key", authRequired, (req, res) => {
+  const cur = req.auth.jti ? stmts.getSession.get(req.auth.jti) : null;
+  if (!cur || !cur.device_id) return res.status(404).json({ error: "no device bound to session" });
+  const pqKey = String((req.body || {}).pqKey || "");
+  // الحكم على الطول الخام بعد الفك — 1184 بايت (FIPS 203 ML-KEM-768) حسمًا واحدًا
+  if (pqKey.length < 1570 || pqKey.length > 1590 || !/^[A-Za-z0-9+/=]+$/.test(pqKey)) {
+    metrics.inc("device_pq_key_rejects");
+    return res.status(400).json({ error: "invalid pq key" });
+  }
+  const raw = Buffer.from(pqKey, "base64");
+  if (raw.length !== 1184) {
+    metrics.inc("device_pq_key_rejects");
+    return res.status(400).json({ error: "invalid pq key length" });
+  }
+  const r = stmts.setDevicePqKey.run(pqKey, Date.now(), cur.device_id, req.user.id);
+  if (!r.changes) return res.status(404).json({ error: "device not found" });
+  metrics.inc("device_pq_keys");
+  res.json({ ok: true });
 });
 
 /* ================== 2FA / TOTP (P0-2) ================== */

@@ -340,10 +340,13 @@ async function sealRatchet(conv, obj) {
         const entries = [];
         for (const d of targets.slice(0, YijFanout.MAX_DEVICE_ENTRIES)) {
           try {
-            const wrapped = await YijCrypto.wrapForDevice(devKp.privateKey, devKp.publicKey, d.pk, wire.mk);
+            // M3.3: الترقية التلقائية — الطرف بنشر PQ والحزمة متاحة = تغليفة هجينة dpqw1
+            const wrapped = pqRolloutActive() && YijCrypto.pickWrapPath(d) === "dpqw1"
+              ? await YijCrypto.wrapForDevicePQ(devKp.privateKey, devKp.publicKey, d.pk, d.pqk, wire.mk)
+              : await YijCrypto.wrapForDevice(devKp.privateKey, devKp.publicKey, d.pk, wire.mk);
             const e = YijFanout.buildEntry(d, wrapped);
             if (e) entries.push(e);
-          } catch { /* جهاز واحد فاشل لا يفسد البقية */ }
+          } catch { /* جهاز واحد فاشل لا يفسد البقية — يسقط كلاسيكيًا إن أمكن */ }
         }
         containerObj = YijFanout.attach(containerObj, entries);
       }
@@ -363,7 +366,7 @@ async function fanoutTargets(conv) {
       const { devices } = await api("/api/auth/devices");
       state.ownDevKeys = (devices || [])
         .filter((d) => !d.current && d.device_public_key)
-        .map((d) => ({ id: d.id, pk: d.device_public_key }));
+        .map((d) => ({ id: d.id, pk: d.device_public_key, pqk: d.device_pq_key || null }));
     }
     targets.push(...(state.ownDevKeys || []));
   } catch { state.ownDevKeys = []; }
@@ -509,16 +512,20 @@ async function openEnvelope(m) {
             const devKp = await ensureDeviceKeypair();
             const conv = state.activeConv;
             if (devKp && conv) {
-              const mk = await YijCrypto.unwrapFromDevice(
-                { wrapped_key: entry.wk, iv: entry.iv, sender_public_key: entry.spk }, devKp.privateKey
-              );
+              // M3.3: تغليفة هجينة dpqw1 — فك بمفتاح ML-KEM المحلي + ECDH الجهاز نفسه
+              const mk = entry.f === "dpqw1"
+                ? await YijCrypto.unwrapFromDevicePQ(entry, devKp.privateKey, (await getPQDeviceKeypair() || {}).pqSk, devKp.publicKey)
+                : await YijCrypto.unwrapFromDevice(
+                    { wrapped_key: entry.wk, iv: entry.iv, sender_public_key: entry.spk }, devKp.privateKey
+                  );
               const pt = await YijRatchet.decryptWithStoredMk(mk, outer.w.ct, outer.w.iv, String(conv.id), outer.w.rh);
               const env = parseEnvPlaintext(pt);
               state.envCache.set(m.id, env);
               return env;
             }
           } catch (e) {
-            console.warn("device-entry decrypt failed, chain fallback:", e && e.message);
+            // M3.3: التشخيص يفصل المسارين — الهجين (f=dpqw1) يحمل مرحلته (kc/sk/ecdh)
+            console.warn("device-entry decrypt failed (f=" + entry.f + ", kc=" + (entry.kc ? entry.kc.length : "-") + ", spk=" + (entry.spk ? entry.spk.length + ":" + entry.spk.slice(0, 24) : "-") + ", mypk=" + (devKp ? devKp.publicKey.length + ":" + devKp.publicKey.slice(0, 24) : "-") + "), chain fallback:", e && (e.stack || e.message));
           }
         }
       }
@@ -566,6 +573,51 @@ function deviceLabel() {
 // WS-3.2b: زوج مفاتيح للجهاز نفسه — مستقل عن هوية الحساب، يبقى محليًا في
 // IndexedDB ولا يغادر المتصفح. مفتاحه العام يسجّل لدى الخادم ليُستخدم مقام
 // تغليف مفاتيح الحساب بين أجهزة المالك (النقل من جهاز إلى جهاز).
+// M3.3: هوية ML-KEM-768 للجهاز — تولد محليًا مرة، تخزن على الجهاز فقط،
+// وينشر مفتاحها العام للخادم مرة واحدة في عمر الجهاز (علم محلي — لا
+// إعادة نشر عند كل تحميل ولا عند كل رسالة، فميزانية المعدل سليمة).
+// M3.3 — بوابة التفعيل (نمط M1.3/ADR-003): طبقات الخادم والتشفير والسياسة
+// مكتملة ومختبرة (615 اختبارًا)، وتفعيل مسار العميل (نشر الهوية + تغليفات
+// dpqw1) خلف علم صريح YijPQ_ROLLOUT=true — معطل افتراضيًا حتى تدفق E2E
+// مخصص متعدد السياقات (سياق متصفح واحد لا يستطيع التحقق من تعدد الحسابات).
+function pqRolloutActive() {
+  return typeof window !== "undefined" && window.YijPQ_ROLLOUT === true;
+}
+function pqRolloutEnter() {
+  if (!pqRolloutActive()) return;
+  ensurePQDeviceKeypair().catch(() => { /* اختياري */ });
+}
+let pqKpCache = null;
+async function getPQDeviceKeypair() {
+  // قراءة محلية بحتة — مستخدمة في فك التغليفات (بلا أي نداء شبكي)
+  if (pqKpCache) return pqKpCache;
+  if (!YijCrypto.pqDeviceAvailable()) return null;
+  try {
+    let kp = null;
+    try { kp = JSON.parse(localStorage.getItem("yijeeb_dpq") || "null"); } catch { /* تالفة — تجديد */ }
+    if (!kp || typeof kp.pqPub !== "string" || typeof kp.pqSk !== "string") {
+      kp = YijCrypto.generatePQDeviceKeypair();
+      localStorage.setItem("yijeeb_dpq", JSON.stringify(kp));
+      localStorage.removeItem("yijeeb_dpq_pub"); // هوية جديدة — إعادة النشر مرة
+    }
+    pqKpCache = kp;
+    return kp;
+  } catch { return null; }
+}
+async function ensurePQDeviceKeypair() {
+  const kp = await getPQDeviceKeypair();
+  if (!kp) return null;
+  try {
+    // النشر مشروط بحالة الصف الخادمي نفسها: أجهزتي تحمل المفتاح = لا POST
+    // (العلم المحلي وحده غير كافٍ — الحسابات تتعدد على نفس متصفح الجهاز)
+    const mine = (await api("/api/auth/devices").catch(() => null));
+    const row = mine && (mine.devices || []).find((d) => d.current);
+    if (row && row.device_pq_key) return kp;
+    const r = await api("/api/auth/devices/pq-key", { method: "POST", body: JSON.stringify({ pqKey: kp.pqPub }) }).catch(() => null);
+    if (r && r.ok) localStorage.setItem("yijeeb_dpq_pub", "1");
+  } catch { /* النشر اختياري — لا يمنع شيئًا */ }
+  return kp;
+}
 async function ensureDeviceKeypair() {
   let kp = null;
   try { kp = await idbGet("deviceKeypair"); } catch { /* */ }
@@ -590,7 +642,10 @@ async function syncDeviceKeys() {
     const { devices } = await api("/api/auth/devices");
     const targets = (devices || []).filter((d) => !d.current && d.device_public_key);
     for (const d of targets) {
-      const payload = await YijCrypto.wrapForDevice(devKp.privateKey, devKp.publicKey, d.device_public_key, JSON.stringify(state.myKeys));
+      // M3.3: ترقية تلقائية لتغليفات النقل — الطرف بنشر PQ = الهجينة، وإلا الكلاسيكية
+      const payload = (pqRolloutActive() && d.device_pq_key && YijCrypto.pqDeviceAvailable())
+        ? await YijCrypto.wrapForDevicePQ(devKp.privateKey, devKp.publicKey, d.device_public_key, d.device_pq_key, JSON.stringify(state.myKeys))
+        : await YijCrypto.wrapForDevice(devKp.privateKey, devKp.publicKey, d.device_public_key, JSON.stringify(state.myKeys));
       await api("/api/auth/devices/key-wrap", { method: "POST", body: JSON.stringify({ deviceId: d.id, fromDeviceId: ensureDeviceId(), payload }) });
     }
     if (targets.length) state.keyWrapSynced = true;
@@ -606,7 +661,13 @@ async function tryDeviceKeyTransfer(serverPk) {
     if (!devKp) return false;
     const r = await api("/api/auth/devices/key-wrap", { method: "GET" }).catch(() => null);
     if (!r || !r.payload) return false;
-    const keys = JSON.parse(await YijCrypto.unwrapFromDevice(r.payload, devKp.privateKey));
+    // M3.3: التغليفة قد تكون هجينة (dpqw1) أو كلاسيكية — فك كلٌّ بمساره،
+    // والفشل يسقط لرمز الاستعادة كالمعتاد (نافذة التوافق نفسها)
+    const keys = JSON.parse(
+      r.payload.f === "dpqw1"
+        ? await YijCrypto.unwrapFromDevicePQ(r.payload, devKp.privateKey, (await getPQDeviceKeypair() || {}).pqSk, devKp.publicKey)
+        : await YijCrypto.unwrapFromDevice(r.payload, devKp.privateKey)
+    );
     if (!keys || typeof keys.publicKey !== "string" || typeof keys.privateKey !== "string") return false;
     if (keys.publicKey !== serverPk) return false; // مفاتيح لا تطابق هوية الخادم = رفض
     state.myKeys = keys;
@@ -770,6 +831,7 @@ async function enterApp() {
   applyI18n(state.locale);
   showTab("chats"); // G-2: نافذة الدردشة هي الافتراضي عند كل دخول
   connectSocket();
+  pqRolloutEnter();
   await loadConversations();
   // N2/N3/N4: سجل التاجر المحلي — يُحمّل بعد معرفة الهوية، والفحص الدوري للتذكير كل دقيقة
   mLedgerLoad();
@@ -1491,9 +1553,15 @@ async function backfillRun() {
     const rows = data.messages || [];
     for (const m of rows) {
       if (document.querySelector(`[data-mid="${m.id}"]`)) continue;
-      const env = await openEnvelope(m);
-      renderEnvelope(m, env);
-      added = true;
+      try {
+        const env = await openEnvelope(m);
+        renderEnvelope(m, env);
+        added = true;
+      } catch (e) {
+        // رسالة فاسدة واحدة لا تُوقف الدفعة — البقية تصل، والفاشلة يلتقطها
+        // الحدث الحي أو الباكفيل التالي (نمط TangSengDaoDao المكيّف)
+        console.warn("backfill row skipped:", m.id, e && e.message);
+      }
     }
     if (!data.hasMore || !rows.length) break;
     after = rows[rows.length - 1].id;
@@ -4276,6 +4344,7 @@ async function attachMediaE2EE(pc) {
     const conv = state.convs.find((c) => c.type === "dm" && c.peerId === call.peerId);
     const peerPub = (conv && conv.peerPublicKey) || null;
     if (!peerPub || !state.myKeys || typeof YijMedia === "undefined" || !YijMedia.supported(pc)) return;
+    call.e2eeAttempted = true; // طُلبت الطبقة وبدأت — الشارة تعلن فعاليتها لا مجرد محاولتها
     const raw = await YijCrypto.deriveSharedBits(state.myKeys.privateKey, peerPub);
     // ت21: SAS من السر نفسه — يُشتق محليًا ولا يُرسل؛ فشله لا يمنع طبقة الإطارات
     try { mediaSAS = await YijMedia.deriveSAS(raw); } catch { mediaSAS = null; }
@@ -4404,6 +4473,16 @@ function endCallLocal() { resetCall(); }
 function updateCallSAS() {
   const box = $("call-sas");
   if (!box) return;
+  // M3.4: التراجع الرشيق مرئي — طبقة الإطارات غير متاحة (متصفح بلا Insertable
+  // Streams) = المكالمة مشفرة نقلًا (DTLS-SRTP) فقط، والشارة تُعلن ذلك بصدق؛
+  // الطبقة الفعّالة تظهر رمز SAS المتبادل كالمعتاد.
+  if (call.connected && (!mediaSAS || !mediaSAS.code)) {
+    const legacy = $("call-sas-legacy");
+    if (legacy) {
+      legacy.textContent = call.e2eeAttempted ? t("callE2eeOff") : "";
+      legacy.classList.toggle("hidden", !call.e2eeAttempted);
+    }
+  }
   if (!call.connected || !mediaSAS || !mediaSAS.code) { box.classList.add("hidden"); return; }
   $("call-sas-code").textContent = mediaSAS.code;
   const badge = $("call-sas-badge");

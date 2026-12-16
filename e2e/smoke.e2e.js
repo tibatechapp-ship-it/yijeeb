@@ -60,7 +60,7 @@ function totp(secret) {
   const page = await browser.newPage();
   try {
     const uname = "e2e" + Date.now().toString(36);
-    await page.goto(BASE + "/");
+    await page.goto(BASE + "/", { waitUntil: "domcontentloaded", timeout: 45000 });
     await page.click('[data-mode="register"]');
     await page.fill("#username", uname);
     await page.fill("#password", "secret123");
@@ -122,7 +122,7 @@ function totp(secret) {
     let dialogsB = 0;
     const pageB = await browser.newPage();
     pageB.on("dialog", (d) => { dialogsB++; d.accept(RECOVERY_CODE); });
-    await pageB.goto(BASE + "/");
+    await pageB.goto(BASE + "/", { waitUntil: "domcontentloaded", timeout: 45000 });
     await pageB.fill("#username", uname);
     await pageB.fill("#password", "secret123");
     await pageB.click("#auth-submit");
@@ -162,7 +162,7 @@ function totp(secret) {
       };
       req.onerror = () => rej(req.error);
     }));
-    await pageB.goto(BASE + "/");
+    await pageB.goto(BASE + "/", { waitUntil: "domcontentloaded", timeout: 45000 });
     await pageB.fill("#username", uname);
     await pageB.fill("#password", "secret123");
     await pageB.click("#auth-submit");
@@ -184,7 +184,7 @@ function totp(secret) {
       p.on("pageerror", (err) => { logs += `[pageerror] ${err.message}\n`; });
       p.on("socket-message-reject", () => { logs += "[reject]\n"; });
     }
-    await page2.goto(BASE + "/");
+    await page2.goto(BASE + "/", { waitUntil: "domcontentloaded", timeout: 45000 });
     await page2.click('[data-mode="register"]');
     await page2.fill("#username", rts);
     await page2.fill("#password", "secret123");

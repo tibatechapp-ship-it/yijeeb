@@ -238,6 +238,9 @@ try { db.exec("ALTER TABLE sessions ADD COLUMN device_id TEXT"); } catch { /* م
 // ترحيل WS-3.2b: المفتاح العام للجهاز نفسه — يُستخدم لتغليف مفاتيح الحساب بين
 // أجهزة المالك. قابل للفراغ (أجهزة سجلت قبل هذه النسخة) حتى الدخول التالي.
 try { db.exec("ALTER TABLE devices ADD COLUMN device_public_key TEXT"); } catch { /* موجود */ }
+// M3.3: مفتاح ML-KEM-768 العام للجهاز (خام 1184 بايت b64) — ينشره الجهاز اختياريًا
+// ليستهدفه الآخرون بتغليفة هجينة dpqw1 تلقائيًا. مادة عامة فقط — الخاص لا يغادر الجهاز.
+try { db.exec("ALTER TABLE devices ADD COLUMN device_pq_key TEXT"); } catch { /* موجود */ }
 
 // الجولة البحثية (درس MLS RFC 9420 / Sender-Keys): كل تغيّر عضوية يرفع الإصدار —
 // علم «تدوير مطلوب» على المحادثة يضمن التدوير عند الفتح حتى بلا مشرف متصل لحظتها.
@@ -672,13 +675,15 @@ const stmts = {
   ),
   // لا تُبعث جهازًا مُبطلاً — الشرط revoked_at IS NULL يمنع الإحياء الصامت
   // COALESCE: جهاز بلا مفتاح عام (إصدار أقدم) لا يفقد ما لديه إلا عند وصول مفتاح صالح
+  // M3.3: نشر مفتاح PQ للجهاز — بلا إحياء جهاز مُبطلاً ولا عبر مستخدم آخر
+  setDevicePqKey: db.prepare(`UPDATE devices SET device_pq_key = ?, last_seen_at = COALESCE(last_seen_at, ?) WHERE id = ? AND user_id = ? AND revoked_at IS NULL`),
   touchDevice: db.prepare(
     `UPDATE devices SET name = ?, platform = ?, device_public_key = COALESCE(?, device_public_key), last_seen_at = ?
      WHERE id = ? AND user_id = ? AND revoked_at IS NULL`
   ),
   getDeviceForUser: db.prepare(`SELECT * FROM devices WHERE id = ? AND user_id = ?`),
   listDevices: db.prepare(
-    `SELECT id, name, platform, device_public_key, created_at, last_seen_at FROM devices
+    `SELECT id, name, platform, device_public_key, device_pq_key, created_at, last_seen_at FROM devices
      WHERE user_id = ? AND revoked_at IS NULL ORDER BY last_seen_at DESC LIMIT 50`
   ),
   countActiveDevices: db.prepare(`SELECT COUNT(*) AS c FROM devices WHERE user_id = ? AND revoked_at IS NULL`),
