@@ -48,7 +48,7 @@ describe("الصوتية المكسورة — إصلاح سطر واحد (وحد
 });
 
 // ===== 2) تكامل خادم حي =====
-const PORT = 3231;
+const PORT = 3256;
 const BASE = `http://127.0.0.1:${PORT}`;
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "yijeeb-reviewb-"));
 let child = null;

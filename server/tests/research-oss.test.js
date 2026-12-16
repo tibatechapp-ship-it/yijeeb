@@ -75,7 +75,7 @@ describe("enc3 — ربط اسم الملف بالبصمة (AAD)", () => {
 });
 
 // ===== 2) تكامل حي: التدوير المضمون عند تغيّر العضوية =====
-const PORT = 3241;
+const PORT = 3254;
 const BASE = `http://127.0.0.1:${PORT}`;
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "yijeeb-oss-"));
 let child = null;
