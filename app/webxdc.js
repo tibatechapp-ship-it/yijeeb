@@ -20,9 +20,12 @@
   else root.YijWebXDC = factory();
 })(typeof self !== "undefined" ? self : this, function () {
   // السجل = قائمة التطبيقات المسموحة (حزمة الطرف الأول، ذاتية الاحتواء)
+  // M4.3: الأذونات المعلنة لكل تطبيق مدمج — تُعرض في الواجهة قبل التفعيل،
+  // وسلامة المصدر مضمونة بالبناء المتحقق (M1.2) والتخزين المسبق للـSW،
+  // والتوقيع الرسمي للسجل عبر app/xdc-sign.js (مختبَر في xdc-sign.test.js).
   const APPS = {
-    poll: { src: "/webxdc/poll/index.html", icon: "📊" },
-    list: { src: "/webxdc/list/index.html", icon: "✅" },
+    poll: { src: "/webxdc/poll/index.html", icon: "📊", permissions: ["storage", "host-postMessage", "no-network"] },
+    list: { src: "/webxdc/list/index.html", icon: "✅", permissions: ["storage", "host-postMessage", "no-network"] },
   };
   const PAYLOAD_MAX = 8192;   // سقف الحمولة بعد التسلسل JSON (نمط الحشو: لا حمولات عملاقة)
   const UPDATES_MAX = 2000;   // سقف التحديثات المخزنة لكل مثيل (إعادة تشغيل محدودة)

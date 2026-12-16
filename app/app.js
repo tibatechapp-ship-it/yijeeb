@@ -3220,6 +3220,7 @@ function appendAppCard(m, env, prepend = false) {
   const titleKey = APP_TITLES[env.a] || env.a;
   const card = document.createElement("div"); card.className = "app-card";
   const head = document.createElement("div"); head.className = "app-head";
+  if (app.permissions) head.title = t("xdcPerms") + " " + app.permissions.join(" · ");
   const ico = document.createElement("span"); ico.textContent = app.icon;
   const ttl = document.createElement("b"); ttl.textContent = t(titleKey);
   head.append(ico, ttl);
@@ -3396,6 +3397,8 @@ function showAppPicker() {
   for (const [id, app] of Object.entries(YijWebXDC.APPS)) {
     const btn = document.createElement("button");
     btn.textContent = app.icon + " " + t(APP_TITLES[id] || id);
+    // M4.3: الأذونات المعلنة ظاهرة قبل التفعيل — في عنوان زر الإطلاق
+    if (app.permissions) btn.title = t("xdcPerms") + " " + app.permissions.join(" · ");
     btn.onclick = () => { menu.remove(); launchApp(id); };
     menu.appendChild(btn);
   }

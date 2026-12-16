@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>يجيب — صفحة الثقة</title>
+<style>
+  :root { --ink:#042F2E; --teal:#0D9488; --paper:#F0FDFA; --line:#99F6E4; }
+  body { font-family: system-ui, "Noto Sans SC", "Noto Sans Arabic", sans-serif; background:var(--paper); color:var(--ink); margin:0; line-height:1.9; }
+  main { max-width: 860px; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+  h1 { color: var(--teal); font-size: 1.9rem; margin: 0 0 .3rem; }
+  .sub { color:#365A56; margin-bottom: 2rem; }
+  h2 { border-inline-start: 4px solid var(--teal); padding-inline-start: .7rem; font-size: 1.25rem; margin-top: 2.2rem; }
+  table { width: 100%; border-collapse: collapse; margin: 1rem 0; background:#fff; }
+  th, td { border: 1px solid var(--line); padding: .55rem .8rem; text-align: start; font-size: .95rem; }
+  th { background: #CCFBF1; }
+  code { background:#E6FBF5; padding: .1rem .4rem; border-radius: 4px; font-size: .9em; direction: ltr; display: inline-block; }
+  .good { color: #047857; font-weight: 700; }
+  .warn { color: #B45309; font-weight: 700; }
+  a { color: var(--teal); }
+  footer { margin-top: 3rem; font-size: .85rem; color:#4A6D69; border-top: 1px solid var(--line); padding-top: 1rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>صفحة الثقة — يجيب</h1>
+  <p class="sub">شفافية كاملة: ما نفعله، ما لا نفعله، وما تبقى — بلا تسويق.</p>
+
+  <h2>1. حالة الاختبارات الحية</h2>
+  <table>
+    <tr><th>الفحص</th><th>النطاق</th><th>الحالة</th></tr>
+    <tr><td>الاختبارات الخادمية والتكاملية</td><td>615 اختبارًا — تشغيلان متتاليان بلا flaky</td><td class="good">إلزامي في CI على main</td></tr>
+    <tr><td>e2e متصفح حقيقي</td><td>Playwright: تسجيل، جلسات، أمان/QR، ربط أجهزة QR متبادل، نقل مفاتيح، 2FA، مزلاج مزدوج، webxdc، backfill أوفلاين</td><td class="good">إلزامي في CI</td></tr>
+    <tr><td>فحص متجهات المزلاج</td><td>تطبيق مرجعي مستقل من مواصفة Signal — جدول توافق بايت-ببايت (52 خطوة)</td><td class="good">يعمل في CI</td></tr>
+    <tr><td>فحص السرّيات</td><td>scan-secrets قبل كل دفع</td><td class="good">إلزامي في CI</td></tr>
+    <tr><td>CodeQL + تحليل ثابت + SBOM</td><td>أمن المكونات والصياغة</td><td class="good">يعمل في CI</td></tr>
+  </table>
+
+  <h2>2. سياسة الأمن والإفصاح المنسق</h2>
+  <p>سياسة الأمن المعلنة والنطاق وزمن الاستجابة في
+    <a href="https://github.com/tibatechapp-ship-it/yijeeb/blob/main/SECURITY.md">SECURITY.md</a>
+    — الإبلاغ عبر قنوات الإفصاح المنسق المعلنة هناك فقط.</p>
+
+  <h2>3. الحوكمة</h2>
+  <p>نموذج الترخيص المجزأ (ADR-001): وحدات العميل والمستندات
+    <strong>AGPL-3.0</strong>، والخادم مؤقتًا مغلق مع مسار فتح معلن وقابل للعكس.
+    كل قرار معماري موثق في
+    <a href="https://github.com/tibatechapp-ship-it/yijeeb/tree/main/docs/adr">سجل ADR-001..005</a>
+    — كل مرحلة ببوابة خروج مقاسة، ولا عبور بالإعلان.</p>
+
+  <h2>4. خطة التدقيق</h2>
+  <table>
+    <tr><th>الطبقة</th><th>الأداة الحالية</th><th>التدقيق الخارجي</th></tr>
+    <tr><td>المزلاج المزدوج</td><td>متجهات مرجعية مستقلة + جدول توافق</td><td class="warn">مراجعة بشرية متبقية (ممولة ضمن ملف NLnet)</td></tr>
+    <tr><td>ما بعد الكم (pqw1/dpqw1)</td><td>توافق ثنائي بين تنفيذين + عقد AAD مربوط</td><td class="warn">مراجعة متبقية</td></tr>
+    <tr><td>الويب (العميل)</td><td>CodeQL + أمن المكونات</td><td class="warn">مراجعة متبقية</td></tr>
+  </table>
+
+  <h2>5. حدود التشفير المعلنة — ما لا نفعله</h2>
+  <table>
+    <tr><th>الحد</th><th>التفصيل</th></tr>
+    <tr><td>المجموعات بلا سرية أمامية تلقائية</td><td>Sender-Keys حتى سقف 64 عضوًا — التدوير يدوي عند تغيير العضوية (ADR-004)</td></tr>
+    <tr><td>طبقة إطارات المكالمات غير متاحة خارج Chromium</td><td>المكالمة تبقى مشفرة نقلًا (DTLS-SRTP) مع شارة صادقة داخل المكالمة</td></tr>
+    <tr><td>الخادم مغلق مؤقتًا</td><td>ترخيص مجزأ معلن — مسار الفتح موثق في ADR-001</td></tr>
+    <tr><td>تفريغ الصوت المحلي خلف بوابة قياس</td><td>لا حزمة نموذج تدخل العميل قبل اجتياز عتبات ADR-003 على جهاز مرجعي</td></tr>
+    <tr><td>لا دفع فعلي في الإنتاج بعد</td><td>عقد بوابة الدفع مختبَر بعنات تكرار؛ التبني الفعلي يتطلب حساب تاجر (ADR-005)</td></tr>
+    <tr><td>توقيع سجل التطبيقات المصغرة للطرف الأول عبر البناء المتحقق</td><td>آلية التوقيع العام (ECDSA) جاهزة ومختبَرة لاستقبال تطبيقات خارجية مستقبلًا</td></tr>
+  </table>
+
+  <h2>6. البناء المتحقق</h2>
+  <p>الأصول المنشورة تُبنى من المصدر وتُطابق تجزئاتها بين بنيتين مستقلتين —
+    خطوة بخطوة عبر <code>scripts/verify-reproducible.sh</code>
+    (توثيق: <code>docs/open-source-build.md</code>) — ومطابقة الفحوص الحية
+    ظاهرة أعلاه مباشرة من سجل CI العام.</p>
+
+  <footer>
+    يجيب — دردشة خفيفة ومشفرة بالعربية أولاً · هذه الصفحة جزء من المستودع العام
+    وتتحدث مع كل دمج في main · آخر تحديث: ديسمبر 2026
+  </footer>
+</main>
+</body>
+</html>
