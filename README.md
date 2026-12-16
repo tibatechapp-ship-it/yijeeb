@@ -2,7 +2,7 @@
 
 > تطبيق محادثة مشفّر بالكامل: الخادم ينقل أغلفة لا يفكّها. لا يرى المحتوى، لا يفهم أنواعه، ولا يضع أي توقيت عليه — والبيانات الوصفية عند أدنى حد ممكن.
 
-**الحالة الحالية**: `558/558` اختبارًا أخضر (تشغيلان متتاليان بلا flaky) · **المرحلة 0 من الخطة التنفيذية التنافسية منفذة كاملة** · Service Worker v18 · ترجمة ثلاثية (عربي / إنجليزي / فرنسي) متوازنة `380` استخدامًا × `448` تعريفًا في كل لغة · `scan-secrets` نظيف · دخان حي للأصول `/200`.
+**الحالة الحالية**: `585/585` اختبارًا أخضر · **المرحلة 1 من الخطة التنفيذية التنافسية منفذة (M1.3 جزئي بوابة قياس موثقة)** · Service Worker v19 · ترجمة ثلاثية (عربي / إنجليزي / فرنسي) متوازنة `386` استخدامًا × `454` تعريفًا في كل لغة · `scan-secrets` نظيف · E2E حقيقي للمرحلة 1 (نقل SW أوفلاين + إيقاف البث + أداة القياس).
 
 ---
 
@@ -38,17 +38,18 @@
 
 | المسار | المحتوى |
 |---|---|
-| `app/` | واجهة العميل: `app.js`، التشفير (`crypto/ratchet/fanout/media-e2ee/vault`)، وحدات التاجر (`merchant/catalog` + الجولة الثالثة `listfilters/reactions/vsearch` + الجولة الرابعة `conv-labels/broadcast/insights`)، `assistant.js`، `google.js`، تطبيقات WebXDC، الأيقونات |
+| `app/` | واجهة العميل: `app.js`، التشفير (`crypto/ratchet/fanout/media-e2ee/vault`)، وحدات التاجر (`merchant/catalog` + الجولة الثالثة `listfilters/reactions/vsearch` + الجولة الرابعة `conv-labels/broadcast/insights` + المرحلة 1 `asr-local`)، `assistant.js`، `google.js`، صفحة إفصاح الوصول، تطبيقات WebXDC، الأيقونات |
 | `server/` | خادم express + socket.io أعمى: `server.js`، `db.js`، `auth.js`، `security.js`، `google.js`، `push.js`، ومجلد `tests/` بأكثر من 45 ملف اختبار |
 | `docs/` | خطة التمييز `distinctive-plan.md`، تقييم المرحلتين `phase23-evaluation.md`، **مراجعة 2026-12 الشاملة `review-2026-12.md`**، التصاميم `design-f5-f6.md`، الأمان `security-rotation.md`، النشر `google-play-publishing.md` و`android.md` |
-| `scripts/` | تثبيت بضغطة (Termux/Linux/macOS/Windows)، تشغيل (`start.sh`، `start-yijeeb.bat`)، وفحوص (`check-i18n.js`، `scan-secrets.sh`، `verify-turn.sh`) |
+| `scripts/` | تثبيت بضغطة (Termux/Linux/macOS/Windows)، تشغيل (`start.sh`، `start-yijeeb.bat`)، وفحوص (`check-i18n.js`، `scan-secrets.sh`، `verify-turn.sh`، `verify-open-source.sh`، `verify-reproducible.sh`) |
+| `tools/` | أداة قياس ADR-003 المستقلة (`asr-harness.html`) — بلا تأثير على الإنتاج |
 | `android/` | TWA جاهز للنشر على Google Play |
 
 ## التشغيل
 
 ```bash
 # الخادم + الاختبارات
-cd server && npm ci && npm test      # 558/558 أخضر
+cd server && npm ci && npm test      # 585/585 أخضر
 node server.js                       # http://localhost:3000/health
 
 # أو بحاوية
@@ -115,7 +116,7 @@ scripts/install-linux.sh   # أو install-mac.sh / install-termux.sh / install-w
 - مراجعات مُدمجة: TYB-6..TYB-12، جولة التحصين F5–F7، WS-X/F4-ت، و**جولة 2026-12** — مساراتها موثقة في `docs/code-review.md` و`docs/security-rotation.md` و`docs/review-2026-12.md`.
 - **جولة 2026-12** (مراجعة شاملة لكل ملف + بحث موازٍ في Signal/OWASP/RFC 8725/web.dev): تدقق الحمولات السلكية قبل DB (كان إطار واحد مضاد يُسقط الخادم)، قائمة خوارزميات JWT الصريحة، حارس 2FA لكل حساب، `TRUST_PROXY=1` في render.yaml، ترويسات Permissions-Policy/COOP، TTL مفاتيح الرتشة المتخطاة 72 ساعة (مواصفة Signal §8.4)، سياسة عبارة DB ≥ 8، حدود أحداث socket الناعمة، إيقاع الصندوق الصادر، CI على كل الفروع مع كاش، اختبارات خاصية fast-check — **26 إصابة مراجعة والكامل الموثق في `docs/review-2026-12.md`**.
 - ضوابط ثابتة: صفر أنواع رسائل خادمية، AAD ربط السياق، رقم أمان + كلمات أمان + TOFU للتحقق من المفاتيح، حد غلاف 64KB، سقوف تخزين وسجل، وفحص سرّيات موسع في CI.
-- فحوص كل جولة: `npm test` (558/558) · `check-i18n` · `scan-secrets` · `node --check` · دخان حي للأصول.
+- فحوص كل جولة: `npm test` (585/585) · `check-i18n` · `scan-secrets` · `node --check` · دخان حي للأصول + E2E المرحلة 1 (`cd e2e && npm test`).
 
 ## الخطة التنفيذية التنافسية — المرحلة 0 منفذة كاملة (2026-12-16)
 
@@ -125,6 +126,14 @@ scripts/install-linux.sh   # أو install-mac.sh / install-termux.sh / install-w
 - **M0.2 الأمن المعلن**: [SECURITY.md](SECURITY.md) — نطاق الإبلاغ وSLA للتصنيف وإفصاح منسق وهيكل مكافآت تجريبي (قناتا التواصل تُحدَّدان ملكيًا قبل النشر العام).
 - **M0.3 غلاف هجين ما بعد الكم `pqw1`** (X25519 + ML-KEM-768): وحدة [server/giftwrap-pq.js](server/giftwrap-pq.js) عبر `node:crypto` الأصلي + توافق ثنائي الاتجاه مثبت مع `@noble/post-quantum` (MIT) كمسار ويب — 15 اختبارًا بينها رفض عبث كامل (عبث AES، عبث KEM، تعويض تغليف سليم آخر، مفتاح مؤقت مغاير، ترويسة مبتورة) وأداء مقاس: ختم 0.29ms / فتح 0.29ms / غلاف 2907B — القرار والأرقام في [ADR-002](docs/adr/ADR-002-hybrid-pq-envelope.md).
 - **M0.4 التفريغ الصوتي المحلي**: تقييم بعتبات قرار موثقة سلفًا وتأجيل موثق إلى M1.3 — [ADR-003](docs/adr/ADR-003-local-asr-evaluation.md).
+
+## الخطة التنفيذية التنافسية — المرحلة 1 منفذة (2026-12-16) — الثقة القابلة للقياس
+
+- **M1.1 فتح تدريجي للمصدر**: إثبات إمكانية البناء العامة بسكربت واحد — [scripts/verify-open-source.sh](scripts/verify-open-source.sh): استنساخ نظيف ← مسح سرّيات ← خريطة تراخيص ← تثبيت واختبارات كاملة ← إقلاع حي ← أصول 200، والنص الموثق [docs/open-source-build.md](docs/open-source-build.md).
+- **M1.2 نسخة ويب قابلة للتحقق**: بنيتان مستقلتان من مرجع واحد (git archive ×2) + مطابقة تجزئات SHA-256 لشجرة العميل كاملة + تقرير SRI جاهز — [scripts/verify-reproducible.sh](scripts/verify-reproducible.sh) والنص [docs/reproducible-build.md](docs/reproducible-build.md).
+- **M1.4 إتمام موافقات البث (ن11)**: خيار «إيقاف الإعلانات» داخل رسالة البث نفسها — الضغطة ترسل `{k:"bstop"}` عبر القناة المشفرة نفسها (صفر ميتاداتا) فيُطبق على سجل الإيقاف الموحد فورًا: استثناء من البث القادم + منع الإعادة + بقاء العلامة في القائمة — توافق ثنائي الاتجاه مع العملاء القدامى، وتحكم إيجابي مختبر وحدةً وE2E.
+- **M1.3 تنفيذ ن8 المحلي — البنية والأداة (جزئي بوابة موثقة)**: خط أنابيب نق [app/asr-local.js](app/asr-local.js) (دفعات 30ث بمؤشر تقدم، سقف ذاكرة 800MB، سقف تنزيل 90MB، ×realtime مقاس) + نقل النموذج داخل Service Worker بكاش مخصص `yijeeb-asr-v1` (أوفلاين بعد أول تنزيل — مثبت E2E) + أداة قياس ADR-003 المستقلة [tools/asr-harness.html](tools/asr-harness.html) ببروتوكول كامل وتصدير JSON. **لا حزمة نموذج ولا محرك تدخل العميل قبل القياس على الجهاز المرجعي** — البوابة والخطوات في [ADR-003](docs/adr/ADR-003-local-asr-evaluation.md)، واللصق اليدوي وYijAsr يبقيان كما هما.
+- **M1.5 إفصاح إمكانية الوصول**: صفحة منشورة [app/accessibility.html](app/accessibility.html) بتباين محسوب برمجيًا وقائمة عيوب مغلقة/مسجلة، والمنهجية والأرقام الكاملة في [docs/wcag-disclosure.md](docs/wcag-disclosure.md) — مع إصلاحات تباين حقيقية (`:focus-visible` عالمي + ثلاث قيم ألوان أعيدت لتحقق AA في المظهرين).
 
 ## النشر
 
