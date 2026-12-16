@@ -74,7 +74,8 @@ function decryptPayload(endpointPriv, envelope) {
   if (body.length <= 16) throw new Error("ciphertext too short");
   const tag = body.subarray(body.length - 16);
   const enc = body.subarray(0, body.length - 16);
-  const d = cryptoNode.createDecipheriv("aes-128-gcm", key, unb64u(iv));
+  // تثبيت طول البصمة 16 — درس المراجعة: بلا authTagLength يقبل tag مقصوصًا
+  const d = cryptoNode.createDecipheriv("aes-128-gcm", key, unb64u(iv), { authTagLength: 16 });
   d.setAuthTag(tag);
   const pt = Buffer.concat([d.update(enc), d.final()]);
   return JSON.parse(pt.toString("utf8"));

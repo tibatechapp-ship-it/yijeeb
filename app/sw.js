@@ -1,4 +1,4 @@
-const CACHE = "yijeeb-v21"; // المرحلة 3: M3.3 حزمة ML-KEM vendor + ربط الأجهزة QR المتبادل + غلاف النسخ v2 + إصلاح flaky الباكفيل
+const CACHE = "yijeeb-v22"; // جولة المراجعة 2026-12-17: شارة E2EE صادقة (attach يعيد عدد النقاط) + رفض TLV المبتور + حارس 2FA لجوجل
 // أصول التطبيق تُسبق التخزين عند التثبيت — TYB-7: كانت القائمة ناقصة 8 ملفات (identity،
 // media-e2ee، fanout، webxdc، vault، applock، local-rules، words-ar) وتطبيقات webxdc
 // نفسها، فكان أول تحميل أوفلاين يفشل. الطلبات ذات ?v= تُخزَّن بمفتاحها الكامل.

@@ -207,6 +207,24 @@ describe("G-1 تدفق الخادم: الدخول والتسجيل عبر جوج
     assert.ok(r.data.token, "بعد العامل الثاني → جلسة");
     assert.equal(r.data.user.id, u.user.id);
   });
+  test("2FA عبر جوجل: نفس حارس /login — الخامسة تقفل والعاشرة تُمنع (429)", async () => {
+    const u = await registerUser("twofalock");
+    const { db } = require("../db.js");
+    db.prepare("UPDATE users SET email = ? WHERE username = ?").run("twofalock@example.com", "twofalock");
+    const setup = await api("/api/auth/2fa/setup", { method: "POST", token: u.token, body: {} });
+    const verify = await api("/api/auth/2fa/verify", { method: "POST", token: u.token, body: { code: generateTotpCode(setup.data.secret) } });
+    assert.equal(verify.status, 200);
+    // بذر أربع محاولات فاشلة مباشرة في الحارس — يثبت أن مسار جوجل يسلك الحارس نفسه
+    // دون استنزاف ميزانية محاولات HTTP (محدد المعدل مشترك بين مسارات المصادقة)
+    const MfaGuard = require("../mfa-guard.js");
+    MfaGuard.reset(u.user.id);
+    for (let i = 0; i < MfaGuard.MFA_MAX_ATTEMPTS - 1; i++) MfaGuard.recordFail(u.user.id);
+    const cred = makeIdToken({ sub: "sub-2fa-lock", email: "twofalock@example.com" });
+    let r = await api("/api/auth/google", { method: "POST", body: { credential: cred, code: "000000" } });
+    assert.equal(r.status, 401, "المحاولة الخامسة الخاطئة تُسجل عبر مسار جوجل (401)");
+    r = await api("/api/auth/google", { method: "POST", body: { credential: cred, code: "000000" } });
+    assert.equal(r.status, 429, "ما بعدها يُمنع حتى التبريد — التخمين موقوف كمسار /login");
+  });
 });
 
 describe("G-1 الحفظ السحابي المشفر", () => {

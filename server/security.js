@@ -108,6 +108,10 @@ function validMessageWire(p) {
   const t = p.type === undefined ? "text" : p.type;
   if (typeof t !== "string" || !WIRE_TYPES.has(t)) return false;
   if (p.tk !== undefined && (typeof p.tk !== "string" || !p.tk || p.tk.length > 64)) return false;
+  // جولة المراجعة 2026-12-17: attachmentId كان يفلت من تدقيق الأنواع — كائن JSON فيه
+  // يصل stmts.getAttachment.get() فيرمي node:sqlite TypeError (استثناء غير ملتقط في
+  // معالج المقابس). الشكل الوحيد المولَّد خادميًا: hex-32 (تحصين H2 نفسه).
+  if (p.attachmentId != null && (typeof p.attachmentId !== "string" || !/^[a-f0-9]{32}$/.test(p.attachmentId))) return false;
   return true;
 }
 

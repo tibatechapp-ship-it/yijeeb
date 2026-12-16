@@ -122,34 +122,47 @@ const YijMedia = (() => {
     return { role, encryptFrame, decryptFrame, get sendKey() { return sendKey; }, get recvKey() { return recvKey; } };
   }
 
-  /** هل يدعم المتصفح حقن المحولات؟ (legacy insertable streams أو ScriptTransform) */
+  /** هل يدعم المتصفف حقن المحولات — بالمسار الذي يربطه attach فعلًا؟
+   * درس المراجعة 2026-12-17: كان يعيد true على RTCRtpScriptTransform أيضًا بينما
+   * attach يربك createEncodedStreams حصرًا — فتظهر شارة E2EE بلا إطار واحد مشفر.
+   * الصدق المعلن: الشارة تعلن ما يعمل فعلًا لا ما قد يعمل نظريًا. */
   function supported(pc) {
     try {
-      const s = pc && pc.getSenders()[0];
-      if (s && typeof s.createEncodedStreams === "function") return true;
-      return typeof (typeof window !== "undefined" && window.RTCRtpScriptTransform) === "function";
+      const eps = [...(pc && pc.getSenders ? pc.getSenders() : []), ...(pc && pc.getReceivers ? pc.getReceivers() : [])];
+      return eps.some((ep) => ep && typeof ep.createEncodedStreams === "function");
     } catch { return false; }
   }
 
-  /** ربط التشفير بكل المسارات — الإطار الفاشل يُسقط لا يُنهي التدفق */
+  /** ربط التشفير بكل المسارات — الإطار الفاشل يُسقط لا يُنهي التدفق.
+   * يعيد عدد النقاط المربوطة فعلًا (0 = المتصفح لا يدعم المسار → الطبقة معطلة).
+   * درس المراجعة 2026-12-17: كان TransformStream واحدًا مشتركًا بين كل النقاط —
+   * مكالمة صوت+فيديو (مساران) تقفل كتابة المجري الثاني (WritableStream is locked)
+   * فيُلغى الربط كله. الآن مجري مستقل لكل نقطة، ونقطة فاشلة لا تُسقط البقية. */
   function attach(pc, e2ee) {
-    const wire = (endpoints, transform) => {
-      for (const ep of endpoints) {
-        if (typeof ep.createEncodedStreams !== "function") continue;
-        const { readable, writable } = ep.createEncodedStreams();
-        readable.pipeThrough(transform).pipeTo(writable);
-      }
-    };
-    wire(pc.getSenders(), new TransformStream({
+    let wired = 0;
+    const mkSend = () => new TransformStream({
       transform: async (chunk, ctl) => {
         try { ctl.enqueue(await e2ee.encryptFrame(chunk)); } catch { /* إسقاط */ }
       },
-    }));
-    wire(pc.getReceivers(), new TransformStream({
+    });
+    const mkRecv = () => new TransformStream({
       transform: async (chunk, ctl) => {
         try { ctl.enqueue(await e2ee.decryptFrame(chunk)); } catch { /* إسقاط إطار تالف */ }
       },
-    }));
+    });
+    const wire = (endpoints, mk) => {
+      for (const ep of endpoints) {
+        if (typeof ep.createEncodedStreams !== "function") continue;
+        try {
+          const { readable, writable } = ep.createEncodedStreams();
+          readable.pipeThrough(mk()).pipeTo(writable);
+          wired++;
+        } catch { /* نقطة واحدة فاشلة لا تُسقط البقية */ }
+      }
+    };
+    wire(pc.getSenders(), mkSend);
+    wire(pc.getReceivers(), mkRecv);
+    return wired;
   }
 
   return { deriveKeys, createMediaE2EE, supported, attach, deriveSAS };

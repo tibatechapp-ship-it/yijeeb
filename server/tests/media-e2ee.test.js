@@ -193,3 +193,33 @@ test("nonce شاذ (قصير/غير سدس-عشري) يعامل كغياب — �
   const decP = await pCallee.decryptFrame(encP);
   assert.deepEqual(new Uint8Array(decP.data), payload, "وعد المفاتيح يحسم قبل أول إطار");
 });
+
+/* ============ درس المراجعة 2026-12-17: شارة صادقة — supported/attach ============ */
+test("supported: false بلا createEncodedStreams — لا ادعاء دعم ScriptTransform بلا ربط فعلي", () => {
+  // كان يعيد true على RTCRtpScriptTransform بينما attach لا يربكه — فتظهر شارة E2EE بلا إطار مشفر
+  assert.equal(YijMedia.supported({ getSenders: () => [{}], getReceivers: () => [] }), false);
+  assert.equal(YijMedia.supported({ getSenders: () => [], getReceivers: () => [] }), false);
+  assert.equal(YijMedia.supported(null), false);
+});
+test("supported: true فقط عند نقطة قابلة للربط فعلًا", () => {
+  assert.equal(YijMedia.supported({ getSenders: () => [{ createEncodedStreams() {} }], getReceivers: () => [] }), true);
+  assert.equal(YijMedia.supported({ getSenders: () => [], getReceivers: () => [{ createEncodedStreams() {} }] }), true);
+});
+test("attach: يعيد عدد النقاط المربوطة — صفر بلا دعم (ويعمل بمتصفح بلا TransformStream حقيقي)", () => {
+  const fake = { getSenders: () => [{}], getReceivers: () => [{}] };
+  assert.equal(YijMedia.attach(fake, null), 0);
+});
+test("attach: كل نقطة تُربط بمجري مستقل — مساران (صوت+فيديو) لا يتقاسمان TransformStream", async () => {
+  // كان TransformStream واحدًا مشتركًا: المسار الثاني يقفل الكتابة (WritableStream is locked)
+  const mkEp = () => {
+    const ts = new TransformStream();
+    return { createEncodedStreams: () => ({ readable: ts.readable, writable: ts.writable }) };
+  };
+  const pc = { getSenders: () => [mkEp(), mkEp()], getReceivers: () => [mkEp()] };
+  const e2ee = {
+    encryptFrame: async (c) => c,
+    decryptFrame: async (c) => c,
+  };
+  const wired = YijMedia.attach(pc, e2ee);
+  assert.equal(wired, 3, "مسارا الإرسال + مسار الاستقبال — كلها رُبطت بلا استثناء");
+});
