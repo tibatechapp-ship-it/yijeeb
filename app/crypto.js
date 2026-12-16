@@ -105,6 +105,73 @@
     return dec.decode(pt);
   }
 
+  // ===== M3.3: تغليفة الجهاز الهجينة dpqw1 — ECDH P-256 + ML-KEM-768 =====
+  // نفس عقد الدمج الخادمي (server/pq.js hybridCombine): ikm = len32(ecdh)‖ecdh‖len32(kem)‖kem
+  // بملح "yijeeb-pq-hybrid-v1" — التوافق عبر التنفيذات (WebCrypto/noble ↔ node:crypto)
+  // مثبت باختبار متقاطع في server/tests/pq-rollout.test.js. الغلاف يبقى ضمن حقل d
+  // في الحاوية نفسها (نافذة التوافق) — العميل القديم يتجاهله ويسقط للمسار الكلاسيكي.
+  const PQ_VENDOR = () => (typeof window !== "undefined" && window.YijPQ) || null;
+  function pqDeviceAvailable() {
+    const p = PQ_VENDOR();
+    return !!(p && typeof p.keygen === "function" && typeof p.encapsulate === "function");
+  }
+  function generatePQDeviceKeypair() {
+    const p = PQ_VENDOR();
+    if (!p) throw new Error("ML-KEM غير متاح — حزمة vendor غير محمّلة");
+    const kp = p.keygen();
+    return { pqPub: b64(kp.publicKey), pqSk: b64(kp.secretKey) }; // 1184 / 2400 بايت
+  }
+  // الدمج الهجين — مطابق حرفيًا لـhybridCombine الخادمي
+  async function hybridKey(ecdhBitsU8, kemBytesU8, info) {
+    const lp = (b) => {
+      const out = new Uint8Array(4 + b.length);
+      new DataView(out.buffer).setUint32(0, b.length);
+      out.set(b, 4);
+      return out;
+    };
+    const ikm = new Uint8Array(lp(ecdhBitsU8).length + lp(kemBytesU8).length);
+    ikm.set(lp(ecdhBitsU8), 0);
+    ikm.set(lp(kemBytesU8), lp(ecdhBitsU8).length);
+    const base = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
+    const bits = await crypto.subtle.deriveBits(
+      { name: "HKDF", hash: "SHA-256", salt: enc.encode("yijeeb-pq-hybrid-v1"), info: enc.encode(String(info)) },
+      base, 256
+    );
+    return crypto.subtle.importKey("raw", bits, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+  }
+  const DPQW_AAD = (kc, spk, tpk) =>
+    enc.encode("yijeeb-dpqw1-v1|" + String(kc) + "|" + String(spk) + "|" + String(tpk));
+  // الاختيار التلقائي (بلا إجراء مستخدم): الطرف لديه مفتاح PQ منشور + الحزمة متاحة
+  function pickWrapPath(peer) {
+    return !!(peer && peer.pqk && pqDeviceAvailable()) ? "dpqw1" : "classic";
+  }
+  async function wrapForDevicePQ(senderPrivB64, senderPubB64, targetEcdhPubB64, targetPQPubB64, plaintext) {
+    const p = PQ_VENDOR();
+    if (!p) throw new Error("ML-KEM غير متاح");
+    const ecdhBits = await deriveSharedBits(senderPrivB64, targetEcdhPubB64);
+    const { cipherText: kemCt, sharedSecret: kemSS } = p.encapsulate(unb64(targetPQPubB64));
+    const key = await hybridKey(unb64(ecdhBits), kemSS, "yijeeb-device-wrap-dpqw1");
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const kc = b64(kemCt);
+    const aad = DPQW_AAD(kc, senderPubB64, targetEcdhPubB64);
+    const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad }, key, enc.encode(plaintext));
+    return { wrapped_key: b64(ct), iv: b64(iv), kc, sender_public_key: senderPubB64, f: "dpqw1" };
+  }
+  async function unwrapFromDevicePQ(wrapped, myPrivB64, myPQSkB64, myPubB64) {
+    if (!wrapped || !wrapped.kc || wrapped.f !== "dpqw1" || !myPubB64) throw new Error("bad dpqw1 wrap");
+    const p = PQ_VENDOR();
+    if (!p) throw new Error("ML-KEM غير متاح");
+    const kemSS = p.decapsulate(unb64(wrapped.kc), unb64(myPQSkB64));
+    const ecdhBits = await deriveSharedBits(myPrivB64, wrapped.sender_public_key);
+    const key = await hybridKey(unb64(ecdhBits), kemSS, "yijeeb-device-wrap-dpqw1");
+    // إعادة إنتاج AAD المرسل بالضبط: الهدف = مفتاح جهازي العام
+    const aad = DPQW_AAD(wrapped.kc, wrapped.sender_public_key, myPubB64);
+    const pt = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: unb64(wrapped.iv), additionalData: aad }, key, unb64(wrapped.wrapped_key)
+    );
+    return dec.decode(pt);
+  }
+
   async function encryptFile(key, arrayBuffer) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, arrayBuffer);
@@ -280,6 +347,8 @@
     generateGroupKey, exportAesKey, importAesKey,
     wrapGroupKeyForMember, unwrapGroupKey,
     wrapForDevice, unwrapFromDevice,
+    pqDeviceAvailable, generatePQDeviceKeypair, pickWrapPath,
+    wrapForDevicePQ, unwrapFromDevicePQ, hybridKey,
     encryptFile, decryptFile,
     deriveBackupKey, generateRecoveryCode, createKeyBackup, restoreFromBackup,
     sha256Hex, safetyNumber, safetyWords,

@@ -26,17 +26,25 @@
   const MAX_DEVICE_ENTRIES = 12; // سقف التغليفات لكل رسالة — يحمي حجم الحاوية
 
   function validEntry(e) {
-    return e && typeof e === "object"
+    if (!(e && typeof e === "object"
       && typeof e.did === "string" && e.did.length >= 8 && e.did.length <= 64
       && typeof e.wk === "string" && e.wk.length > 16 && e.wk.length <= 600
       && typeof e.iv === "string" && e.iv.length >= 12 && e.iv.length <= 100
-      && typeof e.spk === "string" && e.spk.length >= 80 && e.spk.length <= 400;
+      && typeof e.spk === "string" && e.spk.length >= 80 && e.spk.length <= 400)) return false;
+    // M3.3: تغليفة هجينة اختيارية (dpqw1) — حقول kc/f صارمة عند الوجود، والغائبان
+    // = تغليفة كلاسيكية تتجاهلها الأجهزة الجديدة بسقوطها للمسار القديم (نافذة التوافق)
+    if (e.f != null) {
+      if (e.f !== "dpqw1") return false;
+      if (typeof e.kc !== "string" || e.kc.length < 100 || e.kc.length > 2000) return false;
+    }
+    return true;
   }
 
   // يبني عنصر تغليفة من ناتج YijCrypto.wrapForDevice للمستهدف
   function buildEntry(targetDevice, wrapped) {
     if (!targetDevice || !wrapped || !targetDevice.id) return null;
     const e = { did: targetDevice.id, wk: wrapped.wrapped_key, iv: wrapped.iv, spk: wrapped.sender_public_key };
+    if (wrapped.f === "dpqw1" && wrapped.kc) { e.f = wrapped.f; e.kc = wrapped.kc; } // M3.3: الهجينة تمر كما هي
     return validEntry(e) ? e : null;
   }
 

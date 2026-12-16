@@ -315,7 +315,7 @@ app.get("/api/conversations/:id/devices", authRequired, (req, res) => {
   if (!stmts.isMember.get(req.params.id, req.user.id)) return res.status(403).json({ error: "forbidden" });
   if (conv.type !== "dm") return res.status(400).json({ error: "dm only" });
   const rows = db.prepare(
-    `SELECT d.id, d.device_public_key AS pk FROM devices d
+    `SELECT d.id, d.device_public_key AS pk, d.device_pq_key AS pqk FROM devices d
      JOIN conversation_members cm ON cm.user_id = d.user_id
      WHERE cm.conversation_id = ? AND cm.user_id != ? AND d.revoked_at IS NULL
        AND d.device_public_key IS NOT NULL
