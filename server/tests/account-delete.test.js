@@ -44,7 +44,7 @@ test.before(() => {
 });
 
 test("بلا كلمة مرور: 400 — وبكلمة خاطئة: 403", async () => {
-  // محاكاة منطق المسار مباشرة (نفس الشروط) — الـHTTP مغطى في e2e
+  // محاكاة منطق المسار مباشرة (نفس الشروط والعبارات) — مسار HTTP الحقيقي (400/403/204/موته التوكني) في account-delete-http.test.js
   const u = stmts.findUserCredentialsById.get(uid);
   const googleOnly = !!u.google_sub;
   assert.equal(googleOnly, false);

@@ -168,7 +168,7 @@ router.post("/google", async (req, res) => {
     const username = usernameFromEmail(email || payload.sub);
     const randomPassword = crypto.randomBytes(32).toString("base64url"); // غير قابل للتخمين
     const bcrypt = require("bcryptjs");
-    const hash = await bcrypt.hash(randomPassword, 10);
+    const hash = await bcrypt.hash(randomPassword, 12); // YJ-14
     const loc = ["ar", "en", "fr"].includes(locale) ? locale : "ar";
     let info;
     try {

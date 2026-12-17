@@ -25,7 +25,8 @@ const USERNAME_RE = /^[a-zA-Z0-9_]{3,24}$/;
 
 // TYB-12: مقارنة وهمية عند غياب الحساب — توحيد زمن الاستجابة بين «مستخدم غير موجود»
 // و«كلمة مرور خاطئة» يمنع تعداد أسماء المستخدمين عبر قياس التوقيت (المقارنة غالبة بنفس التكلفة)
-const DUMMY_HASH = bcrypt.hashSync("yijeeb-timing-equalizer:" + crypto.randomBytes(24).toString("base64"), 10);
+// YJ-14: التكلفة 12 = نفس تكلفة التجزئة الفعلية حتى يبقى التوقيت موحدًا
+const DUMMY_HASH = bcrypt.hashSync("yijeeb-timing-equalizer:" + crypto.randomBytes(24).toString("base64"), 12);
 
 /* ================== Base32 / TOTP (بدون اعتماديات) ================== */
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -226,7 +227,7 @@ router.post("/register", async (req, res) => {
   try { address = deriveAddress(publicKey); } catch { return res.status(400).json({ error: "invalid public key" }); }
   if (stmts.findUserByAddress.get(address)) return res.status(409).json({ error: "public key already registered" });
 
-  const hash = await bcrypt.hash(password, 10);
+  const hash = await bcrypt.hash(password, 12); // YJ-14: كلفة 12 (كانت 10)
   let info;
   try {
     info = stmts.insertUser.run(u, hash, publicKey, address, loc, Date.now());
@@ -318,7 +319,7 @@ router.post("/change-password", authRequired, async (req, res) => {
   const row = stmts.findUserByUsername.get(req.user.username);
   const ok = await bcrypt.compare(oldPassword, row.password_hash);
   if (!ok) return res.status(401).json({ error: "wrong password" });
-  stmts.updatePassword.run(await bcrypt.hash(newPassword, 10), req.user.id);
+  stmts.updatePassword.run(await bcrypt.hash(newPassword, 12), req.user.id); // YJ-14
   stmts.bumpTokenVersion.run(req.user.id);
   stmts.deleteSessionsForUser.run(req.user.id);
   // إصلاح H-05: إبطال كل الجلسات القديمة فورًا — يتضمن الرمز الحالي نفسه

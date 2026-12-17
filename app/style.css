@@ -139,6 +139,7 @@ header{display:flex;align-items:center;padding:10px 14px;background:var(--panel-
 .set-details{margin-bottom:12px;border:1px solid var(--line);border-radius:10px;padding:10px 13px}
 .set-details summary{cursor:pointer;font-weight:700;font-size:13.5px;color:var(--muted)}
 .set-details form{margin-top:10px}
+.set-details button.danger{color:var(--err);border-color:var(--err)} /* حذف الحساب — فعل مدمّر يظهر بلونه */
 
 /* upload */
 .upload-status{position:fixed;bottom:76px;left:50%;transform:translateX(-50%);background:var(--panel-2);border:1px solid var(--line);padding:12px 20px;border-radius:12px;min-width:240px;box-shadow:0 10px 30px rgba(0,0,0,.5);z-index:50}

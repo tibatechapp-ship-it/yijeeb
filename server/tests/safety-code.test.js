@@ -1,7 +1,7 @@
 "use strict";
 /* ============================================================
-   اختبارات التقنية 3: رمز الأمان 3 كلمات (فكرة Logos) — مشتق من بصمة safetyNumber في الأساس
-   القائمة: 256 كلمة عربية فريدة. الرمز: حتمي، متماثل للطرفين،
+   اختبارات التقنية 3: رمز الأمان 5 كلمات (فكرة Logos) — مشتق من بصمة safetyNumber في الأساس
+   القائمة: 256 كلمة عربية فريدة. الرمز: حتمي، متماثل للطرفين، 40-بت إنتروبيا (YJ-08),
    يكشف MITM (مفتاح وسيط = رمز مختلف)، ومبني على مفاتيح ECDH حقيقية.
    ============================================================ */
 const test = require("node:test");
@@ -27,13 +27,13 @@ test("القائمة: 256 كلمة فريدة، كلها قصيرة وغير ف�
 });
 
 /* ============ 2) خصائص الرمز ============ */
-test("الرمز: 3 كلمات كلها من القائمة — حتمي ومتماثل للطرفين", async () => {
+test("الرمز: 5 كلمات كلها من القائمة — حتمي ومتماثل للطرفين (YJ-08: 40 بت)", async () => {
   const a = await genPub();
   const b = await genPub();
   const w1 = await YijCrypto.safetyWords(a, b);
   const w2 = await YijCrypto.safetyWords(a, b);
   const w3 = await YijCrypto.safetyWords(b, a); // ترتيب معكوس — نفس الرمز
-  assert.equal(w1.length, 3);
+  assert.equal(w1.length, 5);
   for (const w of w1) assert.ok(YijWords.includes(w), "كلمة من القائمة: " + w);
   assert.deepEqual(w1, w2);
   assert.deepEqual(w1, w3);

@@ -13,7 +13,7 @@ const state = {
   replyTo: null,
   locale: localStorage.getItem("yijeeb_locale") || "ar",
   keyWrapSynced: false, // WS-3.2b: مزامنة تغليفات المفاتيح — مرة واحدة لكل جلسة
-  x3dhPending: {}, // ADR-006: رأس تأسيس X3DH لكل محادثة — يُرفق برسائل الخيط المؤسس حتى يثبت التأسيس
+  x3dhPending: {}, // ADR-006: رأس تأسيس X3DH لكل محادثة — يُرفق بكل رسائل الخيط بإبقاء مقصود (محوه مبكرًا قد يفقد الطرف المتأخر فرصة التأسيس في سباق التأسيس المتبادل)؛ المستلم يتجاهله بعد التأسيس
   keyTransferDone: false, // WS-3.2b: هذا الجهاز استلم مفاتيح الحساب من جهاز آخر
   ratchetReady: false, // WS-3.4: خيط الرتشة للمحادثة الحالية جاهز للإرسال
 };
@@ -1163,7 +1163,7 @@ async function openSafety() {
   if (!conv || conv.type !== "dm" || !conv.peerPublicKey || !state.myKeys) return alert(t("keyNotReady"));
   const num = await YijCrypto.safetyNumber(state.myKeys.publicKey, conv.peerPublicKey);
   $("safety-number").textContent = formatSafety(num);
-  // التقنية 3: تمثيل بشري بنفس البصمة — 3 كلمات عربية يقارنها الطرفان بصريًا
+  // التقنية 3: تمثيل بشري بنفس البصمة — 5 كلمات عربية يقارنها الطرفان بصريًا (YJ-08: 40 بت)
   try {
     const words = await YijCrypto.safetyWords(state.myKeys.publicKey, conv.peerPublicKey);
     const wEl = $("safety-words");
@@ -4359,6 +4359,18 @@ $("safety-manual").addEventListener("keydown", (e) => { if (e.key === "Enter") {
 $("theme-select").addEventListener("change", (e) => {
   document.documentElement.dataset.theme = e.target.value;
   localStorage.setItem("yijeeb_theme", e.target.value);
+});
+// PDPL: حذف الحساب الذاتي — الخادمي جاهز (DELETE /api/account) والواجهة هنا
+$("acc-del-btn").addEventListener("click", async () => {
+  const pass = $("acc-del-pass").value;
+  if (!confirm(t("accDelConfirm"))) return;
+  try {
+    await api("/api/account", { method: "DELETE", body: JSON.stringify({ password: pass }) });
+    alert(t("accDelDone"));
+    leaveApp();
+  } catch (e) {
+    $("acc-del-status").textContent = t("accDelFail") + (e && e.message ? e.message : "");
+  }
 });
 $("pass-form").addEventListener("submit", async (e) => {
   e.preventDefault();
