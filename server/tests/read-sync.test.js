@@ -5,6 +5,7 @@
    ورسالة خارج الحد الأعلى للخادم لا تُزامَن.
    ============================================================ */
 const test = require("node:test");
+const { validPubKey } = require("./helpers/valid-key");
 const assert = require("node:assert");
 const { before, after } = require("node:test");
 const { spawn } = require("child_process");
@@ -59,7 +60,7 @@ before(async () => {
   child.stderr.on("data", (d) => { logs += d; });
   await waitHealth();
   const reg = await api("/api/auth/register", {
-    body: { username: "rs_alice", password: "secret123", publicKey: "A".repeat(80), locale: "ar" },
+    body: { username: "rs_alice", password: "secret123", publicKey: validPubKey(), locale: "ar" },
   });
   assert.equal(reg.status, 200);
   t1 = reg.data.token;

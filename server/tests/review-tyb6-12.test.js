@@ -13,6 +13,7 @@
    ============================================================ */
 const { test, describe, before, after } = require("node:test");
 const assert = require("node:assert/strict");
+const { validPubKey } = require("./helpers/valid-key");
 const { spawn } = require("child_process");
 const fs = require("fs");
 const os = require("os");
@@ -207,7 +208,7 @@ describe("TYB-12: مستخدم غير موجود = كلمة مرور خاطئة 
     const reg = await fetch(BASE2 + "/api/auth/register", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: "tyb_login_user", password: "secret123", publicKey: "A".repeat(80), locale: "ar" }),
+      body: JSON.stringify({ username: "tyb_login_user", password: "secret123", publicKey: validPubKey(), locale: "ar" }),
     });
     assert.equal(reg.status, 200);
     const t1 = Date.now();

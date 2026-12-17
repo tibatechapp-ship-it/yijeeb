@@ -1,6 +1,7 @@
 "use strict";
 /* اختبار تكاملي حقيقي: تسجيل/دخول، جلسات، 2FA/TOTP ورموز الاسترداد، تغيير كلمة المرور */
 const test = require("node:test");
+const { validPubKey } = require("./helpers/valid-key");
 const assert = require("node:assert");
 const { before, after } = require("node:test");
 const { spawn } = require("child_process");
@@ -81,7 +82,7 @@ after(async () => {
 
 test("تسجيل + جلسة واحدة", async () => {
   const r = await api("/api/auth/register", {
-    body: { username: "alice_2fa", password: "secret123", publicKey: "A".repeat(80), locale: "ar" },
+    body: { username: "alice_2fa", password: "secret123", publicKey: validPubKey(), locale: "ar" },
   });
   assert.equal(r.status, 200);
   assert.ok(r.data.token);

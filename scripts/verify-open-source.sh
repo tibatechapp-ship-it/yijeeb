@@ -35,10 +35,10 @@ echo "== 2) مسح السرّيات على الاستنساخ النظيف"
 bash "$TMP/src/scripts/scan-secrets.sh"
 
 echo "== 3) خريطة التراخيص المجزأة (ADR-001)"
-grep -qi "GNU AFFERO GENERAL PUBLIC LICENSE" "$TMP/src/LICENSE"
+grep -qi "PROPRIETARY SOFTWARE LICENSE" "$TMP/src/LICENSE"
 grep -qi " proprietary" "$TMP/src/server/LICENSE" 2>/dev/null || grep -qiE "proprietary|مملوك" "$TMP/src/server/LICENSE"
 test -f "$TMP/src/docs/adr/ADR-001-license-and-governance.md"
-echo "   LICENSE (AGPL) + server/LICENSE (مملوك مؤقتًا) + ADR-001 موجودة"
+echo "   LICENSE (رخصة خاصة — جميع الحقوق محفوظة) + server/LICENSE + ADR-001 موجودة"
 
 echo "== 4) تثبيت واختبارات كاملة"
 cd "$TMP/src/server"

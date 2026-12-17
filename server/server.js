@@ -399,12 +399,12 @@ app.post("/api/conversations/:id/group-key/bulk", authRequired, (req, res) => {
     for (const e of entries) {
       if (!memberIds.has(e.userId)) continue;
       if (typeof e.wrapped_key !== "string" || typeof e.iv !== "string") continue;
-      stmts.upsertGroupKey.run(req.params.id, e.userId, req.user.id, e.wrapped_key, e.iv, version, now);
+      stmts.upsertGroupKey.run(req.params.id, e.userId, req.user.id, e.wrapped_key, e.iv, req.user.public_key, version, now);
       // الجولة البحثية: أول لف ناجح بعد تغيّر العضوية يمحو علم التدوير المضمون
       stmts.setKeyRotationPending.run(0, req.params.id);
       // درس المراجعة 2026-12-16 (مفاتيح المجموعات): الإصدار append-only — لقطة ملفوف
       // المغلِّف وقت اللف تبقى حية حتى بعد التدويرات اللاحقة (لا upsert يطمسها)
-      stmts.insertKeyVersion.run(req.params.id, e.userId, req.user.id, e.wrapped_key, e.iv, version, now);
+      stmts.insertKeyVersion.run(req.params.id, e.userId, req.user.id, e.wrapped_key, e.iv, req.user.public_key, version, now);
       updated++;
     }
     stmts.setKeyVersion.run(version, req.params.id);
@@ -455,10 +455,10 @@ app.post("/api/conversations/:id/group-key/for-member", authRequired, (req, res)
   const current = conv.current_key_version || 1;
   const existing = stmts.getGroupKey.get(req.params.id, userId);
   if (existing && existing.key_version === current) return res.status(409).json({ error: "already current" });
-  stmts.upsertGroupKey.run(req.params.id, userId, req.user.id, wrapped_key, iv, current, Date.now());
+  stmts.upsertGroupKey.run(req.params.id, userId, req.user.id, wrapped_key, iv, req.user.public_key, current, Date.now());
   // درس المراجعة 2026-12-16 (مفاتيح المجموعات): العلاج الحي يُسجل أيضًا إصدارًا
   // append-only لصاحبه — لقطة ملفوف المغلِّف وقت اللف تنجو من التدويرات اللاحقة
-  stmts.insertKeyVersion.run(req.params.id, userId, req.user.id, wrapped_key, iv, current, Date.now());
+  stmts.insertKeyVersion.run(req.params.id, userId, req.user.id, wrapped_key, iv, req.user.public_key, current, Date.now());
   emitToUser(userId, "group-key:updated", { by: req.user.id, key_version: current, conversationId: Number(req.params.id), forYou: true });
   res.json({ ok: true, key_version: current });
 });
@@ -679,7 +679,8 @@ app.post("/api/push/subscribe", authRequired, (req, res) => {
   }
   // حد حجم الاشتراك — منع تخزين سلسلة JSON ضخمة في القاعدة
   if (JSON.stringify(subscription).length > 8000) return res.status(400).json({ error: "subscription too large" });
-  push.registerSubscription(req.user.id, subscription);
+  // درس التحقق المستقل: فشل التسجيل (حجم/وجهة SSRF) = 400 صريح — كان يُتجاهل بصمت
+  if (!push.registerSubscription(req.user.id, subscription)) return res.status(400).json({ error: "invalid subscription" });
   res.json({ ok: true });
 });
 

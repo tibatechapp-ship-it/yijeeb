@@ -10,7 +10,8 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-const { deriveAddress, normalizeAddress, ADDRESS_RE } = require("../address");
+const { deriveAddress, normalizeAddress, isValidP256PublicKey: A_isValid, ADDRESS_RE } = require("../address");
+const A = { isValidP256PublicKey: A_isValid };
 const YijIdentity = require("../../app/identity.js");
 
 /* ============ 1) وحدة الاشتقاق (الخادم) ============ */
@@ -190,4 +191,40 @@ test.after(() => {
   try { db.close(); } catch { /* — */ }
   try { server.closeAllConnections(); server.close(); } catch { /* — */ }
   try { fs.rmSync(TMP, { recursive: true, force: true }); } catch { /* — */ }
+});
+
+/* ============ درس التحقق المستقل: المفتاح يجب أن يكون نقطة P-256 على المنحنى ============ */
+test("تحقق P-256: مفاتيح صالحة تمر (raw وSPKI DER)", () => {
+  const { generateKeyPairSync } = require("crypto");
+  const raw = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).publicKey
+    .export({ format: "jwk" });
+  const x = Buffer.from(raw.x, "base64url"), y = Buffer.from(raw.y, "base64url");
+  const raw65 = Buffer.concat([Buffer.from([0x04]), x, y]).toString("base64");
+  assert.equal(A.isValidP256PublicKey(raw65), true, "raw 65 بايت على المنحنى");
+  const der = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).publicKey
+    .export({ type: "spki", format: "der" }).toString("base64");
+  assert.equal(A.isValidP256PublicKey(der), true, "SPKI DER P-256 (توافق قديم)");
+});
+test("تحقق P-256: نقاط خارج المنحنى وأشكال عشوائية تُرفض", () => {
+  const P = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFFn;
+  // x صالح في الحقل لكن y=1 لا يحقق المعادلة
+  const xHex = "0a" + "00".repeat(31);
+  const x = Buffer.from(xHex, "hex"), y = Buffer.alloc(32, 1);
+  const off = Buffer.concat([Buffer.from([0x04]), x, y]).toString("base64");
+  assert.equal(A.isValidP256PublicKey(off), false, "y² ≠ x³-3x+b");
+  // x ≥ p (خارج الحقل)
+  const bigX = Buffer.from(P.toString(16).padStart(64, "0"), "hex");
+  const badField = Buffer.concat([Buffer.from([0x04]), bigX, Buffer.alloc(32, 1)]).toString("base64");
+  assert.equal(A.isValidP256PublicKey(badField), false, "x خارج الحقل");
+  // أشكال تالفة
+  assert.equal(A.isValidP256PublicKey("A".repeat(80)), false, "النمط القديم العشوائي مرفوض");
+  assert.equal(A.isValidP256PublicKey(""), false);
+  assert.equal(A.isValidP256PublicKey(null), false);
+  // نقطة البداية غير 0x04 بلا مسار DER
+  const wrong = Buffer.concat([Buffer.from([0x02]), Buffer.alloc(64, 3)]).toString("base64");
+  assert.equal(A.isValidP256PublicKey(wrong), false, "مضغوط 0x02 غير مقبول");
+  // DER لمنحنى آخر (P-384) يُرفض
+  const der384 = require("crypto").generateKeyPairSync("ec", { namedCurve: "secp384r1" })
+    .publicKey.export({ type: "spki", format: "der" }).toString("base64");
+  assert.equal(A.isValidP256PublicKey(der384), false, "منحنى غير P-256");
 });

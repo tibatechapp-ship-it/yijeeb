@@ -9,7 +9,9 @@ Categories:
   - Internet
   - Security
 
-License: AGPL-3.0
+License: LicenseRef-AllRightsReserved
+# ملاحظة: قرار الترخيص الخاص (2026-12-17) يجعل مسار F-Droid متوقفًا — F-Droid يشترط تراخيص حرة.
+# هذا الملف يبقى كسجل/مرجع لبيانات الحزمة؛ التوزيع الرسمي: PWA وGoogle Play.
 
 AuthorName: Tibatech
 AuthorEmail: tibatech@tiba.tech

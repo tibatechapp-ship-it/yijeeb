@@ -7,6 +7,7 @@
    4) ترحيل v1 — user_version + إزالة SET NULL + حفظ البيانات
    ============================================================ */
 const { test, describe } = require("node:test");
+const { validPubKey } = require("./helpers/valid-key");
 const assert = require("node:assert/strict");
 const { spawn } = require("child_process");
 const fs = require("fs");
@@ -82,7 +83,7 @@ describe("auth — bcrypt بالبايتات وlocale", () => {
   });
 
   test("8 أحرف عربية (16 بايت) → مقبولة", async () => {
-    const r = await reg({ username: "ar8_user", password: "ك".repeat(8), publicKey: "D".repeat(97) });
+    const r = await reg({ username: "ar8_user", password: "ك".repeat(8), publicKey: validPubKey() });
     assert.ok(r && (r.status === 200 || r.status === 409), "status=" + (r && r.status));
     if (r && r.status === 200) {
       const j = await r.json();
@@ -91,7 +92,7 @@ describe("auth — bcrypt بالبايتات وlocale", () => {
   });
 
   test("locale غير معروف يُقيد إلى قائمة اللغات الثلاث", async () => {
-    const r = await reg({ username: "loc_user", password: "secret123", publicKey: "E".repeat(97), locale: "xx" });
+    const r = await reg({ username: "loc_user", password: "secret123", publicKey: validPubKey(), locale: "xx" });
     assert.ok(r && r.status === 200, "status=" + (r && r.status));
     if (r && r.status === 200) {
       const j = await r.json();

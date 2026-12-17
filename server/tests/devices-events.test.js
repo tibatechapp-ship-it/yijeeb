@@ -5,6 +5,7 @@
    عند اتصال socket، والعزل: أحداث كل مستخدم تظهر لصاحبها فقط.
    ============================================================ */
 const test = require("node:test");
+const { validPubKey } = require("./helpers/valid-key");
 const assert = require("node:assert");
 const { before, after } = require("node:test");
 const { spawn } = require("child_process");
@@ -68,7 +69,7 @@ before(async () => {
   child.stderr.on("data", (d) => { logs += d; });
   await waitHealth();
   const reg = await api("/api/auth/register", {
-    body: { username: "ev_alice", password: "secret123", publicKey: "A".repeat(80), locale: "ar",
+    body: { username: "ev_alice", password: "secret123", publicKey: validPubKey(), locale: "ar",
       device: { id: D1, name: "Chrome · Linux", platform: "Linux x86_64", public_key: devicePublicKey() } },
   });
   assert.equal(reg.status, 200, JSON.stringify(reg.data));
@@ -79,7 +80,7 @@ before(async () => {
   assert.equal(lg.status, 200);
   t2 = lg.data.token;
   // مستخدم آخر للتحقق من العزل
-  const rb = await api("/api/auth/register", { body: { username: "ev_bob", password: "secret123", publicKey: "B".repeat(80), locale: "ar" } });
+  const rb = await api("/api/auth/register", { body: { username: "ev_bob", password: "secret123", publicKey: validPubKey(), locale: "ar" } });
   assert.equal(rb.status, 200);
   tb = rb.data.token;
 });

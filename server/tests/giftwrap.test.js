@@ -7,6 +7,7 @@
       ACK بالمعرف المحلي، dedupe، والطابع المضبب معقول يُقبل والشاذ يُرفض.
    ============================================================ */
 const { test, describe } = require("node:test");
+const { validPubRaw } = require("./helpers/valid-key");
 const assert = require("node:assert/strict");
 const fs = require("fs");
 const os = require("os");
@@ -84,8 +85,8 @@ describe("F4-ت4: المظروف الخارجي الموحد (خادم حي)", (
   let child = null;
   const A = { u: "gwsa_" + crypto.randomBytes(3).toString("hex"), p: "secret123", token: null, kp: null, socket: null };
   const B = { u: "gwsb_" + crypto.randomBytes(3).toString("hex"), p: "secret123", token: null, kp: null, socket: null };
-  const KP_A = "BPk5umVXwFJ4dSno9dYbrEbPXDXmo0KkvGsZpqQpPyz4rVZwH3PTPoRkRUTtNjnOeUHNNKdFSCsN BMbLcu2XjVM=".replace(/\s/g, "");
-  const KP_B = "BLLBQmKxkY9dqAFWbgpD0iJ7yCQ5PmZcMXKCn5unEwnRxmDdEcnRfYwDsSZCHv6GUCQ9BdcXfMwmqB5vX N1Vjgs=".replace(/\s/g, "");
+  const KP_A = validPubRaw(); // نقطة P-256 حقيقية — الخادم يرفض الهويات العشوائية
+  const KP_B = validPubRaw();
 
   const api = async (path, { method = "GET", body, token } = {}) => {
     const r = await fetch(BASE + path, {

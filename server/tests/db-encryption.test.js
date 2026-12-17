@@ -125,7 +125,7 @@ db.stmts.insertStory.run(iu.lastInsertRowid, "STORY_SECRET_PAYLOAD_77", "IVSTORY
 const sid = db.db.prepare("SELECT id FROM stories WHERE user_id = ?").get(iu.lastInsertRowid).id;
 db.stmts.insertStoryKey.run(sid, iu.lastInsertRowid, "STORYWRAP_33", "IVSK0001");
 db.stmts.upsertKeyBackup.run(iu.lastInsertRowid, "BACKUP_CIPHERTEXT_51", "IVBKUP01", "SALT1234", 100000, Date.now());
-db.stmts.upsertGroupKey.run(ic.lastInsertRowid, iu.lastInsertRowid, iu.lastInsertRowid, "WRAPPEDKEY_88", "IVGRPK01", 1, Date.now());
+db.stmts.upsertGroupKey.run(ic.lastInsertRowid, iu.lastInsertRowid, iu.lastInsertRowid, "WRAPPEDKEY_88", "IVGRPK01", "PKWRAP_SNAPSHOT_01", 1, Date.now());
 console.log(JSON.stringify({ convId: ic.lastInsertRowid, userId: iu.lastInsertRowid, enabled: db.atRest.enabled, dbPath: db.dbPath }));
 db.close();
 `);

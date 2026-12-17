@@ -4,6 +4,7 @@
    (خادم حي + عميل تشفير حقيقي WebCrypto)
    ============================================================ */
 const { test, describe } = require("node:test");
+const { validPubRaw } = require("./helpers/valid-key");
 const assert = require("node:assert/strict");
 const fs = require("fs");
 const os = require("os");
@@ -19,8 +20,8 @@ const BASE = `http://127.0.0.1:${PORT}`;
 let child = null;
 const A = { u: "bk_a_" + crypto.randomBytes(3).toString("hex"), token: null, socket: null };
 const B = { u: "bk_b_" + crypto.randomBytes(3).toString("hex"), token: null };
-const KP_A = "BPk5umVXwFJ4dSno9dYbrEbPXDXmo0KkvGsZpqQpPyz4rVZwH3PTPoRkRUTtNjnOeUHNNKdFSCsNB MbLcu2XjVM=".replace(/\s/g, "");
-const KP_B = "BLLBQmKxkY9dqAFWbgpD0iJ7yCQ5PmZcMXKCn5unEwnRxmDdEcnRfYwDsSZCHv6GUCQ9BdcXfMwmqB5vX N1Vjgs=".replace(/\s/g, "");
+const KP_A = validPubRaw(); // نقطة P-256 حقيقية — الخادم يرفض الهويات العشوائية
+const KP_B = validPubRaw();
 
 const api = async (p, { method = "GET", body, token } = {}) => {
   const r = await fetch(BASE + p, {

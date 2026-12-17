@@ -7,6 +7,7 @@
    تحكم إيجابي: ادعاء عبر مستخدم آخر مرفوض فورًا.
    ============================================================ */
 const test = require("node:test");
+const { validPubKey } = require("./helpers/valid-key");
 const assert = require("node:assert");
 const { before, after } = require("node:test");
 const { spawn } = require("child_process");
@@ -57,7 +58,7 @@ before(async () => {
   await waitHealth();
   // المالك بجهازين (الجهازان هما طرفا التحقق)، ومستخدم آخر للتحكم الإيجابي
   const ra = await api("/api/auth/register", {
-    body: { username: OWNER, password: "secret123", publicKey: "A".repeat(80), device: { id: "link-dev-1", name: "هاتف", platform: "Android" } },
+    body: { username: OWNER, password: "secret123", publicKey: validPubKey(), device: { id: "link-dev-1", name: "هاتف", platform: "Android" } },
   });
   assert.equal(ra.status, 200);
   tA = ra.data.token;
@@ -67,7 +68,7 @@ before(async () => {
   assert.equal(rb.status, 200);
   tB = rb.data.token;
   const ro = await api("/api/auth/register", {
-    body: { username: "link_other_" + Date.now().toString(36), password: "secret123", publicKey: "B".repeat(80) },
+    body: { username: "link_other_" + Date.now().toString(36), password: "secret123", publicKey: validPubKey() },
   });
   assert.equal(ro.status, 200);
   tOther = ro.data.token;
@@ -147,7 +148,7 @@ test("التحقق الشكلي: linkId قصير/مفتاح تالف → 400، �
 test("سقف جلسات الربط النشطة لكل مستخدم: الرابع → 429، والإشارة على جلسة نشطة تعمل", async () => {
   // مستخدم مخصص — جلسات المالك السابقة لا تدخل في هذا الحساب
   const capUser = "link_cap_" + Date.now().toString(36);
-  const rc = await api("/api/auth/register", { body: { username: capUser, password: "secret123", publicKey: "C".repeat(80) } });
+  const rc = await api("/api/auth/register", { body: { username: capUser, password: "secret123", publicKey: validPubKey() } });
   assert.equal(rc.status, 200);
   const tC = rc.data.token;
   const kp = await C.genKeypair();

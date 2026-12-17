@@ -1,6 +1,7 @@
 "use strict";
 /* اختبار تكاملي حقيقي: إدارة الأجهزة (WS-3.2) — تسجيل، ربط جلسات، فصل جهاز يبطل جلساته */
 const test = require("node:test");
+const { validPubKey } = require("./helpers/valid-key");
 const assert = require("node:assert");
 const { before, after } = require("node:test");
 const { spawn } = require("child_process");
@@ -36,7 +37,7 @@ async function api(p, { method = "POST", token = null, body = null } = {}) {
   return { status: r.status, data };
 }
 
-const PK = "A".repeat(80);
+const PK = validPubKey();
 
 let t1 = "", t3 = "";
 
@@ -125,7 +126,7 @@ test("فصل جهاز آخر غير موجود = 404، ومعرّف تالف ي�
   const nope = await api("/api/auth/devices/dev-nope", { method: "DELETE", token: t3 });
   assert.equal(nope.status, 404);
   const r = await api("/api/auth/register", {
-    body: { username: "dev_carol", password: "secret123", publicKey: "C".repeat(80), device: { id: "x" } },
+    body: { username: "dev_carol", password: "secret123", publicKey: validPubKey(), device: { id: "x" } },
   });
   assert.equal(r.status, 200); // معرّف غير صالح = جلسة بلا جهاز، لا انهيار
   const d = await api("/api/auth/devices", { method: "GET", token: r.data.token });
