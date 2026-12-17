@@ -26,7 +26,7 @@ jobs:
         run: cd server && npm run lint
       - name: Unit + integration tests
         run: cd server && npm test
-      - name: Coverage gate (c8: lines/statements 85%, functions 80%, branches 68%)
+      - name: "Coverage gate c8 — lines/statements 85%, functions 80%, branches 68%"
         run: cd server && npm run coverage
       - name: Agent flow examples (11)
         run: cd server && for f in agents/examples/*_example.js; do node "$f" >/dev/null || exit 1; done
