@@ -13,6 +13,7 @@ const state = {
   replyTo: null,
   locale: localStorage.getItem("yijeeb_locale") || "ar",
   keyWrapSynced: false, // WS-3.2b: مزامنة تغليفات المفاتيح — مرة واحدة لكل جلسة
+  x3dhPending: {}, // ADR-006: رأس تأسيس X3DH لكل محادثة — يُرفق برسائل الخيط المؤسس حتى يثبت التأسيس
   keyTransferDone: false, // WS-3.2b: هذا الجهاز استلم مفاتيح الحساب من جهاز آخر
   ratchetReady: false, // WS-3.4: خيط الرتشة للمحادثة الحالية جاهز للإرسال
 };
@@ -298,40 +299,208 @@ function ratchetSKFor(conv) {
 }
 function myThreadId() { return ensureDeviceId(); }
 
+// ===== X3DH (ADR-006) — مفاتيح مسبقة موقعة + ذخيرة الخصوصيات =====
+// الخصوصيات تُخزن في الخزنة المشفرة إن مفتوحة، وإلا تخزينًا نصيًا بقاعدة قابلة للترحيل
+// (البادئة yijeeb-dr-pk تدخل في ترحيل vaultMigrateIn تلقائيًا). المفتاح المُستهلك (OPK)
+// يُحذف من الذخيرة فور التأسيس — لا استخدام ثانٍ أبدًا حتى لو أعيد فتح الرسالة.
+const PK_LS_PREFIX = "yijeeb-dr-pk:";
+async function prekeyStoreGet(name) {
+  if (typeof YijVault !== "undefined" && YijVault.isUnlocked()) {
+    try { const v = await YijVault.get("pkitem:" + name); if (v != null) return v; } catch { /* سقوط للنصي */ }
+  }
+  try { const raw = localStorage.getItem(PK_LS_PREFIX + name); return raw ? JSON.parse(raw) : null; } catch { return null; }
+}
+async function prekeyStorePut(name, val) {
+  if (typeof YijVault !== "undefined" && YijVault.isUnlocked()) {
+    try { await YijVault.put("pkitem:" + name, val); return; } catch { /* سقوط للنصي */ }
+  }
+  try { localStorage.setItem(PK_LS_PREFIX + name, JSON.stringify(val)); } catch { /* فشل التخزين لا يمنع التشفير */ }
+}
+async function prekeyStoreDel(name) {
+  if (typeof YijVault !== "undefined") { try { await YijVault.remove("pkitem:" + name); } catch { /* */ } }
+  try { localStorage.removeItem(PK_LS_PREFIX + name); } catch { /* */ }
+}
+// سجلات المرسل/الاستلام عبر وعاء واحد مع الخزنة (ADR-007) — ترتيب متماثل مع الرتشة
+async function storeGet(name) {
+  if (typeof YijVault !== "undefined" && YijVault.isUnlocked()) {
+    try { const v = await YijVault.get(name); if (v != null) return v; } catch { /* */ }
+  }
+  try { const raw = localStorage.getItem(name); return raw ? JSON.parse(raw) : null; } catch { return null; }
+}
+async function storeSet(name, val) {
+  if (typeof YijVault !== "undefined" && YijVault.isUnlocked()) {
+    try { await YijVault.put(name, val); return; } catch { /* */ }
+  }
+  try { localStorage.setItem(name, JSON.stringify(val)); } catch { /* */ }
+}
+// مفتاح توقيع الحساب — يُنشأ مرة ويخزن محليًا، وعلانيته تسجل لدى الخادم لا تتغير
+let _signingKey = null;
+async function ensureSigningKeypair() {
+  if (_signingKey) return _signingKey;
+  let rec = await prekeyStoreGet("sgkey");
+  if (!rec) {
+    rec = await YijCrypto.genEcdsaKeypair();
+    await prekeyStorePut("sgkey", rec);
+  }
+  _signingKey = rec;
+  return rec;
+}
+// رفع دفعة prekeys — يُستدعى مرة عند كل دخول: SPK فقط إن غاب الحساب بلا مفاتيح
+// إطلاقًا، وOPKs عند نقص الذخيرة دون 15. الخصوصيات تُلف لكل جهاز نشط للمالك (ADR-006)
+async function ensureSignedPreKeys() {
+  try {
+    if (!state.myKeys || !state.user) return;
+    const sg = await ensureSigningKeypair();
+    const st = await api("/api/prekeys/bundle?self=1").catch(() => null);
+    const needSpk = !st || !st.spk_kid;
+    const needOpk = !st || (st.unused_opks || 0) < 15;
+    if (!needSpk && !needOpk) return;
+    const items = []; // {kind, kid, spki, priv, sig?}
+    if (needSpk) {
+      const kp = await YijCrypto.genKeypair();
+      const kid = await YijCrypto.kidFor(kp.publicKey);
+      const sig = await YijCrypto.signEcdsaRaw(sg.priv, YijCrypto.unb64(kp.publicKey));
+      items.push({ kind: "spk", kid, spki: kp.publicKey, priv: kp.privateKey, sig });
+    }
+    const opkCount = needOpk ? 20 : 0;
+    for (let i = 0; i < opkCount; i++) {
+      const kp = await YijCrypto.genKeypair();
+      const kid = await YijCrypto.kidFor(kp.publicKey);
+      items.push({ kind: "opk", kid, spki: kp.publicKey, priv: kp.privateKey });
+    }
+    if (!items.length) return;
+    // الخصوصيات تُلف لكل جهاز نشط (جهازي + غيرها) — أي جهاز للمالك يفتح أي خصوصية
+    const wraps = [];
+    let devices = [];
+    try { devices = (await api("/api/auth/devices")).devices || []; } catch { devices = []; }
+    for (const d of devices) {
+      if (!d || !d.device_public_key) continue;
+      for (const it of items) {
+        try {
+          const wrapped = await YijCrypto.wrapForDevice(state.myKeys.privateKey, state.myKeys.publicKey, d.device_public_key, JSON.stringify(it));
+          wraps.push({ pid: it.kind + ":" + it.kid, device_id: d.id, payload: wrapped.wrapped_key, iv: wrapped.iv, sender_pk: state.myKeys.publicKey });
+        } catch { /* جهاز فاشل لا يفسد البقية */ }
+      }
+    }
+    // خزن الخصوصيات محليًا أولًا (الخزنة) — ثم ارفع
+    for (const it of items) await prekeyStorePut(it.kind + ":" + it.kid, { priv: it.priv, spki: it.spki });
+    await api("/api/prekeys", { method: "POST", body: JSON.stringify({
+      signing_pubkey: sg.pub,
+      spk: items.find((it) => it.kind === "spk") || null,
+      opks: items.filter((it) => it.kind === "opk").map((it) => ({ kid: it.kid, spki: it.spki })),
+      wraps,
+    }) });
+  } catch (e) { console.warn("prekeys upload failed:", e && e.message); }
+}
+async function fetchPeerBundle(pkB64) {
+  try {
+    const r = await api("/api/prekeys/bundle?pk=" + encodeURIComponent(pkB64));
+    return r && r.exists ? r : null;
+  } catch { return null; }
+}
+// خصوصية مفتاح بالجهاز الحالي — إن غابت محليًا (الجهاز لا يملك الدفعة) يجلب الغلاف
+// الملفوف لجهازه من الخادم ويفتحه بمفتاح جهازه (ECDH جهاز-هوية)
+async function obtainPrekeyPriv(kind, kid) {
+  const name = kind + ":" + kid;
+  const local = await prekeyStoreGet(name);
+  if (local && local.priv) return local;
+  try {
+    const w = await api("/api/prekeys/priv-wrap?pid=" + encodeURIComponent(name));
+    if (!w || !w.payload) return null;
+    const devKp = await ensureDeviceKeypair();
+    if (!devKp) return null;
+    const pt = await YijCrypto.unwrapFromDevice(
+      { wrapped_key: w.payload, iv: w.iv, sender_public_key: w.sender_pk }, devKp.privateKey
+    );
+    const rec = JSON.parse(pt);
+    await prekeyStorePut(name, { priv: rec.priv, spki: rec.spki });
+    return rec;
+  } catch { return null; }
+}
+// تأسيس البادئ — bundle سليم فقط؛ أي فشل يعيد null (المسار القديم)
+async function tryEstablishX3DH(conv) {
+  try {
+    const b = await fetchPeerBundle(conv.peerPublicKey);
+    if (!b || !b.spk || !b.signing_pubkey) return null;
+    if (!YijCrypto.isValidP256Raw(b.spk.spki)) return null;
+    if (!await YijCrypto.verifyEcdsaRaw(b.signing_pubkey, b.spk.sig, YijCrypto.unb64(b.spk.spki))) return null;
+    const ek = await YijCrypto.genKeypair();
+    const sk = await YijRatchet.x3dhInitiator({
+      ikPriv: state.myKeys.privateKey, ikPeerPub: conv.peerPublicKey,
+      ekPriv: ek.privateKey, spkPeerPub: b.spk.spki,
+      opkPeerPub: b.opk ? b.opk.spki : null,
+    });
+    const st0 = await YijRatchet.initInitiator(sk, b.spk.spki); // DHr = SPK_B حسب المواصفة
+    const header = { v: 1, ek: ek.publicKey, spk: b.spk.kid, opk: b.opk ? b.opk.kid : null };
+    return { state: st0, header };
+  } catch { return null; }
+}
+// تأسيس المستجيب برأس أول رسالة — الخصوصية المستهلكة (OPK) تُحذف فورًا:
+// استخدام ثانٍ = رفض صارم (لا مسار قديم صامت فوق رأس تأسيس حاضر)
+async function establishX3DHResponder(conv, hdr) {
+  try {
+    if (!hdr || hdr.v !== 1 || typeof hdr.ek !== "string" || typeof hdr.spk !== "string") return null;
+    const spkRec = await obtainPrekeyPriv("spk", hdr.spk);
+    if (!spkRec || !spkRec.priv) return null;
+    let opkRec = null;
+    if (hdr.opk) {
+      opkRec = await obtainPrekeyPriv("opk", hdr.opk);
+      if (!opkRec || !opkRec.priv) return null;
+      await prekeyStoreDel("opk:" + hdr.opk); // الاستهلاك — لا استخدام ثانٍ
+    }
+    const sk = await YijRatchet.x3dhResponder({
+      spkPriv: spkRec.priv, ikPriv: state.myKeys.privateKey,
+      ikPeerPub: conv.peerPublicKey, ekPeerPub: hdr.ek,
+      opkPriv: opkRec ? opkRec.priv : null,
+    });
+    return await YijRatchet.initResponder(sk, { publicKey: spkRec.spki, privateKey: spkRec.priv });
+  } catch { return null; }
+}
+
 // يبني خيط الجهاز المحلي عند فتح DM — يُنشأ مرة واحدة ويُخزّن محليًا فقط
 async function ensureRatchetThreads(conv) {
   if (!conv || conv.type !== "dm" || !conv.peerPublicKey || !state.myKeys || typeof YijRatchet === "undefined") return false;
   try {
-    const sk = await ratchetSKFor(conv);
-    let mine = YijRatchet.loadState(conv.id, myThreadId());
+    let mine = await YijRatchet.loadState(conv.id, myThreadId());
     if (!mine) {
-      mine = await YijRatchet.initInitiator(sk, conv.peerPublicKey);
-      YijRatchet.saveState(conv.id, myThreadId(), mine);
+      // X3DH أولًا (ADR-006) إن زوّد الطرف bundle موقعة سليمة — وإلا المسار القديم ECDH(هوية،هوية)
+      const est = await tryEstablishX3DH(conv);
+      if (est) {
+        mine = est.state;
+        state.x3dhPending[conv.id] = est.header;
+      } else {
+        const sk = await ratchetSKFor(conv);
+        mine = await YijRatchet.initInitiator(sk, conv.peerPublicKey);
+      }
+      await YijRatchet.saveState(conv.id, myThreadId(), mine);
     }
-    YijRatchet.trimThreads(conv.id, [myThreadId()]);
+    await YijRatchet.trimThreads(conv.id, [myThreadId()]);
     return true;
   } catch (e) { console.error("ratchet init:", e); return false; }
 }
 
 async function sealRatchet(conv, obj) {
-  const st = YijRatchet.loadState(conv.id, myThreadId());
+  const st = await YijRatchet.loadState(conv.id, myThreadId());
   if (!st || !YijRatchet.canSend(st)) return null;
   // obj هنا حاوية الحشو كسلسلة جاهزة — تُشفّر كما هي (بلا تغليف JSON إضافي)
   const wire = await YijRatchet.ratchetEncrypt(st, myThreadId(), obj, String(conv.id));
-  YijRatchet.saveState(conv.id, myThreadId(), st);
+  await YijRatchet.saveState(conv.id, myThreadId(), st);
   // سجل المرسل: مفتاح هذه الرسالة محليًا فقط — لفك صدى رسالتك وتاريخك بعد التحديث.
   // لا يُرسل عبر الشبكة ولا يظهر في الحاوية المُرمّزة؛ الحد يمنع نمو المخزن بلا سقف.
   try {
     const k = `yijeeb-dr-mk:${conv.id}`;
-    const log = JSON.parse(localStorage.getItem(k) || "[]");
+    const log = (await storeGet(k)) || [];
     log.push({ t: wire.t, n: wire.rh.n, dh: wire.rh.dh, mk: wire.mk });
     while (log.length > 300) log.shift();
-    localStorage.setItem(k, JSON.stringify(log));
+    await storeSet(k, log);
   } catch { /* سجل اختياري — فشله لا يمنع الإرسال */ }
   // الحاوية الخارجية: JSON{v:2,w} مُرمّز base64 (بلا mk أبدًا) — b64 على بايتات لا سلسلة
   // F5-ت9-ب: يُلحق حقل d (تغليفة mk لكل جهاز مستهدف) داخل الحاوية — يعيش داخل
   // النص المشفر فلا يراه الخادم، ويتجاهله العميل القديم (نافذة توافق كاملة).
+  // ADR-006: رأس تأسيس X3DH يُرفق برسائل الخيط المؤسس — المستلم يتجاهله بعد التأسيس
   let containerObj = { v: 2, w: { t: wire.t, rh: wire.rh, ct: wire.ct, iv: wire.iv } };
+  const hdr = state.x3dhPending && state.x3dhPending[conv.id];
+  if (hdr) containerObj.x3dh = hdr;
   try {
     if (typeof YijFanout !== "undefined" && wire.mk) {
       const devKp = await ensureDeviceKeypair();
@@ -389,7 +558,7 @@ async function openOwnRatchet(m, wire) {
   if (!conv || typeof YijRatchet === "undefined") return null;
   try {
     const k = `yijeeb-dr-mk:${conv.id}`;
-    const log = JSON.parse(localStorage.getItem(k) || "[]");
+    const log = (await storeGet(k)) || [];
     const hit = log.find((e) => e.t === wire.t && e.n === wire.rh.n && e.dh === wire.rh.dh);
     if (!hit) return null;
     const pt = await YijRatchet.decryptWithStoredMk(hit.mk, wire.ct, wire.iv, String(conv.id), wire.rh);
@@ -403,15 +572,15 @@ async function openOwnRatchet(m, wire) {
 // سجل الاستلام المحلي: مفاتيح الرسائل المستلمة (مغطاة بسقف) — يسمح بإعادة فك
 // التاريخ بعد التحديث دون إعادة استهلاك سلاسل الرتشة (إعادة تشغيل آمنة)
 function recvLogKey(convId) { return `yijeeb-dr-rk:${convId}`; }
-function recvLogGet(convId) {
-  try { return JSON.parse(localStorage.getItem(recvLogKey(convId)) || "[]"); } catch { return []; }
+async function recvLogGet(convId) {
+  return (await storeGet(recvLogKey(convId))) || [];
 }
-function recvLogPush(convId, entry) {
+async function recvLogPush(convId, entry) {
   try {
-    const log = recvLogGet(convId);
+    const log = await recvLogGet(convId);
     log.push(entry);
     while (log.length > 300) log.shift();
-    localStorage.setItem(recvLogKey(convId), JSON.stringify(log));
+    await storeSet(recvLogKey(convId), log);
   } catch { /* سجل اختياري */ }
 }
 
@@ -425,26 +594,33 @@ function parseEnvPlaintext(pt, depth = 0) {
   return out;
 }
 
-async function openRatchet(m, wire) {
+async function openRatchet(m, wire, x3dhHeader) {
   const conv = state.activeConv;
   if (!conv || conv.type !== "dm" || !state.myKeys || typeof YijRatchet === "undefined") return null;
   if (m.conversationId != null && String(m.conversationId) !== String(conv.id)) return null;
   try {
     // إعادة تشغيل (تاريخ/تحديث): مفتاح مستلم سابقًا موجود في السجل → فك مباشر بلا مساس بالسلاسل
-    const hit = recvLogGet(conv.id).find((e) => e.t === wire.t && e.n === wire.rh.n && e.dh === wire.rh.dh);
+    const hit = (await recvLogGet(conv.id)).find((e) => e.t === wire.t && e.n === wire.rh.n && e.dh === wire.rh.dh);
     if (hit) {
       const pt = await YijRatchet.decryptWithStoredMk(hit.mk, wire.ct, wire.iv, String(conv.id), wire.rh);
       return parseEnvPlaintext(pt);
     }
-    const sk = await ratchetSKFor(conv);
-    let st = YijRatchet.loadState(conv.id, wire.t);
+    let st = await YijRatchet.loadState(conv.id, wire.t);
     if (!st) {
-      st = await YijRatchet.initResponder(sk, state.myKeys);
+      // ADR-006: رأس تأسيس حاضر ⇒ مسار X3DH حصرًا — فشله لا يسقط صامتًا للمسار القديم
+      // (رسالة برأس تأسيس لا يملك المستلم خصوصياتها تُعرض غير قابلة للفك)
+      if (x3dhHeader) {
+        st = await establishX3DHResponder(conv, x3dhHeader);
+        if (!st) throw new Error("x3dh responder setup failed");
+      } else {
+        const sk = await ratchetSKFor(conv);
+        st = await YijRatchet.initResponder(sk, state.myKeys);
+      }
     }
     const out = {};
     const pt = await YijRatchet.ratchetDecrypt(st, wire.t, wire.rh, wire.ct, wire.iv, String(conv.id), out);
-    YijRatchet.saveState(conv.id, wire.t, st);
-    if (out.mk) recvLogPush(conv.id, { t: wire.t, n: wire.rh.n, dh: wire.rh.dh, mk: out.mk });
+    await YijRatchet.saveState(conv.id, wire.t, st);
+    if (out.mk) await recvLogPush(conv.id, { t: wire.t, n: wire.rh.n, dh: wire.rh.dh, mk: out.mk });
     return parseEnvPlaintext(pt);
   } catch (e) {
     console.warn("ratchet decrypt failed:", e && e.message);
@@ -533,7 +709,7 @@ async function openEnvelope(m) {
           }
         }
       }
-      const env = isMine ? await openOwnRatchet(m, outer.w) : await openRatchet(m, outer.w);
+      const env = isMine ? await openOwnRatchet(m, outer.w) : await openRatchet(m, outer.w, outer.x3dh);
       if (env) state.envCache.set(m.id, env);
       return env;
     }
@@ -851,6 +1027,8 @@ async function enterApp() {
   }
   // WS-3.2b: بعد الدخول نغلّف مفاتيح الحساب لأي أجهزة جديدة سجّلت للمالك
   await syncDeviceKeys();
+  // ADR-006: رفع مفاتيح مسبقة موقعة (SPK/OPK) — فاشل لا يعطل الدخول
+  ensureSignedPreKeys().catch(() => {});
   await handleDeepLink().catch(() => {});
 }
 
@@ -4742,7 +4920,16 @@ function appLockGate() {
               if (pass) await YijVault.unlock(pass);
             }
           }
-          if (YijVault.isUnlocked()) await vaultRestoreOut();
+        }
+        // ADR-007: الخزنة هي وعاء الرتشة — بنود الرتشة تُكتب وتُقرأ عبرها مباشرة
+        // (بلا إعادة إصدار نصي عند الإقلاع؛ كان vaultRestoreOut يُرجع الحالة صريحة فورًا)
+        if (YijVault.isUnlocked() && typeof YijRatchet !== "undefined") {
+          YijRatchet.setStorageAdapter({
+            async get(k) { try { return await YijVault.get(k); } catch { return null; } },
+            async set(k, v) { await YijVault.put(k, v); },
+            async del(k) { await YijVault.remove(k); },
+            async keys(p) { try { return (await YijVault.listItems()).filter((n) => n.startsWith(p)); } catch { return []; } },
+          });
         }
         await vaultUpdateUi();
       }

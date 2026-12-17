@@ -109,24 +109,24 @@ describe("ث3: TTL مفاتيح الرتشة المتخطاة (Signal §8.4)", (
     assert.equal(st.MKSKIPPED["cGVlcg=="][2], "bWs=");
     assert.equal(st.MKTS["cGVlcg=="][0], undefined);
   });
-  test("حالة قديمة بلا MKTS (توافق v1) تُحمَّل بلا كسر ولا حكم على ما بلا طابع", () => {
+  test("حالة قديمة بلا MKTS (توافق v1) تُحمَّل بلا كسر ولا حكم على ما بلا طابع", async () => {
     const legacy = {
       v: 1, RK: "cg==", DHs: { pub: "aGk=", priv: "aGk=" }, DHr: null,
       CKs: null, CKr: null, Ns: 0, Nr: 0, PN: 0,
       MKSKIPPED: { "cGVlcg==": { 5: "bWs=" } }, used: 1,
     };
     localStorage.setItem("yijeeb-dr:9:t1", JSON.stringify(legacy));
-    const st = R.loadState(9, "t1");
+    const st = await R.loadState(9, "t1");
     assert.ok(st, "الحالة القديمة يجب أن تُحمَّل");
     assert.equal(st.MKSKIPPED["cGVlcg=="][5], "bWs=");
   });
-  test("قرصة saveState/loadState كاملة مع MKTS", () => {
+  test("قرصة saveState/loadState كاملة مع MKTS", async () => {
     const now = Date.now();
     const st = { v: 1, RK: "cg==", DHs: { pub: "aGk=", priv: "aGk=" }, DHr: null,
       CKs: null, CKr: null, Ns: 0, Nr: 0, PN: 0, MKSKIPPED: { "aGk=": { 0: "bWs=" } },
       MKTS: { "aGk=": { 0: now } }, used: now };
-    R.saveState(10, "t2", st);
-    const loaded = R.loadState(10, "t2");
+    await R.saveState(10, "t2", st);
+    const loaded = await R.loadState(10, "t2");
     assert.ok(loaded);
     assert.equal(loaded.MKSKIPPED["aGk="][0], "bWs=");
     assert.equal(loaded.MKTS["aGk="][0], now);

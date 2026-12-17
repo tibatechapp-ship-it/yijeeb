@@ -8,7 +8,7 @@ const { db, dbPath, stmts, saveMessage, getHistory, getHistoryAfter, stats, ensu
 const { router: authRouter, verifyToken, authRequired, sessionValid, setOnPublicKeyChanged } = require("./auth");
 // G-1: الدخول عبر جوجل + الحفظ السحابي المشفر للمراسلات (server/google.js)
 const { router: googleRouter } = require("./google");
-const { normalizeAddress } = require("./address");
+const { normalizeAddress, verifyEcdsaP256Raw, rawP256KeyObject, isValidP256PublicKey } = require("./address");
 const security = require("./security");
 const mfaGuard = require("./mfa-guard"); // تنظيف دوري لخريطة محاولات 2FA (ث2: clearExpired كان بلا مستدعٍ)
 const push = require("./push");
@@ -802,6 +802,129 @@ app.post("/api/rooms/:id/requests/:reqId", authRequired, (req, res) => {
   stmts.setJoinRequestStatus.run(decision === "approve" ? "approved" : "rejected", Date.now(), row.id);
   io.to("conv:" + req.params.id).emit("room:requests", { conversationId: Number(req.params.id) });
   res.json({ ok: true });
+});
+
+// ===== X3DH prekeys (ADR-006) — مفاتيح مسبقة موقعة لإقامة جلسات DM =====
+// الخادم: تخزين الأغلفة والتحقق البنيوي والتوقيعي فقط — لا يفك أي خصوصية أبدًا.
+const KID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+const PREKEY_MAX_OPKS_PER_UPLOAD = 60;   // سقف الدفعة للطلب الواحد
+const PREKEY_MAX_UNUSED_STORED = 80;     // سقف الذخيرة المخزنة غير المستهلكة
+const PREKEY_SPK_RETENTION_MS = 7 * 86400000; // SPK المقاعدة تبقى 7 أيام للجلب المتأخر
+function validPrekeyEntry(e) {
+  return e && typeof e.kid === "string" && KID_RE.test(e.kid)
+    && typeof e.spki === "string" && e.spki.length < 200
+    && Buffer.from(e.spki, "base64").length === 65
+    && isValidP256PublicKey(e.spki);
+}
+app.post("/api/prekeys", authRequired, (req, res) => {
+  const body = req.body || {};
+  const spk = body.spk;
+  const opks = Array.isArray(body.opks) ? body.opks : [];
+  const wraps = Array.isArray(body.wraps) ? body.wraps : [];
+  if (opks.length > PREKEY_MAX_OPKS_PER_UPLOAD) return res.status(400).json({ error: "too many opks" });
+  if (wraps.length > PREKEY_MAX_OPKS_PER_UPLOAD * 8) return res.status(400).json({ error: "too many wraps" });
+  // مفتاح التوقيع: أول رفع يسجله ويثبت بعدها — أي محاولة استبدال لاحقة تُرفض (تدويره مسموّك بجولة منفصلة)
+  const cur = stmts.getSigningPubkey.get(req.user.id);
+  const sgpk = typeof body.signing_pubkey === "string" && body.signing_pubkey.length < 200 ? body.signing_pubkey : null;
+  if (cur && cur.signing_pubkey && sgpk && sgpk !== cur.signing_pubkey) {
+    return res.status(400).json({ error: "signing key mismatch" });
+  }
+  let signPk = cur && cur.signing_pubkey ? cur.signing_pubkey : null;
+  if (!signPk) {
+    if (!sgpk || !isValidP256PublicKey(sgpk)) return res.status(400).json({ error: "signing_pubkey required" });
+    if (!stmts.setSigningPubkey.run(sgpk, req.user.id).changes) {
+      // سباق تسجيل متزامن: من سجل قبلنا يفوز — يجب أن يطابق وإلا رفض
+      const again = stmts.getSigningPubkey.get(req.user.id);
+      if (!again || !again.signing_pubkey || again.signing_pubkey !== sgpk) return res.status(400).json({ error: "signing key mismatch" });
+    }
+    signPk = sgpk;
+  }
+  // SPK: توقيع إلزامي على bytes المفتاح الخام بمفتاح توقيع الحساب
+  let spkKid = null;
+  if (spk) {
+    if (!validPrekeyEntry(spk) || typeof spk.sig !== "string" || !spk.sig.length || spk.sig.length > 200) {
+      return res.status(400).json({ error: "bad spk" });
+    }
+    const msg = Buffer.from(spk.spki, "base64");
+    if (!verifyEcdsaP256Raw(signPk, spk.sig, msg)) return res.status(400).json({ error: "bad spk signature" });
+    stmts.insertPrekey.run(req.user.id, spk.kid, "spk", spk.spki, spk.sig, Date.now());
+    stmts.retireOtherSpks.run(Date.now(), req.user.id, spk.kid);
+    stmts.pruneRetiredSpks.run(req.user.id, Date.now() - PREKEY_SPK_RETENTION_MS);
+    spkKid = spk.kid;
+  }
+  // OPKs: بلا توقيع (مفتاح مرة واحدة) — بنيوي سليم فقط، والسقف يُقص أقدم المستهلكة/الزائدة
+  for (const o of opks) {
+    if (!validPrekeyEntry(o)) return res.status(400).json({ error: "bad opk" });
+  }
+  const now = Date.now();
+  for (const o of opks) stmts.insertPrekey.run(req.user.id, o.kid, "opk", o.spki, null, now);
+  // أغلفة الخصوصيات لكل جهاز نشط — بنيوياً فقط (الخادم لا يعرف محتواها)
+  for (const w of wraps) {
+    if (!w || typeof w.device_id !== "string" || !w.device_id.length || w.device_id.length > 64) {
+      return res.status(400).json({ error: "bad wrap device" });
+    }
+    if (!/^(spk|opk):[A-Za-z0-9_-]{8,64}$/.test(String(w.pid || ""))) return res.status(400).json({ error: "bad wrap pid" });
+    if (typeof w.payload !== "string" || !w.payload.length || w.payload.length > 2048
+      || typeof w.iv !== "string" || !w.iv.length || w.iv.length > 64
+      || typeof w.sender_pk !== "string" || !w.sender_pk.length || w.sender_pk.length > 200) {
+      return res.status(400).json({ error: "bad wrap fields" });
+    }
+  }
+  for (const w of wraps) {
+    // الجهاز يجب أن يكون جهازًا مسجلًا للمالك نفسه — لا أغلفة لأجهزة غريبة
+    if (!stmts.getDeviceForUser.get(w.device_id, req.user.id)) return res.status(400).json({ error: "unknown device" });
+  }
+  for (const w of wraps) stmts.upsertPrekeyWrap.run(req.user.id, w.device_id, w.pid, w.payload, w.iv, w.sender_pk, now);
+  // قص الذخيرة فوق السقف: المستهلكة أقدمًا أولًا ثم غير المستهلكة الأقدم
+  let c = stmts.countUnusedOpks.get(req.user.id).c;
+  if (c > PREKEY_MAX_UNUSED_STORED) {
+    stmts.pruneOldUsedOpks.run(req.user.id, c - PREKEY_MAX_UNUSED_STORED);
+    c = stmts.countUnusedOpks.get(req.user.id).c;
+  }
+  while (c > PREKEY_MAX_UNUSED_STORED) {
+    const old = stmts.pickUnusedOpk.get(req.user.id);
+    if (!old) break;
+    stmts.markOpkUsed.run(now, old.id);
+    c--;
+  }
+  res.json({ ok: true, spk_kid: spkKid, unused_opks: c });
+});
+app.get("/api/prekeys/bundle", authRequired, (req, res) => {
+  // حالة الذات (بلا استهلاك) — يعرف العميل ذخيرته قبل رفع دفعة جديدة
+  if (req.query.self === "1") {
+    const spk = stmts.currentSpk.get(req.user.id);
+    return res.json({ exists: true, self: true, spk_kid: spk ? spk.kid : null, unused_opks: stmts.countUnusedOpks.get(req.user.id).c });
+  }
+  const pk = String(req.query.pk || "");
+  if (!pk || pk.length > 220 || pk.length < 20) return res.status(400).json({ error: "bad pk" });
+  const u = stmts.findUserByPublicKey.get(pk);
+  if (!u) return res.json({ exists: false });
+  const spk = stmts.currentSpk.get(u.id);
+  if (!spk) return res.json({ exists: false });
+  const sg = stmts.getSigningPubkey.get(u.id);
+  // استهلاك OPK ذريًا: التحديث الشرطي used_at IS NULL يفشل للتزامن — من فاز يأخذ المفتاح
+  let opk = null;
+  const cand = stmts.pickUnusedOpk.get(u.id);
+  if (cand && stmts.markOpkUsed.run(Date.now(), cand.id).changes === 1) {
+    opk = { kid: cand.kid, spki: cand.spki };
+  }
+  res.json({
+    exists: true,
+    signing_pubkey: sg && sg.signing_pubkey ? sg.signing_pubkey : null,
+    spk: { kid: spk.kid, spki: spk.spki, sig: spk.sig },
+    opk,
+  });
+});
+app.get("/api/prekeys/priv-wrap", authRequired, (req, res) => {
+  const pid = String(req.query.pid || "");
+  if (!/^(spk|opk):[A-Za-z0-9_-]{8,64}$/.test(pid)) return res.status(400).json({ error: "bad pid" });
+  // جهاز الجلسة الحي حصرًا — غلاف جهاز آخر يُرفض حتى لو كان من نفس الحساب
+  const sess = req.auth.jti ? stmts.getSession.get(req.auth.jti) : null;
+  const dev = sess && sess.device_id;
+  if (!dev) return res.status(400).json({ error: "no device session" });
+  const w = stmts.getPrekeyWrap.get(req.user.id, dev, pid);
+  if (!w) return res.status(404).json({ error: "no wrap" });
+  res.json({ payload: w.payload, iv: w.iv, sender_pk: w.sender_pk });
 });
 
 // TYB-6: معالج الأخطاء بعد كل المسارات — كان مسجلًا قبل مسارات /api/rooms/* فتجاوزتها

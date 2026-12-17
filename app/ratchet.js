@@ -44,6 +44,42 @@
     return crypto.subtle.deriveBits({ name: "ECDH", public: await importPub(pubB64) }, await importPriv(privB64), 256);
   }
 
+  // ===== X3DH (ADR-006) — اشتقاق سر الجلسة من مفاتيح مسبقة موقعة =====
+  // مواصفة X3DH (Signal §3): DH1 = DH(IK_A, SPK_B)، DH2 = DH(EK_A, IK_B)،
+  // DH3 = DH(EK_A, SPK_B)، DH4 = DH(EK_A, OPK_B) اختيارية؛
+  // SK = HKDF-SHA256(ikm = DH1||DH2||DH3[||DH4]، salt = 0^32، info = "yijeeb-x3dh-v1").
+  // كل ناتج DH = 32 بايت raw ثابتًا (ECDH P-256) فالدمج مباشر بلا فواصل طولية.
+  const X3DH_INFO = te.encode("yijeeb-x3dh-v1");
+  async function x3dhHKDF(dhList) {
+    const ikm = new Uint8Array(32 * dhList.length);
+    for (let i = 0; i < dhList.length; i++) ikm.set(new Uint8Array(dhList[i]), i * 32);
+    const base = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
+    const out = await crypto.subtle.deriveBits(
+      { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(32), info: X3DH_INFO },
+      base, 256
+    );
+    return b64(out);
+  }
+  // البادئ: يملك خصوصية الهوية + مفتاح عابر EK، وعلانية الطرف الآخر SPK/OPK الموقعة
+  async function x3dhInitiator({ ikPriv, ikPeerPub, ekPriv, spkPeerPub, opkPeerPub = null }) {
+    if (!ikPriv || !ikPeerPub || !ekPriv || !spkPeerPub) throw new Error("x3dh: missing initiator inputs");
+    const dh1 = await dhBits(ikPriv, spkPeerPub);
+    const dh2 = await dhBits(ekPriv, ikPeerPub);
+    const dh3 = await dhBits(ekPriv, spkPeerPub);
+    const dh4 = opkPeerPub ? await dhBits(ekPriv, opkPeerPub) : null;
+    return dh4 ? x3dhHKDF([dh1, dh2, dh3, dh4]) : x3dhHKDF([dh1, dh2, dh3]);
+  }
+  // المستجيب: يعكس الأدوار — DH(SPK_B, IK_A)، DH(IK_B, EK_A)، DH(SPK_B, EK_A)، DH(OPK_B, EK_A)
+  // يجب أن يعطي البتّات نفسها حتميًا (تناظر ECDH) ليعود SK متطابقًا.
+  async function x3dhResponder({ spkPriv, ikPriv, ikPeerPub, ekPeerPub, opkPriv = null }) {
+    if (!spkPriv || !ikPriv || !ikPeerPub || !ekPeerPub) throw new Error("x3dh: missing responder inputs");
+    const dh1 = await dhBits(spkPriv, ikPeerPub);
+    const dh2 = await dhBits(ikPriv, ekPeerPub);
+    const dh3 = await dhBits(spkPriv, ekPeerPub);
+    const dh4 = opkPriv ? await dhBits(opkPriv, ekPeerPub) : null;
+    return dh4 ? x3dhHKDF([dh1, dh2, dh3, dh4]) : x3dhHKDF([dh1, dh2, dh3]);
+  }
+
   // ---- اشتقاقات المواصفات ----
   // KDF_RK(rk, dh) → [rk', ck]
   async function kdfRK(rkB64, dhOut) {
@@ -248,13 +284,13 @@
     return pt;
   }
 
-  // ---- تخزين الحالة (localStorage — لا يغادر الجهاز أبدًا) ----
-  // TYB-9: فشل الحفظ كان يُبتلع بصمت — امتلاء حصة localStorage يعني فقدان حالة
-  // الرتشة وفقدان فك كل الرسائل اللاحقة بلا أي إشعار. الآن الفشل يُسجَّل ويُبَثَّ حدثًا
-  // مخصصًا (yijeeb:ratchet-storage-error) لتعرضه الواجهة. التشفير على السكون يوفره
-  // F5-ت13 عبر الخزنة (vaultMigrateIn/vaultRestoreOut تنقلان بنود الرتشة بين التخزين
-  // والخزنة المشفرة) — والعقد هنا localStorage حصرًا لأن تغيير الوعاء يكسر تدفق الخزنة الموثق.
+  // ---- تخزين الحالة (ADR-007): مهايئ قابل للحقن — الخزنة المشفرة افتراضيًا في
+  // التطبيق، وlocalStorage وقاحًا للتوافق والاختبارات. الفشل يُسجّل ويُبَثّ حدثًا.
+  // العقد القديم localStorage حصرًا استُبدل بموافقة ADR-007: بنود الرتشة تُكتب في
+  // الخزنة مباشرة (بلا إعادة إصدار نصي عند الإقلاع) مع ترحيل لمرة واحدة من النصي.
   const keyOf = (convId, threadId) => `yijeeb-dr:${convId}:${threadId}`;
+  let stAd = null;
+  function setStorageAdapter(a) { stAd = a || null; }
   function notifyStorageError(op, err) {
     try { console.error("[ratchet] فشل " + op + " حالة الرتشة:", (err && err.message) || err); } catch { /* */ }
     try {
@@ -263,44 +299,57 @@
       }
     } catch { /* */ }
   }
-  function saveState(convId, threadId, st) {
-    try { localStorage.setItem(keyOf(convId, threadId), JSON.stringify(st)); }
+  function normalizeLoaded(st) {
+    if (!st || st.v !== STATE_VERSION) return null;
+    purgeExpiredSkipped(st); // جولة 2026-12: كنس المفاتيح المتخطاة المنتهية عند كل تحميل
+    return st;
+  }
+  async function saveState(convId, threadId, st) {
+    try {
+      if (stAd) await stAd.set(keyOf(convId, threadId), st);
+      else localStorage.setItem(keyOf(convId, threadId), JSON.stringify(st));
+    }
     catch (e) { notifyStorageError("حفظ", e); } // TYB-9: لا ابتلاع صامت — الفشل مرئي
   }
-  function loadState(convId, threadId) {
+  async function loadState(convId, threadId) {
     try {
+      if (stAd) {
+        const v = await stAd.get(keyOf(convId, threadId));
+        if (v) return normalizeLoaded(v);
+      }
       const raw = localStorage.getItem(keyOf(convId, threadId));
       if (!raw) return null;
-      const st = JSON.parse(raw);
-      if (!st || st.v !== STATE_VERSION) return null;
-      purgeExpiredSkipped(st); // جولة 2026-12: كنس المفاتيح المتخطاة المنتهية عند كل تحميل
-      return st;
+      return normalizeLoaded(JSON.parse(raw));
     } catch { return null; }
   }
-  function dropState(convId, threadId) {
+  async function dropState(convId, threadId) {
+    try { if (stAd) await stAd.del(keyOf(convId, threadId)); } catch { /* */ }
     try { localStorage.removeItem(keyOf(convId, threadId)); } catch { /* */ }
   }
-  function listThreads(convId) {
+  async function listThreads(convId) {
     const pre = `yijeeb-dr:${convId}:`;
-    const out = [];
     try {
+      if (stAd) return (await stAd.keys(pre)).map((k) => k.slice(pre.length));
+      const out = [];
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
         if (k && k.startsWith(pre)) out.push(k.slice(pre.length));
       }
-    } catch { /* */ }
-    return out;
+      return out;
+    } catch { return []; }
   }
   // تنظيف الخيوط القديمة فوق السقف (إبقاء خيطي المحلي + الأحدث استخدامًا)
-  function trimThreads(convId, keepThreadIds) {
-    const entries = listThreads(convId)
-      .map((tid) => ({ tid, st: loadState(convId, tid) }))
-      .filter((e) => e.st)
-      .sort((a, b) => (b.st.used || 0) - (a.st.used || 0));
+  async function trimThreads(convId, keepThreadIds) {
+    const entries = [];
+    for (const tid of await listThreads(convId)) {
+      const st = await loadState(convId, tid);
+      if (st) entries.push({ tid, st });
+    }
+    entries.sort((a, b) => (b.st.used || 0) - (a.st.used || 0));
     let kept = 0;
     for (const e of entries) {
       if (keepThreadIds.includes(e.tid) || kept < MAX_THREADS_PER_CONV) { kept++; continue; }
-      dropState(convId, e.tid);
+      await dropState(convId, e.tid);
     }
   }
 
@@ -309,8 +358,9 @@
   return {
     initInitiator, initResponder, ratchetEncrypt, ratchetDecrypt, decryptWithStoredMk,
     saveState, loadState, dropState, listThreads, trimThreads,
-    canSend, MAX_SKIP, MAX_SKIPPED_TOTAL, MAX_THREADS_PER_CONV, SKIPPED_TTL_MS, _purgeExpiredSkipped: purgeExpiredSkipped,
+    canSend, setStorageAdapter, x3dhInitiator, x3dhResponder,
+    MAX_SKIP, MAX_SKIPPED_TOTAL, MAX_THREADS_PER_CONV, SKIPPED_TTL_MS, _purgeExpiredSkipped: purgeExpiredSkipped,
     // أدوات داخلية للاختبارات
-    _kdfRK: kdfRK, _kdfCK: kdfCK, _dhBits: dhBits, _genRatchetKeypair: genRatchetKeypair,
+    _kdfRK: kdfRK, _kdfCK: kdfCK, _dhBits: dhBits, _genRatchetKeypair: genRatchetKeypair, _x3dhHKDF: x3dhHKDF,
   };
 });

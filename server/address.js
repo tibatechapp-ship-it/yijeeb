@@ -66,4 +66,33 @@ function isValidP256PublicKey(publicKeyB64) {
   return false;
 }
 
-module.exports = { deriveAddress, normalizeAddress, isValidP256PublicKey, ADDRESS_RE };
+// ===== X3DH (ADR-006): أدوات مفتاح التوقيع =====
+// المفاتيح بالعميل تصدَّر raw (65 بايت 0x04‖X‖Y) — node:crypto يحتاج SPKI DER لبناء
+// KeyObject: البادئة ثابتة معروفة لمنحنى P-256 (prime256v1) فنلحقها بالنقطة الخام.
+const SPKI_P256_PREFIX = Buffer.from([
+  0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
+  0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+]);
+function rawP256KeyObject(publicKeyB64) {
+  if (typeof publicKeyB64 !== "string" || !publicKeyB64.length) return null;
+  let raw;
+  try { raw = Buffer.from(publicKeyB64, "base64"); } catch { return null; }
+  if (raw.length !== 65 || raw[0] !== 0x04) return null;
+  if (!isValidP256PublicKey(publicKeyB64)) return null; // نقطة على المنحنى إلزاميًا
+  try {
+    return crypto.createPublicKey({ key: Buffer.concat([SPKI_P256_PREFIX, raw]), format: "der", type: "spki" });
+  } catch { return null; }
+}
+// تحقق توقيع ECDSA P-256/SHA-256 بصيغة raw r‖s (ieee-p1363) — العميل WebCrypto ينتج raw
+function verifyEcdsaP256Raw(signPubRawB64, sigB64, msgBuf) {
+  const k = rawP256KeyObject(signPubRawB64);
+  if (!k) return false;
+  let sig;
+  try { sig = Buffer.from(String(sigB64), "base64"); } catch { return false; }
+  if (sig.length !== 64) return false; // raw r||s بالضبط
+  try {
+    return crypto.verify("sha256", msgBuf, { key: k, dsaEncoding: "ieee-p1363" }, sig);
+  } catch { return false; }
+}
+
+module.exports = { deriveAddress, normalizeAddress, isValidP256PublicKey, rawP256KeyObject, verifyEcdsaP256Raw, ADDRESS_RE };
