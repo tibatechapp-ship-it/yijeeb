@@ -396,7 +396,7 @@
     bubble("user", text);
     await audit("intent", text.slice(0, 80));
 
-    const { intent, needsApproval } = classify(text);
+    const { intent } = classify(text); // needsApproval غير مستخدم الآن (موافقة المستلم تُحترم محليًا)
     if (intent === "deny") {
       bubble("assistant", T("asstDenied"));
       return;
@@ -425,7 +425,7 @@
     }
 
     // الأدوات الآمنة — تنفيذ فوري ثم تحقق مستقل
-    let args, result, v;
+    let result, v;
     try {
       switch (intent) {
         case "help": result = { text: T("asstHelp") }; break;
