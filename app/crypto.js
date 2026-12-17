@@ -363,6 +363,15 @@
     const fit = list.find((b) => b > byteLen);
     return fit || 0; // 0 = فوق أكبر دلو: بلا حشو
   }
+  // YJ-15 (CodeQL biased-cryptographic-random): سحب فهرس الحشو بأخذ عينات الرفض —
+  // 64 تقسم 256 فلا انحياز فعلي اليوم، لكن النمط الصريح يضمن الانتظام
+  // لأي طول قائمة مستقبلي لم يقسم 256
+  function fillerIndex(n) {
+    const limit = 256 - (256 % n);
+    let v;
+    do { v = crypto.getRandomValues(new Uint8Array(1))[0]; } while (v >= limit);
+    return v % n;
+  }
   function padToBucket(plaintextJson, buckets = PADDING_BUCKETS, targetIndex = null) {
     const s = String(plaintextJson);
     const charLen = s.length;
@@ -373,7 +382,7 @@
     }
     let filler = "";
     while (filler.length < target - byteLen) {
-      filler += B64_FILLER_CHARS[crypto.getRandomValues(new Uint8Array(1))[0] % B64_FILLER_CHARS.length];
+      filler += B64_FILLER_CHARS[fillerIndex(B64_FILLER_CHARS.length)];
     }
     return { container: JSON.stringify({ v: 3, n: charLen, c: s + filler }), bucket: target, realLen: byteLen };
   }

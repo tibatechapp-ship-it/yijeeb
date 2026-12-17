@@ -385,7 +385,11 @@ class DocCreateTool extends Tool {
     const p = path.join(this.ctx.store.docsDir, id + ".md");
     // درس المراجعة 2026-12-16 (تشفير ملفات الخادم): المستند يُكتب مشفرًا enc3 —
     // الاسم مربوط بالبصمة بـAAD فلا إعادة وسام تحت اسم آخر
-    fs.writeFileSync(p, this.ctx.store.fileEnc(Buffer.from("# " + title + "\n\n" + content, "utf8"), id + ".md"));
+    // YJ-15 (CodeQL file-system-race): كتابة ذرية بصلاحية 0600 من اللحظة الأولى —
+    // tmp ثم rename يزيلان نافذة القراءة العالمية بين write وchmod
+    const tmp = p + ".tmp";
+    fs.writeFileSync(tmp, this.ctx.store.fileEnc(Buffer.from("# " + title + "\n\n" + content, "utf8"), id + ".md"), { mode: 0o600 });
+    fs.renameSync(tmp, p);
     try { fs.chmodSync(p, 0o600); } catch { /* بعض الأنظمة */ }
     const bytes = fs.statSync(p).size;
     const rec = { id, owner_id: String(actorId), title, path: p, bytes, sha256: sha256Hex(fs.readFileSync(p)), created_at: utcnow() };

@@ -1,7 +1,9 @@
 /* تطبيق القائمة المشتركة — منطق الطي والعرض (خارجي احترامًا لـ CSP script-src 'self'). */
 (function () {
   "use strict";
-  const state = {}; // id → {text, done, by}
+  // YJ-15 (CodeQL remote-property-injection / prototype-polluting-assignment):
+  // حالة بلا نموذج أولي — مفتاح "__proto__" وارد من رسالة يبقى خاصية بيانات عادية
+  const state = Object.create(null); // id → {text, done, by}
   const byId = (id) => document.getElementById(id);
 
   function fold(u) {

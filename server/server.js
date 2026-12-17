@@ -169,16 +169,19 @@ app.post(
   express.raw({ type: "application/octet-stream", limit: MAX_FILE_SIZE }),
   async (req, res) => {
     const convId = req.attachmentConvId;
-    if (!req.body || !Buffer.isBuffer(req.body) || req.body.length === 0) return res.status(400).json({ error: "empty body" });
+    // YJ-15 (CodeQL type-confusion ×3): تضييق النمط — الحمولة Buffer حصرًا من هنا
+    // فصلاً عن التحقق المركب، ويُستخدم المتغير المضيق في كل الأسفل
+    const raw = Buffer.isBuffer(req.body) ? req.body : null;
+    if (!raw || raw.length === 0) return res.status(400).json({ error: "empty body" });
     // المرحلة 2 (تقييم): حصة لكل مستخدم — كان نمو القرص بلا سقف
     const used = stmts.userUsage.get(req.user.id).used;
-    if (used + req.body.length > STORAGE_QUOTA_BYTES) return res.status(413).json({ error: "quota exceeded", used, quota: STORAGE_QUOTA_BYTES });
+    if (used + raw.length > STORAGE_QUOTA_BYTES) return res.status(413).json({ error: "quota exceeded", used, quota: STORAGE_QUOTA_BYTES });
 
     const id = crypto.randomBytes(16).toString("hex");
     // إصلاح N-03 (مراجعة v2.0): كتابة غير متزامنة — كان writeFileSync يجمد حلقة الأحداث حتى 30MB
-    await fs.promises.writeFile(path.join(UPLOAD_DIR, id + ".bin"), req.body);
-    stmts.insertAttachment.run(id, convId, req.user.id, req.body.length, Date.now());
-    res.json({ id, size: req.body.length });
+    await fs.promises.writeFile(path.join(UPLOAD_DIR, id + ".bin"), raw);
+    stmts.insertAttachment.run(id, convId, req.user.id, raw.length, Date.now());
+    res.json({ id, size: raw.length });
   }
 );
 
@@ -876,6 +879,13 @@ app.post("/api/prekeys", authRequired, (req, res) => {
   const wraps = Array.isArray(body.wraps) ? body.wraps : [];
   if (opks.length > PREKEY_MAX_OPKS_PER_UPLOAD) return res.status(400).json({ error: "too many opks" });
   if (wraps.length > PREKEY_MAX_OPKS_PER_UPLOAD * 8) return res.status(400).json({ error: "too many wraps" });
+  // YJ-15 (CodeQL user-controlled-bypass): أول تسجيل bundle للحساب يتطلب SPK موقعة —
+  // لا يُقبل حساب بلا SPK أبدًا (البادئ في X3DH يحتاجها دائمًا، ولم يعد بديلًا أن
+  // يُبنى bundle بلا توقيع بحذف الحقل). الفحص مبكرًا قبل تسجيل أي حالة؛ تحديثات
+  // OPK اللاحقة تبقى بلا SPK تصميمًا، وأي SPK وارد تبقى موقعة إلزاميًا كما هي
+  if (!spk && !stmts.currentSpk.get(req.user.id)) {
+    return res.status(400).json({ error: "signed spk required" });
+  }
   // مفتاح التوقيع: أول رفع يسجله ويثبت بعدها — أي محاولة استبدال لاحقة تُرفض (تدويره مسموّك بجولة منفصلة)
   const cur = stmts.getSigningPubkey.get(req.user.id);
   const sgpk = typeof body.signing_pubkey === "string" && body.signing_pubkey.length < 200 ? body.signing_pubkey : null;

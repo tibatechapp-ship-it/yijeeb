@@ -67,6 +67,9 @@ function asrReply(e, id, payload, transfer) {
 }
 
 self.addEventListener("message", (e) => {
+  // YJ-15 (CodeQL missing-origin-check): أي رسالة من خارج أصل التطبيق تُرفض —
+  // عامل الخدمة خدمة خاصة بالتطبيق، لا مفتوحة لأي سياق آخر
+  if (e.origin && e.origin !== self.location.origin) return;
   const d = e.data || {};
   if (!d || typeof d.t !== "string" || typeof d.id === "undefined") return;
   if (d.t === "asr-fetch") {
@@ -75,6 +78,10 @@ self.addEventListener("message", (e) => {
       try {
         const url = typeof d.url === "string" && (d.url.startsWith("https://") || d.url.startsWith("http://")) ? d.url : null;
         if (!url) throw new Error("bad-url");
+        // YJ-15 (CodeQL client-side-request-forgery): الجلب مقصور على أصل التطبيق
+        // نفسه — نموذج ASR ذاتي الاستضافة (ADR-003)، ولا يتحول عامل الخدمة
+        // إلى بروكسي جلب لأي نطاق آخر
+        if (new URL(url).origin !== self.location.origin) throw new Error("origin-not-allowed");
         const c = await caches.open(ASR_CACHE);
         let res = await c.match(url);
         let cached = !!res;
