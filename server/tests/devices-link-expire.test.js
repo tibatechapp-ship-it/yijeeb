@@ -5,6 +5,7 @@
    تُنظَّف من الذاكرة (بلا أثر بعدها).
    ============================================================ */
 const test = require("node:test");
+const { validPubKey } = require("./helpers/valid-key");
 const assert = require("node:assert");
 const { before, after } = require("node:test");
 const { spawn } = require("child_process");
@@ -54,7 +55,7 @@ before(async () => {
   child.stderr.on("data", (d) => { logs += d; });
   await waitHealth();
   OWNER = "link_exp_" + Date.now().toString(36);
-  const r = await api("/api/auth/register", { body: { username: OWNER, password: "secret123", publicKey: "A".repeat(80) } });
+  const r = await api("/api/auth/register", { body: { username: OWNER, password: "secret123", publicKey: validPubKey() } });
   assert.equal(r.status, 200);
   t = r.data.token;
 });

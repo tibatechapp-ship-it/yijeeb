@@ -8,6 +8,7 @@
    التشغيل: node --test tests/device-keys.test.js
    ============================================================ */
 const test = require("node:test");
+const { validPubKey, validPubRaw } = require("./helpers/valid-key");
 const assert = require("node:assert");
 const { before, after } = require("node:test");
 const { spawn } = require("child_process");
@@ -79,7 +80,7 @@ async function unwrapDevice(wrapped, myPrivB64) {
   return new TextDecoder().decode(pt);
 }
 
-const IDENTITY = { publicKey: "X".repeat(88), privateKey: "Y".repeat(120) };
+const IDENTITY = { publicKey: validPubRaw(), privateKey: "Y".repeat(120) }; // المفتاح العام نقطة P-256 حقيقية — الخاص حمولة نقل معتمة فقط
 
 let DEV1, DEV2, tA1 = "", tA2 = "";
 
@@ -158,7 +159,7 @@ test("عدم مطابقة مفتاح المرسل المعلن لمفتاح جه
 
 test("جهاز مستخدم آخر لا يصلح مستقبلًا ولا مرسلًا", async () => {
   const rb = await api("/api/auth/register", {
-    body: { username: "dk_bob", password: "secret123", publicKey: "B".repeat(80),
+    body: { username: "dk_bob", password: "secret123", publicKey: validPubKey(),
       device: { id: "dev-bob-1", name: "BobPhone", platform: "Android", public_key: "C".repeat(88) } },
   });
   assert.equal(rb.status, 200);
@@ -218,7 +219,7 @@ test("دوران مفتاح الهوية يمسح كل التغليفات (بق�
   const up = await api("/api/auth/devices/key-wrap", { token: rb2.data.token, body: { deviceId: "dev-bob-2", fromDeviceId: "dev-bob-1", payload: pb } });
   assert.equal(up.status, 200);
   // دوران المفتاح يتطلب كلمة مرور — ثم يُمسح كل التغليفات
-  const rot = await api("/api/auth/update-public-key", { token: tB2, body: { publicKey: "N".repeat(80), oldPassword: "secret123" } });
+  const rot = await api("/api/auth/update-public-key", { token: tB2, body: { publicKey: validPubKey(), oldPassword: "secret123" } });
   assert.equal(rot.status, 200);
   // الجلسة انتهت برفع token_version — دخول جديد ثم جلب التغليفة = 404
   const re = await api("/api/auth/login", {

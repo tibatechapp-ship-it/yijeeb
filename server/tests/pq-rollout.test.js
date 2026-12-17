@@ -10,6 +10,7 @@
       الطرف + قبول key-wrap الهجين.
    ============================================================ */
 const { test, describe } = require("node:test");
+const { validPubKey } = require("./helpers/valid-key");
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const fs = require("fs");
@@ -182,7 +183,7 @@ describe("M3.3 — خادم حي: نشر مفتاح PQ وظهوره لدى ال�
   test("تسجيل بجهاز + نشر مفتاح PQ: صحيح يُقبل، تالف/مبتور يُرفض بتحقق صارم", async () => {
     const reg = await api("/api/auth/register", {
       method: "POST",
-      body: { username: "pq_owner_" + Date.now().toString(36), password: "secret123", publicKey: "A".repeat(80), device: { id: "pq-dev-1", name: "هاتف", platform: "Android", public_key: "D".repeat(120) } },
+      body: { username: "pq_owner_" + Date.now().toString(36), password: "secret123", publicKey: validPubKey(), device: { id: "pq-dev-1", name: "هاتف", platform: "Android", public_key: "D".repeat(120) } },
     });
     assert.equal(reg.status, 200);
     U = { token: reg.data.token, username: reg.data.user.username };
@@ -197,7 +198,7 @@ describe("M3.3 — خادم حي: نشر مفتاح PQ وظهوره لدى ال�
   });
 
   test("قائمة أجهزة الطرف تظهر pqk — والkey-wrap الهجين يقبلها الخادم", async () => {
-    const peer = await api("/api/auth/register", { method: "POST", body: { username: "pq_peer_" + Date.now().toString(36), password: "secret123", publicKey: "B".repeat(80) } });
+    const peer = await api("/api/auth/register", { method: "POST", body: { username: "pq_peer_" + Date.now().toString(36), password: "secret123", publicKey: validPubKey() } });
     const conv = await api("/api/conversations", { method: "POST", token: U.token, body: { type: "dm", members: [peer.data.user.username] } });
     const list = await api(`/api/conversations/${conv.data.id}/devices`, { token: peer.data.token });
     assert.equal(list.status, 200);

@@ -18,7 +18,7 @@
 const express = require("express");
 const crypto = require("crypto");
 const { stmts } = require("./db");
-const { deriveAddress } = require("./address");
+const { deriveAddress, isValidP256PublicKey } = require("./address");
 const metrics = require("./metrics");
 const {
   authRequired, createSession, signToken, publicUser, verifySecondFactor, USERNAME_RE, resolveDevice,
@@ -157,6 +157,8 @@ router.post("/google", async (req, res) => {
     if (typeof publicKey !== "string" || publicKey.length < 80) {
       return res.json({ needs_keys: true });
     }
+    // نفس قواعد /register: نقطة P-256 على المنحنى حصرًا
+    if (!isValidP256PublicKey(publicKey)) return res.status(400).json({ error: "invalid public key" });
     let address;
     try { address = deriveAddress(publicKey); } catch { return res.status(400).json({ error: "invalid public key" }); }
     if (stmts.findUserByAddress.get(address)) return res.status(409).json({ error: "public key already registered" });

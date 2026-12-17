@@ -1,6 +1,7 @@
 "use strict";
 /* اختبار تكاملي: قصص E2EE بجمهور مغلق (H-04 الجذري) — مفاتيح مغلّفة لكل مستلم */
 const test = require("node:test");
+const { validPubKey } = require("./helpers/valid-key");
 const assert = require("node:assert");
 const { before, after } = require("node:test");
 const { spawn } = require("child_process");
@@ -44,7 +45,7 @@ before(async () => {
   child.stderr.on("data", (d) => { logs += d; });
   await waitHealth();
   const mk = async (name) => {
-    const r = await api("/api/auth/register", { body: { username: name, password: "secret123", publicKey: name.toUpperCase().padEnd(80, "X") } });
+    const r = await api("/api/auth/register", { body: { username: name, password: "secret123", publicKey: validPubKey() } });
     assert.equal(r.status, 200);
     return { token: r.data.token, id: r.data.user.id };
   };

@@ -4,7 +4,7 @@ const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
 const { stmts } = require("./db");
 const metrics = require("./metrics");
-const { deriveAddress } = require("./address");
+const { deriveAddress, isValidP256PublicKey } = require("./address");
 const mfaGuard = require("./mfa-guard"); // جولة 2026-12 (R2-ث3): حصر محاولات 2FA لكل حساب
 
 const router = express.Router();
@@ -215,6 +215,8 @@ router.post("/register", async (req, res) => {
   if (!USERNAME_RE.test(u)) return res.status(400).json({ error: "bad username" });
   if (!validPassword(password)) return res.status(400).json({ error: "bad password" });
   if (typeof publicKey !== "string" || publicKey.length < 80) return res.status(400).json({ error: "public key required" });
+  // درس التحقق المستقل: المفتاح يجب أن يكون نقطة P-256 على المنحنى — لا هوية عشوائية
+  if (!isValidP256PublicKey(publicKey)) return res.status(400).json({ error: "invalid public key" });
   const loc = LOCALES.has(locale) ? locale : "ar";
 
   if (stmts.findUserByUsername.get(u)) return res.status(409).json({ error: "username taken" });
@@ -288,6 +290,7 @@ function setOnPublicKeyChanged(fn) { onPublicKeyChanged = fn; }
 router.post("/update-public-key", authRequired, async (req, res) => {
   const { publicKey, oldPassword } = req.body || {};
   if (typeof publicKey !== "string" || publicKey.length < 80) return res.status(400).json({ error: "invalid" });
+  if (!isValidP256PublicKey(publicKey)) return res.status(400).json({ error: "invalid public key" });
   // إصلاح N-04 (مراجعة v2.0): تبديل هوية E2EE قرار حسّاس — يتطلب تأكيد كلمة المرور
   // ورفع token_version (يُبطِل كل الجلسات الأخرى فورًا) لمنع الانحراف الصامت برمز مسروق
   if (typeof oldPassword !== "string" || !oldPassword) return res.status(400).json({ error: "password confirmation required" });

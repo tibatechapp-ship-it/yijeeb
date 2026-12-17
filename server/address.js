@@ -33,4 +33,37 @@ function normalizeAddress(input) {
   return ADDRESS_RE.test(s) ? s : null;
 }
 
-module.exports = { deriveAddress, normalizeAddress, ADDRESS_RE };
+// ===== تحقق المفتاح العام هو نقطة P-256 سليمة (درس التحقق المستقل 2026-12-17) =====
+// كان الاكتفاء بطول ≥26 بايت: أي نص عشوائي يصير "هوية" لا يمكن لأي طرف اشتقاق
+// ECDH معها. القاعدة الرياضية كاملة: نقطة غير مضغوطة 0x04‖X‖Y مع X,Y داخل الحقل
+// و y² ≡ x³ − 3x + b (mod p) — بمقارنة BigInt بلا اعتماديات.
+const P256_P = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFFn;
+const P256_B = 0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604Bn;
+function onCurveP256(xBuf, yBuf) {
+  const x = BigInt("0x" + Buffer.from(xBuf).toString("hex"));
+  const y = BigInt("0x" + Buffer.from(yBuf).toString("hex"));
+  if (x <= 0n || x >= P256_P || y <= 0n || y >= P256_P) return false;
+  const lhs = (y * y) % P256_P;
+  const rhs = ((x * x % P256_P) * x + P256_P - 3n * x + P256_B) % P256_P;
+  return lhs === rhs;
+}
+function isValidP256PublicKey(publicKeyB64) {
+  if (typeof publicKeyB64 !== "string" || !publicKeyB64.length) return false;
+  let raw;
+  try { raw = Buffer.from(publicKeyB64, "base64"); } catch { return false; }
+  // الشكل الوحيد الذي ينتجه العميل (WebCrypto exportKey "raw"): 65 بايت 0x04‖X‖Y
+  if (raw.length === 65 && raw[0] === 0x04) return onCurveP256(raw.subarray(1, 33), raw.subarray(33, 65));
+  // توافق قديم: SPKI DER — الشكل يُفك والمنحنى P-256 ويُستخرج النقطة للتحقق نفسه
+  try {
+    if (raw.length > 26 && raw[0] === 0x30) {
+      const k = require("crypto").createPublicKey({ key: raw, format: "der", type: "spki" });
+      if (k.asymmetricKeyType !== "ec") return false;
+      const jwk = k.export({ format: "jwk" });
+      if (jwk.crv !== "P-256") return false;
+      return onCurveP256(Buffer.from(jwk.x, "base64url"), Buffer.from(jwk.y, "base64url"));
+    }
+  } catch { return false; }
+  return false;
+}
+
+module.exports = { deriveAddress, normalizeAddress, isValidP256PublicKey, ADDRESS_RE };

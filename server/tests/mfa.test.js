@@ -6,6 +6,7 @@
    إبطال الجلسات عند التفعيل، وإلغاء 2FA يتطلب كلمة مرور + عامل ثانٍ.
    ============================================================ */
 const test = require("node:test");
+const { validPubKey } = require("./helpers/valid-key");
 const assert = require("node:assert");
 const { before, after } = require("node:test");
 const { spawn } = require("child_process");
@@ -109,7 +110,7 @@ before(async () => {
 });
 
 test("التسجيل ثم إعداد 2FA: سر + رابط otpauth مرمّز", async () => {
-  const reg = await api("/api/auth/register", { body: { username: "mfa_user", password: PW, publicKey: "M".repeat(80), locale: "ar" } });
+  const reg = await api("/api/auth/register", { body: { username: "mfa_user", password: PW, publicKey: validPubKey(), locale: "ar" } });
   assert.equal(reg.status, 200, JSON.stringify(reg.data));
   assert.equal(reg.data.user.totp_enabled, false);
   token = reg.data.token;

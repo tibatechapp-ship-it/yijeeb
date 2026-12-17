@@ -366,6 +366,20 @@ const MIGRATIONS = [
       db.exec("CREATE INDEX IF NOT EXISTS idx_msg_eph ON messages(ephemeral_ttl) WHERE ephemeral_ttl > 0");
     },
   },
+  {
+    v: 5,
+    // جولة التحقق المستقل (2026-12-17): getGroupKey/keyVersionsForUser كانا يجلبان
+    // مفتاح المغلِّف العام من users.public_key الحالي — فتدوير هوية المغلِّف
+    // (update-public-key) يجعل فك كل الأغلفة القديمة فاشلًا (ECDH بمفتاح جديد).
+    // العلاج: لقطة wrapper_pubkey وقت اللف في الجدولين (group_keys + الإصدار
+    // append-only)، وترحيل يملؤها للموجود من المفتاح الحالي (أفضل تقدير متاح).
+    up(db) {
+      db.exec("ALTER TABLE group_keys ADD COLUMN wrapper_pubkey TEXT");
+      db.exec("ALTER TABLE group_key_versions ADD COLUMN wrapper_pubkey TEXT");
+      db.exec("UPDATE group_keys SET wrapper_pubkey = (SELECT public_key FROM users WHERE users.id = group_keys.wrapped_by) WHERE wrapper_pubkey IS NULL");
+      db.exec("UPDATE group_key_versions SET wrapper_pubkey = (SELECT public_key FROM users WHERE users.id = group_key_versions.wrapped_by) WHERE wrapper_pubkey IS NULL");
+    },
+  },
 ];
 
 function runMigrations() {
@@ -538,6 +552,7 @@ const stmts = {
     SELECT c.id, c.type, c.name, c.owner_id AS ownerId, c.created_at AS createdAt, c.current_key_version AS keyVersion,
            (SELECT COUNT(*) FROM conversation_members WHERE conversation_id = c.id) AS members,
            (SELECT MAX(time) FROM messages WHERE conversation_id = c.id) AS lastTime,
+           (SELECT MAX(id) FROM messages WHERE conversation_id = c.id) AS lastMsgId,
            (SELECT COUNT(*) FROM messages m
              WHERE m.conversation_id = c.id AND m.id > cm.last_read_id AND m.sender_id != cm.user_id) AS unread,
            (SELECT u2.id FROM conversation_members cm2 JOIN users u2 ON u2.id = cm2.user_id
@@ -552,7 +567,10 @@ const stmts = {
              WHERE rt.conversation_id = c.id AND rt.user_id = cm.user_id LIMIT 1) AS token
     FROM conversations c
     JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = ?
-    ORDER BY COALESCE(lastTime, c.created_at) DESC
+    -- الترتيب برقم آخر رسالة (متزايد حتميًا) لا بالطابع المضبّب ±5 أيام —
+    -- كان الترتيب يتقلب عند كل تحديث بسبب الإزاحة العشوائية؛ والمحادثات
+    -- بلا رسائل تأتي أخيرًا مرتبة بأقدم إنشاء.
+    ORDER BY COALESCE(lastMsgId, 0) DESC, c.created_at DESC
   `),
   membersOf: db.prepare(`
     SELECT u.id, u.username, u.public_key, u.address, cm.role, cm.joined_at
@@ -560,29 +578,31 @@ const stmts = {
     WHERE cm.conversation_id = ? ORDER BY cm.joined_at ASC
   `),
   upsertGroupKey: db.prepare(`
-    INSERT INTO group_keys (conversation_id, user_id, wrapped_by, wrapped_key, iv, key_version, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO group_keys (conversation_id, user_id, wrapped_by, wrapped_key, iv, wrapper_pubkey, key_version, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(conversation_id, user_id) DO UPDATE SET
       wrapped_by = excluded.wrapped_by,
       wrapped_key = excluded.wrapped_key,
       iv = excluded.iv,
+      wrapper_pubkey = excluded.wrapper_pubkey,
       key_version = excluded.key_version,
       updated_at = excluded.updated_at
   `),
   getGroupKey: db.prepare(`
-    SELECT gk.wrapped_key, gk.iv, gk.wrapped_by, gk.key_version, u.public_key AS owner_public_key
-    FROM group_keys gk JOIN users u ON u.id = gk.wrapped_by
+    SELECT gk.wrapped_key, gk.iv, gk.wrapped_by, gk.key_version,
+           gk.wrapper_pubkey AS owner_public_key
+    FROM group_keys gk
     WHERE gk.conversation_id = ? AND gk.user_id = ?
   `),
   // درس المراجعة 2026-12-16: إصدارات المفاتيح append-only — لا تعديل ولا حذف إلا بموت المحادثة
   insertKeyVersion: db.prepare(`
-    INSERT OR IGNORE INTO group_key_versions (conversation_id, user_id, wrapped_by, wrapped_key, iv, key_version, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT OR IGNORE INTO group_key_versions (conversation_id, user_id, wrapped_by, wrapped_key, iv, wrapper_pubkey, key_version, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `),
   keyVersionsForUser: db.prepare(`
     SELECT v.key_version AS keyVersion, v.wrapped_key, v.iv, v.wrapped_by AS wrappedBy,
-           u.public_key AS owner_public_key
-    FROM group_key_versions v JOIN users u ON u.id = v.wrapped_by
+           v.wrapper_pubkey AS owner_public_key
+    FROM group_key_versions v
     WHERE v.conversation_id = ? AND v.user_id = ? AND v.key_version > ?
     ORDER BY v.key_version ASC LIMIT 100
   `),
@@ -805,7 +825,8 @@ stmts.upsertGroupKey = { run: (cid, uid, by, wk, iv, ...rest) => _upsertGroupKey
 const _getGroupKey = stmts.getGroupKey;
 stmts.getGroupKey = { get: (cid, uid) => encRow(_getGroupKey.get(cid, uid), ["wrapped_key", "iv"]) };
 const _insertKeyVersion = stmts.insertKeyVersion;
-stmts.insertKeyVersion = { run: (cid, uid, by, wk, iv, v, ts) => _insertKeyVersion.run(cid, uid, by, atRest.enc(wk), atRest.enc(iv), v, ts) };
+// variadic — اللقطة الجديدة (wrapper_pubkey) تمر عبر rest ولا تُسقط بصمت
+stmts.insertKeyVersion = { run: (cid, uid, by, wk, iv, ...rest) => _insertKeyVersion.run(cid, uid, by, atRest.enc(wk), atRest.enc(iv), ...rest) };
 const _keyVersionsForUser = stmts.keyVersionsForUser;
 stmts.keyVersionsForUser = { all: (cid, uid, since) => (_keyVersionsForUser.all(cid, uid, since) || []).map((r) => encRow(r, ["wrapped_key", "iv"])) };
 const _setTotpSecret = stmts.setTotpSecret;

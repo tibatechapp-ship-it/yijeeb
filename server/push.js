@@ -47,10 +47,49 @@ function init() {
 
 function vapidPublicKey() { return VAPID_PUBLIC; }
 
+// ===== درس التحقق المستقل (2026-12-17): التحقق من وجهة الاشتراك قبل تخزينها/إرسالها =====
+// الخادم يرسل POST إلى `subscription.endpoint` الذي يتحكم به المستخدم — بلا تحقق
+// كان يمكن توجيه الخادم نحو عناوين داخلية (SSRF: localhost/169.254/شبكات خاصة).
+// القاعدة: https حصرًا، بلا بيانات دخول في العنوان، وبلا IP حرفي (v4 خاص/محلي أو
+// v6 محلي) ولا أسماء loopback — بوابات الدفع الحقيقية وذاتية الاستضافة دومًا نطاقات
+// عامة، فالرفض هنا لا يكسر أي استخدام مشروع. DNS-rebinding متبقٍ موثق (يتطلب
+// تثبيت DNS عند الإرسال — خارطة لاحقة).
+const PUSH_ENDPOINT_MAX_LEN = 2048;
+const PRIVATE_V4 = (a, b) =>
+  a === 0 || a === 10 || a === 127 ||
+  (a === 169 && b === 254) ||            // link-local (يشمل 169.254.169.254 — بيانات السحابة)
+  (a === 172 && b >= 16 && b <= 31) ||
+  (a === 192 && b === 168) || a >= 224;  // multicast/reserved
+function validatePushEndpoint(raw) {
+  if (typeof raw !== "string" || !raw || raw.length > PUSH_ENDPOINT_MAX_LEN) return false;
+  let u;
+  try { u = new URL(raw); } catch { return false; }
+  if (u.protocol !== "https:") return false;
+  if (u.username || u.password) return false;
+  const host = u.hostname.toLowerCase().replace(/\.$/, "");
+  if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) return false;
+  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const oct = v4.slice(1).map(Number);
+    if (oct.some((x) => x > 255)) return false;
+    if (PRIVATE_V4(oct[0], oct[1])) return false;
+    return true; // IP عام حرفي — مسموح نظريًا لكنه غير موجود عمليًا في بوابات الدفع
+  }
+  if (host.includes(":")) {
+    // IPv6 حرفي — يُرفض إن كان محليًا/خاصًا؛ loopback/link-local/unique-local
+    const h = host.replace(/^\[|\]$/g, "");
+    if (/^f[cd]/.test(h) || /^(0*|::1)$/.test(h) || /^fe[89ab]/.test(h)) return false;
+    return true;
+  }
+  return host.includes("."); // اسم نطاق مشروع
+}
+
 function registerSubscription(userId, subscription) {
   const now = Date.now();
   const json = JSON.stringify(subscription);
   if (json.length > 8000) return false; // حد الحجم — منع تخزين سلاسل ضخمة
+  // SSRF: الوجهة يجب أن تكون نطاق دفع مشروع قبل التخزين
+  if (!validatePushEndpoint(subscription && subscription.endpoint)) return false;
   stmts.upsertDeviceToken.run(json, userId, "web", now, now);
   return true;
 }
@@ -68,6 +107,11 @@ async function sendToUser(userId, { title, body, data = {} }) {
   for (const r of rows) {
     let sub;
     try { sub = JSON.parse(r.token); } catch { continue; }
+    // دفاع عمق: الوجهة تُعاد مراجعتها عند الإرسال (صف قديم مخزّن قبل التفعيل)
+    if (!validatePushEndpoint(sub && sub.endpoint)) {
+      try { stmts.deleteDeviceToken.run(r.token); } catch {}
+      continue;
+    }
     try {
       await webpush.sendNotification(sub, JSON.stringify({ title, body, data }));
     } catch (e) {
@@ -126,6 +170,6 @@ function _resetBatchState() { // للاختبارات
 }
 
 module.exports = {
-  init, vapidPublicKey, registerSubscription, unregisterSubscription, sendToUser, queueBatched, _resetBatchState,
+  init, vapidPublicKey, registerSubscription, unregisterSubscription, sendToUser, queueBatched, _resetBatchState, validatePushEndpoint,
   get ready() { return ready; },
 };
