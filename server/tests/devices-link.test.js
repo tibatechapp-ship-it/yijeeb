@@ -112,14 +112,14 @@ test("الربط الكامل: start → claim → poll، والطرفان يش�
   assert.equal(p.data.pubB, kpB.publicKey);
   assert.equal(p.data.pubA, kpA.publicKey);
 
-  // 6) الإثبات المتبادل: الرقم الأمني و3 الكلمات متطابقان على الجهازين،
+  // 6) الإثبات المتبادل: الرقم الأمني و5 الكلمات متطابقان على الجهازين (YJ-08: 40 بت),
   //    وبتّات ECDH الخام متطابقة — أي استبدال مفتاح كان سيكشفه الفرق فورًا.
   const [numA, numB] = [await C.safetyNumber(kpA.publicKey, kpB.publicKey), await C.safetyNumber(kpA.publicKey, kpB.publicKey)];
   const wordsA = await C.safetyWords(kpA.publicKey, kpB.publicKey);
   const wordsB = await C.safetyWords(kpB.publicKey, kpA.publicKey);
   assert.equal(numA, numB);
   assert.deepEqual(wordsA, wordsB);
-  assert.equal(wordsA.length, 3);
+  assert.equal(wordsA.length, 5);
   const [bitsA, bitsB] = [await C.deriveSharedBits(kpA.privateKey, kpB.publicKey), await C.deriveSharedBits(kpB.privateKey, kpA.publicKey)];
   assert.equal(bitsA, bitsB, "ECDH متطابق بين الطرفين — الخادم أعمى عنه");
 });

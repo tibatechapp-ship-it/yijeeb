@@ -288,9 +288,10 @@
     return sha256Hex("yijeeb-safety-v1|" + x + "|" + y);
   }
 
-  // التقنية 3: رمز الأمان بـ 3 كلمات — تمثيل بشري لنفس بصمة safetyNumber،
+  // التقنية 3: رمز الأمان بـ 5 كلمات — تمثيل بشري لنفس بصمة safetyNumber،
   // فالطرفان يريان نفس الكلمات ويقارنهما بصريًا لكشف MITM. تُشتق من البصمة
-  // نفسها (6 بايتات → 3 فهارس 16-بت على قائمة 256 كلمة عربية فريدة).
+  // نفسها (10 بايتات → 5 فهارس 16-بت على قائمة 256 كلمة عربية فريدة).
+  // YJ-08: 5 كلمات × 8 بت = 40 بت إنتروبيا (كانت 3 كلمات = 24 بت) — رفع كلفة التخمين العنيف للرمز
   async function safetyWords(myPublicKey, peerPublicKey, wordList) {
     const list = wordList
       || (typeof window !== "undefined" && window.YijWords)
@@ -299,7 +300,7 @@
     const fp = await safetyNumber(myPublicKey, peerPublicKey);
     if (!fp) throw new Error("المفتاحان مطلوبان لرمز الأمان");
     const words = [];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 5; i++) {
       const byteHi = parseInt(fp.slice(i * 4, i * 4 + 2), 16);
       const byteLo = parseInt(fp.slice(i * 4 + 2, i * 4 + 4), 16);
       words.push(list[((byteHi << 8) | byteLo) % list.length]);
