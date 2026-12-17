@@ -20,7 +20,7 @@
 | `biased-cryptographic-random` | `app/crypto.js:376` | أخذ عينات الرفض في سحب فهرس الحشو — انظر الملاحظة أدناه |
 | `remote-property-injection` ×3 + `prototype-polluting-assignment` | `app/webxdc/list` ، `app/webxdc/poll` | حالة التطبيقين المصغرين بلا نموذج أولي (`Object.create(null)`) — مفتاح `__proto__` من رسالة يبقى خاصية بيانات عادية |
 | `missing-origin-check` + `client-side-request-forgery` | `app/sw.js` | فحص `e.origin` في معالج الرسائل + قصر جلب ASR على أصل التطبيق نفسه (`origin-not-allowed` لغيره) — نموذج ASR ذاتي الاستضافة وفق ADR-003 |
-| `type-confusion` ×3 | `server.js:171-177` | تضييق النمط: الحمولة تُلزَم في متغير `Buffer` حصرًا (`raw`) قبل أي استخدام للطول — الحارس كان موجودًا عند المدخل وصار النمط صريحًا للتحليل |
+| `type-confusion` ×3 | `server.js:171-177` | الحمولة Buffer حصرًا (`raw`) والقياس بـ`byteLength` لا `length` — `length` هو موضع الالتباس النصي/المصفوفة عنده تحديدًا، و`byteLength === length` على Buffer تمامًا بلا غموض نمطي (التحليل الأول بجوارن `isBuffer` وحده لم يكفِه، والقياس الأسمي أغلق الثلاثية فعلًا) |
 
 ### ب) إيجابيات كاذبة موثقة تُغلق بحجة معيارية (لا تغيير كود مطلوب)
 

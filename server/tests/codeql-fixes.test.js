@@ -31,8 +31,11 @@ test.before(async () => {
 
 test("YJ-15: مفتاح VAPID بصلاحية 0600 فور الكتابة وبلا ملف .tmp متبقٍ", () => {
   const keyFile = path.join(TMP, "vapid.json");
-  assert.ok(fs.existsSync(keyFile), "ملف المفاتيح موجود");
-  const st = fs.statSync(keyFile);
+  // قراءة الحالة بنفس الاستدعاء (statSync فقط) — بلا نمط existsSync ثم قراءة
+  // (سباق ملفات رصده CodeQL على هذا الاختبار ذاته — نمط يجب ألا يتكرر حتى هنا)
+  let st = null;
+  try { st = fs.statSync(keyFile); } catch { /* غائب */ }
+  assert.ok(st, "ملف المفاتيح موجود");
   assert.equal(st.mode & 0o777, 0o600, "الصلاحية 0600 من اللحظة الأولى — لا نافذة قراءة عالمية");
   assert.equal(fs.existsSync(keyFile + ".tmp"), false, "لا مخلفات tmp — الكتابة أعادت التسمية");
   const keys = JSON.parse(fs.readFileSync(keyFile, "utf8"));

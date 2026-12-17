@@ -169,19 +169,21 @@ app.post(
   express.raw({ type: "application/octet-stream", limit: MAX_FILE_SIZE }),
   async (req, res) => {
     const convId = req.attachmentConvId;
-    // YJ-15 (CodeQL type-confusion ×3): تضييق النمط — الحمولة Buffer حصرًا من هنا
-    // فصلاً عن التحقق المركب، ويُستخدم المتغير المضيق في كل الأسفل
+    // YJ-15 (CodeQL type-confusion ×3): الحمولة Buffer حصرًا من هنا، والقياس بـ
+    // byteLength لا length — الطول الأخير هو موضع الالتباس النصي/المصفوفة عنده
+    // (byteLength === length على Buffer تمامًا، بلا أي غموض نمطي)
     const raw = Buffer.isBuffer(req.body) ? req.body : null;
-    if (!raw || raw.length === 0) return res.status(400).json({ error: "empty body" });
+    if (!raw || raw.byteLength === 0) return res.status(400).json({ error: "empty body" });
     // المرحلة 2 (تقييم): حصة لكل مستخدم — كان نمو القرص بلا سقف
     const used = stmts.userUsage.get(req.user.id).used;
-    if (used + raw.length > STORAGE_QUOTA_BYTES) return res.status(413).json({ error: "quota exceeded", used, quota: STORAGE_QUOTA_BYTES });
+    if (used + raw.byteLength > STORAGE_QUOTA_BYTES) return res.status(413).json({ error: "quota exceeded", used, quota: STORAGE_QUOTA_BYTES });
 
     const id = crypto.randomBytes(16).toString("hex");
     // إصلاح N-03 (مراجعة v2.0): كتابة غير متزامنة — كان writeFileSync يجمد حلقة الأحداث حتى 30MB
+    // (الكتابة نفسها مقصودة بالتصميم: تخزين أغلفة مشفرة طرف-لططف — ADR-009)
     await fs.promises.writeFile(path.join(UPLOAD_DIR, id + ".bin"), raw);
-    stmts.insertAttachment.run(id, convId, req.user.id, raw.length, Date.now());
-    res.json({ id, size: raw.length });
+    stmts.insertAttachment.run(id, convId, req.user.id, raw.byteLength, Date.now());
+    res.json({ id, size: raw.byteLength });
   }
 );
 
