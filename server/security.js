@@ -78,6 +78,15 @@ const uploadLimiter = rateLimit({
   standardHeaders: true, legacyHeaders: false,
 });
 
+// YJ-11 (ADR-008): حد مخصص لتحديث الجلسة — المسار الأكثر تكرارًا (كل ≈10 دقائق لكل جهاز
+// نشط). حد الدخول الصارم يضرب الأجهزة المشروعة خلف IP مشترك؛ الرمز يدوّر مرة واحدة
+// والإساءة تُكشف بالدوران (كشف إعادة الاستخدام) لا بالعدّ. 600/15د لكل IP.
+const refreshLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, max: 600,
+  message: { error: "rate limit" },
+  standardHeaders: true, legacyHeaders: false,
+});
+
 function requireJson(req, res, next) {
   if (["POST", "PUT", "PATCH"].includes(req.method) &&
       !req.is("application/json") &&
@@ -119,4 +128,4 @@ function validMessageWire(p) {
   return true;
 }
 
-module.exports = { securityHeaders, authLimiter, apiLimiter, uploadLimiter, requireJson, errorHandler, validMessageWire, WIRE_CIPHER_MAX };
+module.exports = { securityHeaders, authLimiter, apiLimiter, uploadLimiter, refreshLimiter, requireJson, errorHandler, validMessageWire, WIRE_CIPHER_MAX };

@@ -10,7 +10,25 @@ const mfaGuard = require("./mfa-guard"); // جولة 2026-12 (R2-ث3): حصر م
 const router = express.Router();
 
 const JWT_SECRET = process.env.JWT_SECRET || "dev-only-insecure-change-me";
-const JWT_EXPIRES = "30d";
+// YJ-11 (ADR-008): توكن وصول قصير (15 دقيقة افتراضيًا) — النافذة المكشوفة عند
+// سرقة رمز وصول تُقاس بالدقائق لا بالأيام، والاستمرارية تُدار برمز تحديث دوّار.
+// الرموز القديمة (30 يومًا) الصادرة قبل الجولة تبقى صالحة حتى انتهائها الطبيعي
+// (تحقق HS256 نفسه) — ترحيل رحيم بلا إجبار خروج جماعي.
+const ACCESS_TOKEN_TTL = (() => {
+  const v = String(process.env.ACCESS_TOKEN_TTL || "15m").trim();
+  return /^\d+(s|m|h|d)$/.test(v) ? v : "15m";
+})();
+// رمز التحديث: عائلة لكل دخول، مهلة مطلقة 30 يومًا (الدوران لا يمددها)،
+// وسماحية سباق قصيرة تمنع تدمير تبويبين متبادلين يشاركان نفس التخزين.
+const REFRESH_TTL_MS = (() => {
+  const n = Number(process.env.REFRESH_TTL_MS);
+  return Number.isFinite(n) && n >= 60_000 && n <= 90 * 24 * 3600_000 ? n : 30 * 24 * 3600_000;
+})();
+const REFRESH_GRACE_MS = (() => {
+  const n = Number(process.env.REFRESH_GRACE_MS);
+  return Number.isFinite(n) && n >= 0 && n <= 30_000 ? n : 5_000;
+})();
+const REFRESH_RAW_RE = /^[A-Za-z0-9_-]{20,200}$/;
 
 if (!process.env.JWT_SECRET) {
   if (process.env.NODE_ENV === "production") {
@@ -130,6 +148,7 @@ function evictOldestDeviceIfFull(userId, now) {
     if (!oldest) return;
     stmts.revokeDevice.run(now, oldest.id, userId);
     stmts.deleteSessionsForDevice.run(userId, oldest.id);
+    stmts.deleteRefreshTokensForDevice.run(userId, oldest.id); // YJ-11: الإزاحة تلغي عائلات الجهاز المُزاح
     stmts.deleteDeviceKeyWrap.run(userId, oldest.id);
     logDeviceEvent(userId, oldest.id, "revoked"); // إزاحة تلقائية بحد السقف
     metrics.inc("device_revocations");
@@ -162,12 +181,37 @@ function signToken(user, jti = null) {
   // إضافة jti (P0-2): كل دخول جلسة قابلة للإبطال على حدة
   const payload = { sub: user.id, username: user.username, tv: user.token_version || 0 };
   if (jti) payload.jti = jti;
-  return jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES });
+  return jwt.sign(payload, JWT_SECRET, { expiresIn: ACCESS_TOKEN_TTL });
 }
 function verifyToken(token) {
   // جولة 2026-12 (R2-ث2): قائمة خوارزميات صريحة (RFC 8725 §3.1) — توقيعنا HS256 دائمًا،
   // فلا تُقبل رموز بـ alg=none أو RS256 مزيّفة حتى لو ألفت المكتبة بأمانة
   try { return jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] }); } catch { return null; }
+}
+// YJ-11: تمييز «انتهى الصلاحية» من «مرفوض» — العميل يُجدد بصمت على الأول فقط
+function verifyAccessToken(token) {
+  try { return { p: jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] }) }; }
+  catch (e) { return { p: null, expired: !!(e && e.name === "TokenExpiredError") }; }
+}
+
+/* ================== رموز التحديث (YJ-11 / ADR-008) ================== */
+// الرمز الخام عشوائي 256 بت يُعاد للعميل مرة واحدة — الخادم يخزن التجزئة حصرًا
+// (تسريب القاعدة لا يسلّم رموزًا صالحة)، كما فعلنا مع رموز الاسترداد.
+function hashToken(raw) { return crypto.createHash("sha256").update(String(raw)).digest("hex"); }
+function issueRefreshToken(userId, jti, tv, opts = {}) {
+  const raw = crypto.randomBytes(32).toString("base64url");
+  const now = Date.now();
+  stmts.insertRefreshToken.run(
+    hashToken(raw), userId, opts.familyId || crypto.randomUUID(), jti,
+    tv || 0, opts.deviceId || null, now, opts.expiresAt || now + REFRESH_TTL_MS
+  );
+  return raw;
+}
+// إصدار الزوج كاملًا (وصول + تحديث) لكل مواقع الدخول: تسجيل/دخول/جوجل —
+// عائلة واحدة لكل جلسة، والرمز الخام يخرج من الخادم مرة واحدة فقط.
+function issueSessionTokens(user, jti, deviceId = null) {
+  const refresh = issueRefreshToken(user.id, jti, user.token_version, { deviceId });
+  return { token: signToken(user, jti), refresh };
 }
 // الجلسات القديمة (قبل إضافة jti) تبقى صالحة حتى انتهاء صلاحيتها أو رفع token_version
 function sessionValid(p, user) {
@@ -185,8 +229,9 @@ function authRequired(req, res, next) {
   const h = req.headers.authorization || "";
   const t = h.startsWith("Bearer ") ? h.slice(7) : null;
   if (!t) { metrics.inc("auth_failures"); return res.status(401).json({ error: "unauthorized" }); }
-  const p = verifyToken(t);
-  if (!p) { metrics.inc("auth_failures"); return res.status(401).json({ error: "unauthorized" }); }
+  // YJ-11: انتهاء الصلاحية يُميّز بcode — العميل يُجدد بصمت مرّة واحدة ويعيد الطلب
+  const { p, expired } = verifyAccessToken(t);
+  if (!p) { metrics.inc("auth_failures"); return res.status(401).json(expired ? { error: "unauthorized", code: "token_expired" } : { error: "unauthorized" }); }
   const user = stmts.findUserById.get(p.sub);
   if (!user) { metrics.inc("auth_failures"); return res.status(401).json({ error: "unauthorized" }); }
   // إصلاح H-05: رمز بإصدار أقدم من الحالي (بعد تغيير كلمة المرور) مرفوض
@@ -237,7 +282,7 @@ router.post("/register", async (req, res) => {
   const user = stmts.findUserById.get(info.lastInsertRowid);
   const deviceId = resolveDevice(user.id, req.body);
   const jti = createSession(user.id, req, deviceId);
-  res.json({ token: signToken(user, jti), user: publicUser(user) });
+  res.json({ ...issueSessionTokens(user, jti, deviceId), user: publicUser(user) });
 });
 
 router.post("/login", async (req, res) => {
@@ -264,8 +309,64 @@ router.post("/login", async (req, res) => {
     }
     mfaGuard.reset(row.id);
   }
-  const jti = createSession(row.id, req, resolveDevice(row.id, req.body));
-  res.json({ token: signToken(user, jti), user });
+  const deviceId = resolveDevice(row.id, req.body);
+  const jti = createSession(row.id, req, deviceId);
+  // YJ-11: الزوج كاملًا — وصول قصير + تحديث دوّار بنفس جلستِ الـjti
+  res.json({ ...issueSessionTokens(user, jti, deviceId), user });
+});
+
+/* ================== تحديث الجلسة (YJ-11 / ADR-008) ==================
+   الرمز الخام يُستخدم مرة واحدة: كل تحديث ناجح يدوّر الرمز (القديم يُعلّم
+   used_at وجديد يخرج بنفس العائلة والمهلة المطلقة). عودة رمز مدوّر بعد
+   سماحية السباق = إساءة ⇒ إبطال العائلة كلها وجلستها — هذا هو كشف
+   إعادة الاستخدام الذي يجعل سرقة رمز تحديث مكشوفة ذاتيًا بدل صامتة. */
+router.post("/refresh", async (req, res) => {
+  const raw = String((req.body || {}).refresh || "");
+  if (!REFRESH_RAW_RE.test(raw)) { metrics.inc("refresh_rejects"); return res.status(401).json({ error: "unauthorized" }); }
+  const now = Date.now();
+  stmts.sweepRefreshTokens.run(now); // إبقاء الجدول محدودًا (مهلة مطلقة تُميت الصفوف)
+  let row = stmts.getRefreshToken.get(hashToken(raw));
+  if (!row) { metrics.inc("refresh_rejects"); return res.status(401).json({ error: "unauthorized" }); }
+  if (row.revoked_at) { metrics.inc("refresh_rejects"); return res.status(401).json({ error: "unauthorized" }); }
+  // الحجز الذري للدوران: طلب واحد يفوز بتعليم used_at — الخاسر يعيد القراءة
+  const claimed = row.used_at == null ? stmts.markRefreshUsed.run(now, row.id).changes === 1 : false;
+  if (!claimed && row.used_at != null) {
+    if (now - row.used_at <= REFRESH_GRACE_MS) {
+      // سماحية السباق (ADR-008 §4): تبويبان يشاركان التخزين قد يدعان بالتزامن —
+      // كلاهما يكمل بعائلة حية بدل تدمير متبادل. الحد المعلن: سباقٌ لحظي مع
+      // دوران شرعي (اختراق متزامن للجلسة نفسها) قد يحصد زوجًا حيًا؛ السرقة
+      // الكلاسيكية تقع بعد السماحية فتُكتشف وتُبطل الجلسة فورًا.
+      metrics.inc("refresh_grace_hits");
+    } else {
+      // كشف إعادة الاستخدام: رمز مدوّر قديم عاد للتداول بعد السماحية
+      metrics.inc("refresh_reuse_detected");
+      stmts.revokeRefreshFamily.run(now, row.family_id, row.user_id);
+      if (row.session_id) stmts.revokeSessionById.run(now, row.session_id);
+      return res.status(401).json({ error: "unauthorized" });
+    }
+  }
+  const user = stmts.findUserById.get(row.user_id);
+  if (!user) { metrics.inc("refresh_rejects"); return res.status(401).json({ error: "unauthorized" }); }
+  // الإصدار المختوم: رفع token_version (تغيير كلمة/هوية/2FA/حذف) يقتل العائلة حتى لو فات موقع الاستدعاء
+  if ((row.tv || 0) !== (user.token_version || 0)) {
+    metrics.inc("refresh_rejects");
+    stmts.revokeRefreshFamily.run(now, row.family_id, row.user_id);
+    return res.status(401).json({ error: "unauthorized" });
+  }
+  // الجلسة الأم هيبة الرمز: مُبطلة من أي مكان ⇒ العائلة تموت معها
+  const sess = row.session_id ? stmts.getSession.get(row.session_id) : null;
+  if (!sess || sess.revoked_at || sess.user_id !== user.id) {
+    metrics.inc("refresh_rejects");
+    stmts.revokeRefreshFamily.run(now, row.family_id, row.user_id);
+    return res.status(401).json({ error: "unauthorized" });
+  }
+  if (row.expires_at <= now) { metrics.inc("refresh_rejects"); return res.status(401).json({ error: "unauthorized" }); }
+  const fresh = issueRefreshToken(user.id, row.session_id, user.token_version, {
+    familyId: row.family_id, expiresAt: row.expires_at, deviceId: row.device_id,
+  });
+  stmts.touchSession.run(now, row.session_id);
+  metrics.inc("refresh_rotations");
+  res.json({ token: signToken(user, row.session_id), refresh: fresh, user: publicUser(user) });
 });
 
 router.get("/me", authRequired, (req, res) => res.json({ user: publicUser(req.user) }));
@@ -305,6 +406,7 @@ router.post("/update-public-key", authRequired, async (req, res) => {
   stmts.updatePublicKey.run(publicKey, address, req.user.id);
   stmts.bumpTokenVersion.run(req.user.id);
   stmts.deleteSessionsForUser.run(req.user.id);
+  stmts.deleteRefreshTokensForUser.run(req.user.id); // YJ-11: عائلات التحديث تموت مع الإصدار
   // WS-3.2b: هوية جديدة = كل تغليفات الأجهزة القديمة تغلّف مفتاحًا ملغى — تُحذف
   // وسيعيد كل جهاز يملك الهوية الجديدة تغليفها عند أول مزامنة
   stmts.deleteDeviceKeyWrapsForUser.run(req.user.id);
@@ -322,6 +424,7 @@ router.post("/change-password", authRequired, async (req, res) => {
   stmts.updatePassword.run(await bcrypt.hash(newPassword, 12), req.user.id); // YJ-14
   stmts.bumpTokenVersion.run(req.user.id);
   stmts.deleteSessionsForUser.run(req.user.id);
+  stmts.deleteRefreshTokensForUser.run(req.user.id); // YJ-11: عائلات التحديث تموت مع الإصدار
   // إصلاح H-05: إبطال كل الجلسات القديمة فورًا — يتضمن الرمز الحالي نفسه
   res.json({ ok: true, relogin: true });
 });
@@ -344,6 +447,7 @@ router.delete("/sessions/:id", authRequired, (req, res) => {
   const id = String(req.params.id || "");
   const r = stmts.revokeSession.run(Date.now(), id, req.user.id);
   if (!r.changes) return res.status(404).json({ error: "session not found" });
+  stmts.deleteRefreshTokensForSession.run(id); // YJ-11: عائلة الجلسة المُبطلة تموت معها
   res.json({ ok: true, relogin: req.auth.jti === id });
 });
 
@@ -366,6 +470,7 @@ router.delete("/devices/:id", authRequired, (req, res) => {
   const cur = req.auth.jti ? stmts.getSession.get(req.auth.jti) : null;
   const isCurrentDevice = !!(cur && cur.device_id === id);
   stmts.deleteSessionsForDevice.run(req.user.id, id);
+  stmts.deleteRefreshTokensForDevice.run(req.user.id, id); // YJ-11: عائلات الجهاز الفصل تموت معه
   stmts.deleteDeviceKeyWrap.run(req.user.id, id);
   logDeviceEvent(req.user.id, id, "revoked"); // F5-ت24
   metrics.inc("device_revocations");
@@ -574,6 +679,7 @@ router.post("/2fa/verify", authRequired, (req, res) => {
   // تفعيل 2FA يُبطل كل الجلسات الأخرى (ورمز الحالي) — إعادة دخول بـ2FA
   stmts.bumpTokenVersion.run(row.id);
   stmts.deleteSessionsForUser.run(row.id);
+  stmts.deleteRefreshTokensForUser.run(row.id); // YJ-11
   res.json({ ok: true, relogin: true, recovery_codes: codes });
 });
 
@@ -594,6 +700,7 @@ router.post("/2fa/disable", authRequired, async (req, res) => {
   stmts.clearRecoveryCodes.run(row.id);
   stmts.bumpTokenVersion.run(row.id);
   stmts.deleteSessionsForUser.run(row.id);
+  stmts.deleteRefreshTokensForUser.run(row.id); // YJ-11
   res.json({ ok: true, relogin: true });
 });
 
@@ -623,4 +730,6 @@ module.exports = {
   router, verifyToken, JWT_SECRET, authRequired, sessionValid, generateTotpCode, resolveDevice, setOnPublicKeyChanged,
   // G-1: مساعدات مسار جوجل (server/google.js) — نفس دلالات الدخول والجلسات
   createSession, signToken, publicUser, verifySecondFactor, USERNAME_RE,
+  // YJ-11 (ADR-008): إصدار الزوج كاملًا لكل مواقع الدخول
+  issueSessionTokens, issueRefreshToken, ACCESS_TOKEN_TTL, REFRESH_TTL_MS, REFRESH_GRACE_MS, hashToken,
 };
