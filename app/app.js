@@ -1,6 +1,7 @@
 const $ = (id) => document.getElementById(id);
 const state = {
   token: localStorage.getItem("yijeeb_token"),
+  refresh: null, // YJ-11: رمز التحديث — يُحمّل في الإقلاع حسب النطاق (لا متاح للـProxy الواجهي)
   user: null,
   socket: null,
   myKeys: null,
@@ -107,6 +108,70 @@ function clearSessionToken() {
   if (appScope === "decoy") idbDel("decoyToken").catch(() => {});
   else localStorage.removeItem("yijeeb_token");
 }
+// YJ-11 (ADR-008): رمز التحديث بنفس مبدأ النطاقين — لا تلامس بين الحقيقي والمخادع
+function saveRefreshToken(tk) {
+  if (appScope === "decoy") idbPut("decoyRefresh", tk).catch(() => {});
+  else localStorage.setItem("yijeeb_refresh", tk);
+}
+function clearRefreshToken() {
+  if (appScope === "decoy") idbDel("decoyRefresh").catch(() => {});
+  else localStorage.removeItem("yijeeb_refresh");
+}
+// YJ-11: صلاحية توكن الوصول من حقل exp نفسه (فك Payload دون تحقق — الرمز صادر من خادمنا عبر TLS)
+// — بهذا يُدار التجديد الاستباقي دون تخزين وقت إصدار جانبي يلغى عند كل استعادة.
+function accessTokenMsLeft() {
+  try {
+    const parts = String(state.token || "").split(".");
+    if (parts.length !== 3) return 0;
+    const payload = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")));
+    return payload && payload.exp ? payload.exp * 1000 - Date.now() : 0;
+  } catch { return 0; }
+}
+// ===== YJ-11 (ADR-008): التجديد المركزي بsingle-flight =====
+// كل مسارات 401 المتزامنة تنتظر نفس الوعد — لا سباق دوران داخل التبويب.
+// العائد: "ok" = زوج جديد مُخزّن | "dead" = رمز التحديث ميت (أو غائب) ⇒ خروج |
+// "transient" = خطأ شبكة/خادم عابر — يُحتفظ بالرمز لمحاولة لاحقة.
+let refreshInFlight = null;
+async function refreshAccessToken() {
+  if (!state.refresh) return "dead";
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = (async () => {
+    try {
+      const r = await fetch("/api/auth/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh: state.refresh }),
+      });
+      if (!r.ok) {
+        // رفض الخادم صريحًا (401/429 عاجز): العائلة ميتة أو مجرمة — الرمز الحالي يُمحى
+        if (r.status === 401) {
+          state.refresh = null; clearRefreshToken();
+          return "dead";
+        }
+        return "transient"; // 429/5xx: لا نمحو شيئًا — السبب عابر
+      }
+      const data = await r.json().catch(() => null);
+      if (!data || !data.token || !data.refresh) return "transient";
+      state.token = data.token;
+      state.refresh = data.refresh;
+      saveSessionToken(data.token);
+      saveRefreshToken(data.refresh);
+      // الاتصال الحي يعيد مصافحة الـauth عند كل محاولة إعادة اتصال — حدّثه ليعمل أي إتصال لاحق
+      if (state.socket) state.socket.auth = { token: state.token };
+      return "ok";
+    } catch { return "transient"; }
+    finally { setTimeout(() => { refreshInFlight = null; }, 0); }
+  })();
+  return refreshInFlight;
+}
+// التجديد الاستباقي: يُجرى قبل بقاء التوكن أقل من 5 دقائق — يبقى توكن الـWS والمرفقات حيًا دائمًا
+const REFRESH_MARGIN_MS = 5 * 60 * 1000;
+async function ensureFreshToken() {
+  if (!state.token) return true;
+  if (accessTokenMsLeft() > REFRESH_MARGIN_MS) return true;
+  const out = await refreshAccessToken();
+  return out === "ok" || out === "transient";
+}
 // ===== F4-ت5: صندوق صادر متين (IndexedDB) + ACK خادمي + إعادة إرسال عند العودة =====
 // كل رسالة تُسجّل قبل الإرسال؛ يُحذف منها عند وصول ACK بمعرف الخادم؛ عند القطع
 // تُدار إعادة الاتصال بتراجع مضاعف مع عشوائية (Socket.IO)، وعند العودة يُعاد إرسال
@@ -206,13 +271,30 @@ function updateLockUi() {
 }
 
 // ===== API =====
+// YJ-11 (ADR-008): عند رفض 401 بسبب انتهاء توكن الوصول (code: token_expired) فقط،
+// يُجدد الزوج بصمت مرّة واحدة ثم يُعاد الطلب — باقي الأسباب (إبطال/إصدار قديم)
+// تبقى سلوك الخروج القديم. مسارات fetch وXHR الخاصة بالمرفقات تحميها
+// التجديد الاستباقي (ensureFreshToken) بدل تعميم الزوج عليها.
 async function api(path, opts = {}) {
-  const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
-  if (state.token) headers.Authorization = "Bearer " + state.token;
-  const r = await fetch(path, { ...opts, headers });
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
-  return data;
+  const call = async () => {
+    const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+    if (state.token) headers.Authorization = "Bearer " + state.token;
+    const r = await fetch(path, { ...opts, headers });
+    const data = await r.json().catch(() => ({}));
+    return { r, data };
+  };
+  let out = await call();
+  if (out.r.status === 401 && out.data && out.data.code === "token_expired" && state.refresh) {
+    const renewed = await refreshAccessToken();
+    if (renewed === "ok") out = await call();
+    else if (renewed === "dead") {
+      state.token = null; clearSessionToken();
+      throw new Error("unauthorized");
+    }
+    // transient: أطلق الخطأ الأصلي — المحاولة القادمة تعيد التجديد
+  }
+  if (!out.r.ok) throw new Error(out.data.error || `HTTP ${out.r.status}`);
+  return out.data;
 }
 
 // ===== helpers =====
@@ -911,7 +993,9 @@ $("auth-form").addEventListener("submit", async (e) => {
     }
     state.token = data.token;
     state.user = data.user;
+    state.refresh = data.refresh || null; // YJ-11: زوج التحديث يُخزن مع الجلسة
     saveSessionToken(data.token);
+    saveRefreshToken(data.refresh || null);
     if (isRegister) {
       state.myKeys = kp;
       await storeKeypair(kp);
@@ -1020,7 +1104,14 @@ async function enterApp() {
   if (!state.myKeys) state.myKeys = await loadKeypair();
   applyI18n(state.locale);
   showTab("chats"); // G-2: نافذة الدردشة هي الافتراضي عند كل دخول
+  // YJ-11 (ADR-008): توكن وصول قصير — قبل أي اتصال WS تأكد أن الرمز حي لساعات قادمة
+  await ensureFreshToken();
   connectSocket();
+  // YJ-11: نبض التجديد الاستباقي — كل دقيقة فحص؛ البقاء أقل من 5 دقائق يُجدد بصمت
+  // (يبقى توكن مصافحة الـWS ومسارات المرفقات الصريحة حية دائمًا)
+  if (!tokenRefreshTimer) {
+    tokenRefreshTimer = setInterval(() => { ensureFreshToken().catch(() => {}); }, 60 * 1000);
+  }
   pqRolloutEnter();
   await loadConversations();
   // N2/N3/N4: سجل التاجر المحلي — يُحمّل بعد معرفة الهوية، والفحص الدوري للتذكير كل دقيقة
@@ -1140,11 +1231,14 @@ async function decideRoomRequest(convId, reqId, decision) {
 function leaveApp() {
   endCall(false);
   if (merchantTimerHandle) { clearInterval(merchantTimerHandle); merchantTimerHandle = null; merchantTimerStarted = false; }
+  if (tokenRefreshTimer) { clearInterval(tokenRefreshTimer); tokenRefreshTimer = null; } // YJ-11
   if (state.socket) state.socket.disconnect();
   state.socket = null; state.token = null; state.user = null;
+  state.refresh = null; // YJ-11: الخروج يمحو الزوج كاملًا
   state.envCache.clear(); state.online.clear();
   state.keyWrapSynced = false; state.keyTransferDone = false;
   clearSessionToken();
+  clearRefreshToken();
   $("messages").innerHTML = "";
   $("chat").classList.add("hidden");
   $("auth").classList.remove("hidden");
@@ -1429,8 +1523,17 @@ function connectSocket() {
     flushOutbox().catch(() => {});
     refreshMissed().catch(() => {});
   });
-  state.socket.on("connect_error", (err) => {
-    if (err.message === "unauthorized") leaveApp();
+  state.socket.on("connect_error", async (err) => {
+    if (err.message === "unauthorized") {
+      // YJ-11 (ADR-008): انتهاء توكن الوصول على مصافحة WS ليس نهاية الجلسة —
+      // مع رمز تحديث حي يُجدد ويُعاد الاتصال بدل خروج زائف (التبويب المعلّق
+      // يعود بعد أطول من 15 دقيقة لكن جلسته حية)
+      if (state.refresh && (await refreshAccessToken()) === "ok") {
+        if (state.socket) state.socket.connect();
+        return;
+      }
+      leaveApp();
+    }
     else $("status").textContent = t("connErr");
   });
   state.socket.on("disconnect", () => { $("status").textContent = t("disconnected"); window.__ready.socket = false; });
@@ -2019,6 +2122,7 @@ let mLedger = {};
 let mLedgerReady = false;
 let merchantTimerStarted = false;
 let merchantTimerHandle = null; // جولة 2026-12 (RV-ع17): يُلغى عند الخروج — كان يظل ينبض بلا مستخدم
+let tokenRefreshTimer = null; // YJ-11 (ADR-008): نبض التجديد الاستباقي — يُلغى عند الخروج
 let webxdcListenerAdded = false; // جولة 2026-12 (RV-ع16): مستمع postMessage مرة واحدة
 const remindDismissed = {}; // صرف التذكير لكل جلسة — لا يُعاد إزعاج طلب صُرف
 function mLedgerKey() {
@@ -4129,7 +4233,9 @@ async function handleGoogleCredential(credential) {
     }
     state.token = data.token;
     state.user = data.user;
+    state.refresh = data.refresh || null; // YJ-11: زوج التحديث يُخزن مع الجلسة
     saveSessionToken(data.token);
+    saveRefreshToken(data.refresh || null);
     if (kp && data.user && data.user.public_key === kp.publicKey) {
       // حساب أُنشئ الآن بمفاتيح هذا الجهاز — حفظ الهوية + رمز الاستعادة كما في التسجيل
       state.myKeys = kp;
@@ -4886,10 +4992,12 @@ function appLockGate() {
     appScope = "decoy";
     idbDbName = YijAppLock.DECOY_DB;
     state.token = (await idbGet("decoyToken").catch(() => null)) || null;
+    state.refresh = (await idbGet("decoyRefresh").catch(() => null)) || null; // YJ-11
   } else {
     state.token = localStorage.getItem("yijeeb_token");
+    state.refresh = localStorage.getItem("yijeeb_refresh"); // YJ-11
   }
-  if (!state.token) return;
+  if (!state.token) { state.refresh = null; clearRefreshToken(); return; } // YJ-11: لا رمز وصول ⇒ لا رمز تحديث يتيم
   try {
     const { user } = await api("/api/auth/me");
     state.user = user;
@@ -4952,7 +5060,8 @@ function appLockGate() {
     // إصلاح: لا يُحذف الرمز إلا عند انتهاء الجلسة فعليًا — كان خطأ شبكة عابرًا
     // (خادم مغلق/انقطاع) يخرج المستخدم من حسابه ويبدد جلسته
     const msg = String(err && err.message || "");
-    if (/unauthorized|HTTP 401/i.test(msg)) clearSessionToken();
+    // YJ-11: خروج فعلي ⇒ الزوج كاملًا يمحى (الرمز الميت وحده لم يعد يكفي)
+    if (/unauthorized|HTTP 401/i.test(msg)) { clearSessionToken(); clearRefreshToken(); }
     else $("auth-error").textContent = t("connErr");
   }
 })();

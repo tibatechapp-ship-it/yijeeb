@@ -21,7 +21,7 @@ const { stmts } = require("./db");
 const { deriveAddress, isValidP256PublicKey } = require("./address");
 const metrics = require("./metrics");
 const {
-  createSession, signToken, publicUser, verifySecondFactor, resolveDevice,
+  createSession, publicUser, verifySecondFactor, resolveDevice, issueSessionTokens,
 } = require("./auth");
 // جولة المراجعة 2026-12-17: نفس حارس محاولات 2FA المستخدم في /login و/2fa/disable —
 // مسار جوجل كان يسمح بتخمين رمز التحقق بلا حصر لكل حساب (الحد IP الوحيد لا يكفي)
@@ -184,7 +184,8 @@ router.post("/google", async (req, res) => {
   const jti = createSession(row.id, req, deviceId);
   const user = publicUser(row);
   metrics.inc("google_logins");
-  res.json({ token: signToken(user, jti), user });
+  // YJ-11: الزوج كاملًا — وصول قصير + تحديث دوّار بنفس دلالات الدخول بكلمة المرور
+  res.json({ ...issueSessionTokens(user, jti, deviceId), user });
 });
 
 module.exports = { router, verifyGoogleIdToken, __setJwksFetcher, GOOGLE_CLIENT_ID };

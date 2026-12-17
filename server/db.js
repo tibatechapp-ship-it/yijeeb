@@ -418,6 +418,34 @@ const MIGRATIONS = [
       try { db.exec("ALTER TABLE users ADD COLUMN signing_pubkey TEXT"); } catch { /* موجود */ }
     },
   },
+  {
+    v: 7,
+    // YJ-11 (ADR-008): توكن وصول قصير + رمز تحديث دوّار بكشف إعادة الاستخدام.
+    // - refresh_tokens: الرمز الخام لا يُخزن أبدًا — id = SHA-256(token). family_id
+    //   يوحّد كل دوران جلسة واحدة (كل دخول = عائلة)، وexpires_at مهلة مطلقة للعائلة
+    //   (30 يومًا — الدوران لا يمددها). used_at يميّز المدوَّر: أي عودة له بعد
+    //   سماحية السباق = إساءة ⇒ إبطال العائلة كلها وجلستها.
+    // - tv (token_version) مختوم بالإصدار: رفع الإصدار (تغيير كلمة مرور…) يقتل
+    //   العائلة عند أول محاولة تحديث حتى لو فات موقع الاستدعاء.
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS refresh_tokens (
+          id TEXT PRIMARY KEY,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          family_id TEXT NOT NULL,
+          session_id TEXT,
+          tv INTEGER NOT NULL DEFAULT 0,
+          device_id TEXT,
+          created_at INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL,
+          used_at INTEGER,
+          revoked_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_rt_user ON refresh_tokens(user_id);
+        CREATE INDEX IF NOT EXISTS idx_rt_family ON refresh_tokens(family_id);
+      `);
+    },
+  },
 ];
 
 function runMigrations() {
@@ -720,6 +748,22 @@ const stmts = {
      WHERE s.user_id = ? AND s.revoked_at IS NULL ORDER BY s.created_at DESC LIMIT 50`
   ),
   deleteSessionsForUser: db.prepare(`DELETE FROM sessions WHERE user_id = ?`),
+  revokeSessionById: db.prepare(`UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`),
+  /* ---------------- رموز التحديث (YJ-11 / ADR-008) ---------------- */
+  // الرمز الخام لا يُخزن — id = SHA-256(raw). used_at يميّز المدوَّر فأي عودة له
+  // بعد سماحية السباق = إساءة. markRefreshUsed ذري (used_at IS NULL) فسباقُ
+  // تبويبين يفوز فيه أحدهما بالدوران والآخر يدخل سماحية السباق بلا تدمير متبادل.
+  insertRefreshToken: db.prepare(
+    `INSERT INTO refresh_tokens (id, user_id, family_id, session_id, tv, device_id, created_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ),
+  getRefreshToken: db.prepare(`SELECT * FROM refresh_tokens WHERE id = ?`),
+  markRefreshUsed: db.prepare(`UPDATE refresh_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL`),
+  revokeRefreshFamily: db.prepare(`UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ? AND user_id = ? AND revoked_at IS NULL`),
+  deleteRefreshTokensForUser: db.prepare(`DELETE FROM refresh_tokens WHERE user_id = ?`),
+  deleteRefreshTokensForDevice: db.prepare(`DELETE FROM refresh_tokens WHERE user_id = ? AND device_id = ?`),
+  deleteRefreshTokensForSession: db.prepare(`DELETE FROM refresh_tokens WHERE session_id = ?`),
+  sweepRefreshTokens: db.prepare(`DELETE FROM refresh_tokens WHERE expires_at < ?`),
   /* ---------------- 2FA / TOTP (P0-2) ---------------- */
   setTotpSecret: db.prepare(`UPDATE users SET totp_secret = ? WHERE id = ?`),
   enableTotp: db.prepare(`UPDATE users SET totp_enabled = 1 WHERE id = ?`),

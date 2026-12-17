@@ -87,6 +87,10 @@ app.use(express.static(path.join(__dirname, "..", "app"), { etag: true, lastModi
 app.use("/api/auth/login", security.authLimiter);
 app.use("/api/auth/register", security.authLimiter);
 app.use("/api/auth/google", security.authLimiter); // G-1: نفس حد محاولات الدخول
+// YJ-11 (ADR-008): تحديث الجلسة يصبح المسار الأكثر تكرارًا على الإطلاق (كل ≈10 دقائق لكل جهاز)
+// — حد الدخول الصارم (20/15د) يضرب الأجهزة المشروعة خلف IP مشترك، فالحد هنا أرحب: الرمز نفسه
+// يدوّر مرة واحدة ويُكشف أي إساءة بالدوران لا بالعدّ. 600/15د لكل IP كافية لأسرة كاملة وأكثر.
+app.use("/api/auth/refresh", security.refreshLimiter);
 app.use("/api/", security.apiLimiter);
 app.use("/api/attachments", security.uploadLimiter);
 app.use("/api/auth", authRouter);
@@ -685,6 +689,7 @@ app.delete("/api/account", authRequired, async (req, res) => {
   try {
     stmts.anonymizeUser.run(anon, deadHash, u.id);
     stmts.deleteSessionsForUser.run(u.id);
+    stmts.deleteRefreshTokensForUser.run(u.id); // YJ-11: عائلات التحديث تُمحى في معاملة الحذف نفسها
     stmts.deleteDevicesForUser.run(u.id);
     stmts.deleteDeviceTokensForUser.run(u.id);
     stmts.deletePrekeysForUser.run(u.id);
