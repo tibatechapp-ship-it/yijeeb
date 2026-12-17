@@ -24,7 +24,9 @@
   }
 
   function isValidLabel(name) {
-    return CONVO_LABELS.indexOf(String(name || "")) >= 0;
+    // درس fast-check نفسه (تثبيت YJ-15): String({toString:""}) يرمي TypeError —
+    // فالقبول مقصور على النص حصرًا، وكل ما عدا ذلك رفض صامت بلا تحويل إطلاقًا
+    return typeof name === "string" && CONVO_LABELS.indexOf(name) >= 0;
   }
 
   // معرف المحادثة يطابق نصيًا كما في المرشحات — والأشكال الشاذة ترفض بلا رمي (درس RV-ع3).

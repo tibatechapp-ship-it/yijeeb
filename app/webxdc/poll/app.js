@@ -2,7 +2,9 @@
    الحالة مطوية من التحديثات — المضيف ينقل فقط والتطبيق يملك منطق الطي. */
 (function () {
   "use strict";
-  const state = { config: null, votes: {} };
+  // YJ-15 (CodeQL remote-property-injection): أصوات بلا نموذج أولي — مفتاح
+  // "__proto__" من رسالة تصويت يبقى خاصية بيانات عادية لا يلوث Object.prototype
+  const state = { config: null, votes: Object.create(null) };
   const byId = (id) => document.getElementById(id);
 
   function fold(u) {

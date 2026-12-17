@@ -21,8 +21,11 @@ function init() {
     // توليد مرة واحدة وحفظها — نفس المفاتيح تُستخدم في كل الإقلاعات
     try {
       keys = webpush.generateVAPIDKeys();
-      fs.writeFileSync(keyFile, JSON.stringify(keys), "utf8");
-      // صلاحية الملف: المفتاح الخاص يجب ألا يكون مقروءًا لكل المستخدمين
+      // YJ-15 (CodeQL file-system-race): كتابة ذرية بصلاحية 0600 من اللحظة الأولى —
+      // كان writeFileSync ثم chmod يترك المفتاح الخاص مقروءًا عالميًا في النافذة بينهما
+      const tmpFile = keyFile + ".tmp";
+      fs.writeFileSync(tmpFile, JSON.stringify(keys), { encoding: "utf8", mode: 0o600 });
+      fs.renameSync(tmpFile, keyFile);
       try { fs.chmodSync(keyFile, 0o600); } catch { /* بعض الأنظمة */ }
       console.log("[push] generated new VAPID keys →", keyFile);
     } catch (e) {
