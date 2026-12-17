@@ -544,6 +544,8 @@ const stmts = {
   countMsgs24h: db.prepare(`SELECT COUNT(*) AS c FROM messages WHERE time > ?`),
   findUserByUsername: db.prepare(`SELECT * FROM users WHERE username = ?`),
   findUserById: db.prepare(`SELECT id, username, email, locale, public_key, address, created_at, token_version, totp_enabled, google_sub, google_email FROM users WHERE id = ?`),
+  // بيانات الحذف فقط — كلمة مرور للتحقق بلا عرض أي واجهة عميلة
+  findUserCredentialsById: db.prepare(`SELECT id, username, password_hash, google_sub FROM users WHERE id = ?`),
   findUserByAddress: db.prepare(`SELECT id, username, public_key, address, locale, created_at FROM users WHERE address = ?`),
   // بيانات 2FA فقط — لا تُعرض في أي واجهة عميلة
   findTotpById: db.prepare(`SELECT id, username, password_hash, totp_secret, totp_enabled FROM users WHERE id = ?`),
@@ -785,6 +787,29 @@ const stmts = {
   `),
   getPrekeyWrap: db.prepare(`SELECT payload, iv, sender_pk FROM prekey_wraps WHERE user_id = ? AND device_id = ? AND pid = ?`),
   deletePrekeyWrapsForUser: db.prepare(`DELETE FROM prekey_wraps WHERE user_id = ? AND device_id = ?`),
+  /* ---------------- حذف الحساب (PDPL — إخفاء هوية + تفريغ الحساب) ----------------
+     رسائل المرسل تُبقى (sender_id RESTRICT بالتصميم WS-X) لكن صف المرسل يُحيَّر:
+     بلا اسم أو بريد أو مفتاح أو كلمة مرور قابلة للربط، وكل الجلسات والأجهزة
+     والمفاتيح والنسخ والقصص ورموز التوجيه تُمحى حصرًا لهذا المستخدم. */
+  anonymizeUser: db.prepare(`
+    UPDATE users SET
+      username = ?, email = NULL, google_sub = NULL, google_email = NULL,
+      public_key = NULL, signing_pubkey = NULL, password_hash = ?, address = NULL,
+      token_version = token_version + 1
+    WHERE id = ?`
+  ),
+  deleteDevicesForUser: db.prepare(`DELETE FROM devices WHERE user_id = ?`),
+  deleteDeviceTokensForUser: db.prepare(`DELETE FROM device_tokens WHERE user_id = ?`),
+  deletePrekeysForUser: db.prepare(`DELETE FROM prekeys WHERE user_id = ?`),
+  deleteAllPrekeyWrapsForUser: db.prepare(`DELETE FROM prekey_wraps WHERE user_id = ?`),
+  deleteCloudBackupsForUser: db.prepare(`DELETE FROM cloud_backups WHERE user_id = ?`),
+  deleteStoriesForUser: db.prepare(`DELETE FROM stories WHERE user_id = ?`),
+  deleteRoutingTokensForUser: db.prepare(`DELETE FROM routing_tokens WHERE user_id = ?`),
+  deleteMembershipsForUser: db.prepare(`DELETE FROM conversation_members WHERE user_id = ?`),
+  deleteGroupKeysForUser: db.prepare(`DELETE FROM group_keys WHERE user_id = ?`),
+  deleteGroupKeyVersionsForUser: db.prepare(`DELETE FROM group_key_versions WHERE user_id = ?`),
+  deleteRoomLinksForUser: db.prepare(`DELETE FROM room_links WHERE owner_id = ?`),
+  deleteRoomJoinRequestsForUser: db.prepare(`DELETE FROM room_join_requests WHERE user_id = ?`),
   /* ---------------- أحداث الأجهزة (F5-ت24) ---------------- */
   insertDeviceEvent: db.prepare(
     `INSERT INTO device_events (user_id, device_id, event, at) VALUES (?, ?, ?, ?)`

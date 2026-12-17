@@ -697,8 +697,9 @@ async function openEnvelope(m) {
       if (typeof YijFanout !== "undefined" && typeof YijRatchet !== "undefined") {
         const entry = YijFanout.findEntry(outer, myThreadId());
         if (entry) {
+          // devKp خارج try حتى يبقى مرجع التشخيص سليمًا في catch (كان ReferenceError عند أي فشل يطمس السبب)
+          const devKp = await ensureDeviceKeypair().catch(() => null);
           try {
-            const devKp = await ensureDeviceKeypair();
             const conv = state.activeConv;
             if (devKp && conv) {
               // M3.3: تغليفة هجينة dpqw1 — فك بمفتاح ML-KEM المحلي + ECDH الجهاز نفسه
@@ -2209,7 +2210,6 @@ function addReactBar(menu, m) {
 
 // N8: سجل التفريغ المحلي — كل تفريغ صريح المصدر (device = نموذج الجهاز، manual = إملاء المستخدم)
 let trStore = {};
-let trReady = false;
 function trKey() {
   return "yijeeb_tr_" + (state.user ? state.user.id : "x");
 }
@@ -2219,7 +2219,6 @@ function trLoad() {
     const v = JSON.parse(localStorage.getItem(trKey()) || "{}");
     if (v && typeof v === "object" && !Array.isArray(v)) trStore = v;
   } catch { trStore = {}; }
-  trReady = true;
 }
 function trSave() {
   try {
@@ -4260,15 +4259,8 @@ async function vaultMigrateIn() {
   }
   return n;
 }
-// استعادة بنود الرتشة من الخزنة إلى التخزين المحلي (بعد الفتح — كود الرتشة يقرأ كما هو)
-async function vaultRestoreOut() {
-  const names = (await YijVault.listItems()).filter((n) => n.startsWith(DR_LS_PREFIX));
-  for (const name of names) {
-    const val = await YijVault.get(name);
-    if (val != null) localStorage.setItem(name, JSON.stringify(val));
-  }
-  return names.length;
-}
+// (ADR-007) استُبدلت بإعادة الإصدار النصي: الخزنة وعاء الحالة مباشرة عبر مهايئ الرتشة
+// — الدالة القديمة vaultRestoreOut حُذفت فلا نسخة نصية تُعاد عند الإقلاع
 async function vaultUpdateUi() {
   const enabled = await YijVault.isConfigured();
   const unlocked = YijVault.isUnlocked();

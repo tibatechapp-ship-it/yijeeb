@@ -3,12 +3,13 @@ const http = require("http");
 const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
+const bcrypt = require("bcryptjs");
 const { Server } = require("socket.io");
 const { db, dbPath, stmts, saveMessage, getHistory, getHistoryAfter, stats, ensureRoutingToken } = require("./db");
 const { router: authRouter, verifyToken, authRequired, sessionValid, setOnPublicKeyChanged } = require("./auth");
 // G-1: الدخول عبر جوجل + الحفظ السحابي المشفر للمراسلات (server/google.js)
 const { router: googleRouter } = require("./google");
-const { normalizeAddress, verifyEcdsaP256Raw, rawP256KeyObject, isValidP256PublicKey } = require("./address");
+const { normalizeAddress, verifyEcdsaP256Raw, isValidP256PublicKey } = require("./address");
 const security = require("./security");
 const mfaGuard = require("./mfa-guard"); // تنظيف دوري لخريطة محاولات 2FA (ث2: clearExpired كان بلا مستدعٍ)
 const push = require("./push");
@@ -658,6 +659,53 @@ app.post("/api/stories", authRequired, (req, res) => {
   const sid = info.lastInsertRowid;
   for (const k of keys) stmts.insertStoryKey.run(sid, k.userId, k.wrapped_key, k.iv);
   res.json({ id: sid, audience: keys.length });
+});
+
+// ===== PDPL: حذف الحساب (إخفاء هوية) — DELETE /api/account =====
+// يتطلب كلمة المرور للحسابات كلمة-المرور؛ حسابات جوجل تمر بالتوكن الحي وحده.
+// الحصيلة: صف المستخدم محيّر (بلا اسم/بريد/مفتاح/هُويّة رابطة)، token_version يقفز
+// فيقتل كل الجلسات فورًا، والأجهزة والمفاتيح والنسخ والقصص ورموز التوجيه والعضويات
+// تُمحى له حصرًا. رسائله المعتمة تبقى (sender_id RESTRICT بالتصميم) بلا ربط هُويّة.
+app.delete("/api/account", authRequired, async (req, res) => {
+  const body = req.body || {};
+  const u = stmts.findUserCredentialsById.get(req.user.id);
+  if (!u) return res.status(404).json({ error: "user not found" });
+  const googleOnly = !!u.google_sub;
+  if (!googleOnly) {
+    if (typeof body.password !== "string" || !body.password) {
+      return res.status(400).json({ error: "password confirmation required" });
+    }
+    let ok = false;
+    try { ok = await bcrypt.compare(body.password, u.password_hash); } catch { ok = false; }
+    if (!ok) return res.status(403).json({ error: "wrong credentials" });
+  }
+  const anon = "deleted_" + crypto.randomBytes(8).toString("hex");
+  const deadHash = bcrypt.hashSync(crypto.randomBytes(24).toString("base64"), 10);
+  db.exec("BEGIN");
+  try {
+    stmts.anonymizeUser.run(anon, deadHash, u.id);
+    stmts.deleteSessionsForUser.run(u.id);
+    stmts.deleteDevicesForUser.run(u.id);
+    stmts.deleteDeviceTokensForUser.run(u.id);
+    stmts.deletePrekeysForUser.run(u.id);
+    stmts.deleteAllPrekeyWrapsForUser.run(u.id);
+    stmts.deleteDeviceKeyWrapsForUser.run(u.id);
+    stmts.deleteKeyBackup.run(u.id);
+    stmts.deleteCloudBackupsForUser.run(u.id);
+    stmts.deleteStoriesForUser.run(u.id); // story_keys/story_views تتبع بCASCADE
+    stmts.deleteRoutingTokensForUser.run(u.id);
+    stmts.deleteGroupKeysForUser.run(u.id);
+    stmts.deleteGroupKeyVersionsForUser.run(u.id);
+    stmts.deleteRoomJoinRequestsForUser.run(u.id);
+    stmts.deleteRoomLinksForUser.run(u.id);
+    stmts.deleteMembershipsForUser.run(u.id);
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    return res.status(500).json({ error: "account deletion failed" });
+  }
+  metrics.inc("account_deleted");
+  res.status(204).end();
 });
 
 app.get("/api/stories", authRequired, (req, res) => {

@@ -21,7 +21,7 @@ const { stmts } = require("./db");
 const { deriveAddress, isValidP256PublicKey } = require("./address");
 const metrics = require("./metrics");
 const {
-  authRequired, createSession, signToken, publicUser, verifySecondFactor, USERNAME_RE, resolveDevice,
+  createSession, signToken, publicUser, verifySecondFactor, resolveDevice,
 } = require("./auth");
 // جولة المراجعة 2026-12-17: نفس حارس محاولات 2FA المستخدم في /login و/2fa/disable —
 // مسار جوجل كان يسمح بتخمين رمز التحقق بلا حصر لكل حساب (الحد IP الوحيد لا يكفي)
@@ -39,6 +39,7 @@ async function fetchJwksDefault() {
   if (!res.ok) throw new Error("jwks_fetch_failed");
   const data = await res.json();
   if (!Array.isArray(data.keys) || !data.keys.length) throw new Error("jwks_bad_shape");
+  // أحدث فوز فقط — سباق جلبين متزامنين يكتب بنفس الشكل فلا ضرر، والتحديث الكلي يتجاوز إنذار المجمّع
   jwksCache = { keys: data.keys, at: Date.now() };
   return jwksCache.keys;
 }

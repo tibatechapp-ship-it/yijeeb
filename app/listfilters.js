@@ -24,7 +24,7 @@
         // المجموعات والقنوات — نفس تعريف نافذة المجموعات (renderGroups)
         return (c) => c.type !== "dm";
       case "pinned":
-        return (c) => true; // يُقتصد بالخريطة — انظر applyFilter
+        return () => true; // يُقتصد بالخريطة — انظر applyFilter
       default:
         return () => true;
     }

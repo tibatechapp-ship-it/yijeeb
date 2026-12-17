@@ -3,8 +3,6 @@
 // لأنه دالة رياضية للمفتاح، ويُحسب محليًا للعرض ويعاد التحقق منه من الخادم.
 // يعمل في المتصفح (window.YijIdentity) وفي Node (module.exports) للاختبارات.
 const YijIdentity = (() => {
-  const enc = new TextEncoder();
-
   const b64ToBytes = (s) => {
     if (typeof atob === "function") return Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
     return Uint8Array.from(Buffer.from(s, "base64"));

@@ -144,7 +144,7 @@
   }
 
   // إضافة عميل — من طلب الإيقاف يُرفض إعادة إدراجه (موافقة المستلم تُحترم محليًا)
-  function addMember(store, listId, convId, now) {
+  function addMember(store, listId, convId, _now) {
     const cur = normalizeStore(store) || newStore();
     const out = { lists: cur.lists.slice(), optOut: plainMap(cur.optOut), sent: plainMap(cur.sent), seq: cur.seq };
     const list = findList(out, listId);
@@ -197,7 +197,7 @@
 
   // خطة البث: الأعضاء يُحلون إلى محادثات DM حقيقية بمفتاح الطرف — من طلب الإيقاف
   // يُخطأ حتى لو أُضيف قديمًا، والغير موجود في المحادثات يُعد غائبًا لا يُرسل له
-  function planSend(store, listId, convs, now) {
+  function planSend(store, listId, convs, _now) {
     const list = findList(store, listId);
     if (!list || !Array.isArray(convs)) return { list, targets: [], skippedOptOut: 0, missing: 0 };
     const byId = new Map();
