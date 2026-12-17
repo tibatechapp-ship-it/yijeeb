@@ -443,6 +443,9 @@ const MIGRATIONS = [
         );
         CREATE INDEX IF NOT EXISTS idx_rt_user ON refresh_tokens(user_id);
         CREATE INDEX IF NOT EXISTS idx_rt_family ON refresh_tokens(family_id);
+        -- مراجعة 2026-12-17: sweepRefreshTokens (DELETE WHERE expires_at < ?) يعمل على كل
+        -- طلب تحديث — الفهرس يجعل المسح مدفوعًا بالفهرس بدل مسح جدولي كامل.
+        CREATE INDEX IF NOT EXISTS idx_rt_expires ON refresh_tokens(expires_at);
       `);
     },
   },

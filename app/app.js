@@ -1112,6 +1112,14 @@ async function enterApp() {
   if (!tokenRefreshTimer) {
     tokenRefreshTimer = setInterval(() => { ensureFreshToken().catch(() => {}); }, 60 * 1000);
   }
+  // YJ-11 (مراجعة 2026-12-17): المتصفحات تعلّق مؤقتات الخلفية على الهاتف — نبض الدقيقة
+  // لا يكمن بعد تعليق طويل. عند العودة للواجهة نتجدد فورًا قبل أي رفع/تنزيل مرفق.
+  if (!tokenVisibilityHookAdded) {
+    tokenVisibilityHookAdded = true;
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && state.token) ensureFreshToken().catch(() => {});
+    });
+  }
   pqRolloutEnter();
   await loadConversations();
   // N2/N3/N4: سجل التاجر المحلي — يُحمّل بعد معرفة الهوية، والفحص الدوري للتذكير كل دقيقة
@@ -2123,6 +2131,7 @@ let mLedgerReady = false;
 let merchantTimerStarted = false;
 let merchantTimerHandle = null; // جولة 2026-12 (RV-ع17): يُلغى عند الخروج — كان يظل ينبض بلا مستخدم
 let tokenRefreshTimer = null; // YJ-11 (ADR-008): نبض التجديد الاستباقي — يُلغى عند الخروج
+let tokenVisibilityHookAdded = false; // YJ-11 (مراجعة 2026-12-17): خطّاف العودة من الخلفية يُسجّل مرة واحدة
 let webxdcListenerAdded = false; // جولة 2026-12 (RV-ع16): مستمع postMessage مرة واحدة
 const remindDismissed = {}; // صرف التذكير لكل جلسة — لا يُعاد إزعاج طلب صُرف
 function mLedgerKey() {
@@ -3533,6 +3542,9 @@ function appendAppCard(m, env, prepend = false) {
 }
 
 async function loadAttachment(env, container, onBuf) {
+  // YJ-11 (مراجعة 2026-12-17): هذا مسار fetch مباشر لا يمرّ بـapi() — تجديد استباقي
+  // قبل الاستخدام يحمي التبويب العائد من الخلفية برمز منتهٍ (كان سيفشل 401 بلا إعادة)
+  await ensureFreshToken();
   const res = await fetch(`/api/attachments/${env.attachmentId}`, { headers: { Authorization: "Bearer " + state.token } });
   if (!res.ok) throw new Error("HTTP " + res.status);
   const ctBuf = await res.arrayBuffer();
@@ -3729,6 +3741,9 @@ async function sendFile(file, kind, extra = {}) {
     const { ciphertext, iv: fileIv } = await YijCrypto.encryptFile(state.activeKey, buf);
     $("upload-progress").style.width = "20%";
 
+    // YJ-11 (مراجعة 2026-12-17): مسار XHR مباشر لا يمرّ بـapi() — تجديد استباقي
+    // قبل الرفع يحمي التبويب العائد من الخلفية برمز منتهٍ (فشل 401 بلا إعادة)
+    await ensureFreshToken();
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `/api/attachments?conversationId=${state.activeConv.id}`);
     xhr.setRequestHeader("Authorization", "Bearer " + state.token);
