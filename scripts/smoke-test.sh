@@ -2,9 +2,11 @@
 # اختبار دخاني للتحقق من إصلاحات المراجعة — يعمل على خادم محجوز
 set -e
 BASE="http://127.0.0.1:3199"
-PK_A="BABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABA"
-PK_B="CFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCF"
-PK_C="D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1"
+# مفاتيح تسجيل حقيقية (نقطة P-256 على المنحنى) — الخادم يرفض الهويات العشوائية
+gen_pk() { node -e "const{generateKeyPairSync}=require('crypto');const jwk=generateKeyPairSync('ec',{namedCurve:'prime256v1'}).publicKey.export({format:'jwk'});process.stdout.write(Buffer.concat([Buffer.from([4]),Buffer.from(jwk.x,'base64url'),Buffer.from(jwk.y,'base64url')]).toString('base64'))"; }
+PK_A=$(gen_pk)
+PK_B=$(gen_pk)
+PK_C=$(gen_pk)
 
 echo "--- 1) تسجيل ثلاثة مستخدمين"
 TA=$(curl -s -X POST $BASE/api/auth/register -H 'Content-Type: application/json' \
