@@ -98,7 +98,7 @@ function unregisterSubscription(subscription, userId = null) {
     // إصلاح: حذف الاشتراك مقيد بمالكه — لا حذف اشتراك مستخدم آخر
     if (userId != null) stmts.deleteDeviceTokenForUser.run(JSON.stringify(subscription), String(userId));
     else stmts.deleteDeviceToken.run(JSON.stringify(subscription));
-  } catch {}
+  } catch { /* حذف الاشتراك فاشل لا يمنع البقية */ }
 }
 
 async function sendToUser(userId, { title, body, data = {} }) {
@@ -109,14 +109,14 @@ async function sendToUser(userId, { title, body, data = {} }) {
     try { sub = JSON.parse(r.token); } catch { continue; }
     // دفاع عمق: الوجهة تُعاد مراجعتها عند الإرسال (صف قديم مخزّن قبل التفعيل)
     if (!validatePushEndpoint(sub && sub.endpoint)) {
-      try { stmts.deleteDeviceToken.run(r.token); } catch {}
+      try { stmts.deleteDeviceToken.run(r.token); } catch { /* صف شرير فاشل الحذف يتجاوز */ }
       continue;
     }
     try {
       await webpush.sendNotification(sub, JSON.stringify({ title, body, data }));
     } catch (e) {
       if (e.statusCode === 404 || e.statusCode === 410) {
-        try { stmts.deleteDeviceToken.run(r.token); } catch {}
+        try { stmts.deleteDeviceToken.run(r.token); } catch { /* توكن ميت فاشل الحذف يتجاوز */ }
       }
     }
   }
