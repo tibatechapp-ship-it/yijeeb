@@ -63,7 +63,11 @@ const authLimiter = rateLimit({
 });
 
 const apiLimiter = rateLimit({
-  windowMs: 60 * 1000, max: 120,
+  windowMs: 60 * 1000,
+  // 300/د لكل IP: التدقيق الحي أظهر أن 120 يضرب الجلسات المشروعة متعددة الأجهزة
+  // بعد X3DH (bundle لكل فتح DM + رفع دفعة + أغلفة) — والسقف يبقى 5 طلبات/ثانية
+  // لكل IP فيسحق الأتمتة العنيفة كما كانت (درس CI 2026-12-17)
+  max: 300,
   message: { error: "rate limit" },
   standardHeaders: true, legacyHeaders: false,
 });

@@ -369,10 +369,19 @@ async function ensureSignedPreKeys() {
       items.push({ kind: "opk", kid, spki: kp.publicKey, priv: kp.privateKey });
     }
     if (!items.length) return;
-    // الخصوصيات تُلف لكل جهاز نشط (جهازي + غيرها) — أي جهاز للمالك يفتح أي خصوصية
+    // الخصوصيات تُلف لكل جهاز نشط (جهازي + غيرها) — أي جهاز للمالك يفتح أي خصوصية.
+    // كاش الجلسة نفسه المستخدم في fanoutTargets — يقلل ضغط apiLimiter في e2e متعدد الأجهزة
     const wraps = [];
     let devices = [];
-    try { devices = (await api("/api/auth/devices")).devices || []; } catch { devices = []; }
+    if (state.ownDevKeys && state.ownDevKeys.length) {
+      devices = state.ownDevKeys.map((d) => ({ id: d.id, device_public_key: d.pk }));
+    } else {
+      try {
+        const r = await api("/api/auth/devices");
+        devices = (r.devices || []).filter((d) => d && !d.current && d.device_public_key);
+        state.ownDevKeys = devices.map((d) => ({ id: d.id, pk: d.device_public_key, pqk: d.device_pq_key || null }));
+      } catch { devices = []; }
+    }
     for (const d of devices) {
       if (!d || !d.device_public_key) continue;
       for (const it of items) {
