@@ -480,8 +480,12 @@ async function sealEnvelope(obj, type = "text") {
       const sealed = await sealRatchet(conv, padded);
       if (sealed) return sealed;
     } catch (e) {
-      // فشل الرتشة لا يمنع الإرسال — سقوط آمن للمسار الثابت
+      // فشل الرتشة يُسقط للمسار الثابت — لكنه ليس صامتًا بعد الآن: حاجز مرئي مستمر
       console.warn("ratchet seal failed, legacy fallback:", e && e.message);
+      try {
+        showSecWarn("تنبيه أمني: تعذّر تشفير هذه الرسالة بالمزلاج المزدوج — سترسل الآن بمسار الاحتياط الثابت بلا سرية أمامية. حدِّث الصفحة أو أعد فتح المحادثة ثم أرسل من جديد.");
+        self.dispatchEvent(new CustomEvent("yijeeb:e2ee-fallback", { detail: { message: String((e && e.message) || "") } }));
+      } catch { /* الحاجز لا يمنع الإرسال */ }
     }
   }
   // F4-ت4: محادثة برمز توجيه → مظروف الهدية: AAD بلا معرف المرسل ولا النوع
@@ -4551,6 +4555,32 @@ function endCall(notify = true) {
   }
   resetCall();
 }
+
+// حاجز أمني مرئي مستمر — يظهر عند أي إرسال خارج المسار المشفر المزدوج
+// أو عند فشل حفظ حالة الرتشة محليًا (يرفع TYB-9 الحدث، وهنا نعرضه للمستخدم)
+function showSecWarn(msg) {
+  let el = document.getElementById("sec-warn");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "sec-warn";
+    el.setAttribute("role", "alert");
+    el.style.cssText = "position:fixed;inset-inline:0;bottom:0;z-index:9999;background:#B45309;color:#fff;padding:.7rem 1rem;font-size:.9rem;line-height:1.7;display:flex;gap:.75rem;align-items:center;box-shadow:0 -2px 8px rgba(0,0,0,.25)";
+    const span = document.createElement("span");
+    span.id = "sec-warn-text";
+    const x = document.createElement("button");
+    x.textContent = "\u2715";
+    x.setAttribute("aria-label", "إغلاق التنبيه");
+    x.style.cssText = "flex:none;background:rgba(255,255,255,.2);border:0;color:#fff;font-size:1rem;padding:.2rem .55rem;border-radius:6px;cursor:pointer";
+    x.addEventListener("click", () => { el.hidden = true; });
+    el.appendChild(span); el.appendChild(x);
+    document.body.appendChild(el);
+  }
+  el.querySelector("#sec-warn-text").textContent = msg;
+  el.hidden = false;
+}
+self.addEventListener("yijeeb:ratchet-storage-error", (ev) => {
+  showSecWarn("تنبيه أمني: تعذّر حفظ حالة التشفير المحلية — قد تُفقد رسائل الجلسة عند تحديث الصفحة. أعد فتح المحادثة أو فعِّل الخزنة من الإعدادات. التفصيل: " + ((ev && ev.detail && ev.detail.message) || ""));
+});
 
 function flashStatus(msg) {
   $("status").textContent = msg;

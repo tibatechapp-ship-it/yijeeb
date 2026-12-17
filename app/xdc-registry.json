@@ -1,0 +1,26 @@
+{
+  "v": 1,
+  "pub": "BD0o5pmW+FTm7/dd57bYtFSc04N75A7LMlUt6AcQvI0694e2tNGedOfKwUZWh9CtMD5v0XGzrT7a2Nlj7m88KeY=",
+  "entries": [
+    {
+      "id": "list",
+      "srcHash": "mHAFHM7s87CLsolTfU6vR6F2BsmIvmiirVkn/neRbu0=",
+      "permissions": [
+        "storage",
+        "host-postMessage",
+        "no-network"
+      ],
+      "sig": "jwQJND4ntBD/v9Qxia43hH/GR+EvhiIUpF8gSdagl9hWYifE1q44R/Ft1hd8+vDL3r5G99BZcvQUEp6673lqQQ=="
+    },
+    {
+      "id": "poll",
+      "srcHash": "/ZIH5ET0/12QxKaU3gCZFq8R6mXQRlEMLYCXDiAZcYA=",
+      "permissions": [
+        "storage",
+        "host-postMessage",
+        "no-network"
+      ],
+      "sig": "RwSGzo8CL4KZm9wmgTPbBSu1GOMroZuR+L3WVo2JjkwsV5oPIm4HfglZWPyoeYuEjLiIbY/qCu8a3jePH4PWDw=="
+    }
+  ]
+}

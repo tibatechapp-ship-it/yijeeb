@@ -15,7 +15,12 @@ ENGLISH
 2. PERMITTED USE
    End users may use the officially distributed application (web,
    Android, or any store build published by the Owner) as intended,
-   for personal, non-commercial communication purposes.
+   for personal, non-commercial communication purposes. Using the
+   officially distributed application or the Owner's hosted service
+   for one's own lawful business activity — including merchants using
+   it for catalogs, orders, invoices, and customer communication —
+   is NOT itself a prohibited commercial use; the prohibitions in
+   Section 3 target the Software and its source code.
 
 3. STRICTLY PROHIBITED — WITHOUT PRIOR WRITTEN PERMISSION FROM THE OWNER:
    a) Copying, reproducing, or redistributing the source code, in
@@ -24,7 +29,9 @@ ENGLISH
       of the Software or any portion of it.
    c) Using the Software or its code, in whole or in part, for any
       commercial purpose, including selling, licensing, sublicensing,
-      hosting as a paid service, or embedding in another product.
+      hosting as a paid service, or embedding in another product
+      (this targets the Software and its code itself — not end-user
+      activity inside the officially distributed application).
    d) Claiming authorship of, or attributing to any other party, any
       portion of the Software (plagiarism), or removing, altering, or
       obscuring copyright, trademark, or attribution notices.
@@ -65,13 +72,19 @@ ENGLISH
 2. الاستخدام المسموح
    يجوز للمستخدم النهائي استخدام التطبيق الموزَّع رسميًا (الويب أو
    أندرويد أو أي إصدار متجر نشره المالك) لغته المقصودة، لأغراض التواصل
-   الشخصي غير التجاري.
+   الشخصي غير التجاري. استخدام التطبيق الموزَّع رسميًا أو الخدمة
+   المستضافة من المالك في نشاط تجاري خاص به المستخدم النهائي — ومنه
+   استخدام التجار له في الكتالوج والطلبات والفواتير والتواصل مع
+   العملاء — ليس بحد ذاته استخدامًا تجاريًا محظورًا؛ فالمحظورات في
+   البند 3 تستهدف البرنامج وكوده المصدري لا هذا الاستخدام.
 
 3. ممنوع منعًا باتًّا — دون إذن كتابي مسبق من المالك:
    أ) نسخ الكود المصدري أو إعادة نشره، كليًا أو جزئيًا، بأي صورة أو وسيلة.
    ب) تعديل البرنامج أو تكييفه أو ترجمته أو إنشاء مشتقات منه أو من أي جزء منه.
    ج) استخدام البرنامج أو كوده كليًا أو جزئيًا لأي غرض تجاري، بما فيه
-      البيع والترخيص والاستضافة كخدمة مدفوعة أو تضمينه في منتج آخر.
+      البيع والترخيص والاستضافة كخدمة مدفوعة أو تضمينه في منتج آخر
+      (وهذا يستهدف البرنامج وكوده ذاته — لا نشاط المستخدم النهائي
+      داخل التطبيق الرسمي الموزَّع).
    د) نسبة أي جزء من البرنامج لنفسه أو لغير المالك (الانتحال)، أو إزالة
       إشعارات حقوق النشر والعلامات أو تغييرها أو حجبها.
    هـ) نشر البرنامج أو مصدره أو إعادة رفعه إلى أي مستودع أو متجر أو

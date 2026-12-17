@@ -33,8 +33,8 @@ Description: |-
   * خادم أعمى: لا يرى نصوصًا ولا جهات اتصال ولا أزمنة دقيقة.
 
   البناء متحقق قابل للتكرار: مطابقة تجزئات بنيتين مستقلتين موثقة خطوة بخطوة
-  (scripts/verify-reproducible.sh). ترخيص العميل والمستندات AGPL-3.0
-  وفق ADR-001 (نموذج الترخيص المجزأ).
+  (scripts/verify-reproducible.sh). ترخيص خاصة — جميع الحقوق محفوظة
+  وفق ADR-001 (تعديل 2026-12-17) — مسار F-Droid متوقف بهذا القرار (سجل تاريخي).
 
 RepoType: git
 Repo: https://github.com/tibatechapp-ship-it/yijeeb.git

@@ -28,6 +28,8 @@ jobs:
         run: cd server && for f in agents/examples/*_example.js; do node "$f" >/dev/null || exit 1; done
       - name: Syntax check all JS
         run: find server app scripts e2e -name '*.js' -not -path '*/node_modules/*' -print0 | xargs -0 -n1 node --check
+      - name: webxdc registry signature check
+        run: node scripts/sign-webxdc.mjs check
       - name: i18n completeness
         run: node scripts/check-i18n.js
       - name: Secret scan
