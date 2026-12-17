@@ -76,6 +76,10 @@ test("YJ-15: أنماط التحصين مثبتة في المصادر (لا تر
   const toolsSrc = read("server/agents/execution/tools.js");
   assert.ok(list.includes("Object.create(null)"), "القائمة: حالة بلا نموذج أولي");
   assert.ok(poll.includes("votes: Object.create(null)"), "الاستفتاء: أصوات بلا نموذج أولي");
+  assert.ok(list.includes("KEY_OK.test(p.id)") && poll.includes("KEY_OK.test(v)"),
+    "قائمة السماح الصريحة KEY_OK مثبتة على كل كتابة بأصل من رسالة (YJ-15b)");
+  assert.ok(list.includes("/^[A-Za-z0-9_-]{1,64}$/") && poll.includes("/^[A-Za-z0-9_-]{1,64}$/"),
+    "نمط القائمة السماحية نفسه في التطبيقين — لا تفسد خريطة مفاتيح");
   assert.ok(sw.includes("e.origin && e.origin !== self.location.origin"), "عامل الخدمة: فحص المصدر");
   assert.ok(sw.includes("origin-not-allowed"), "عامل الخدمة: قصر الجلب على أصل التطبيق");
   assert.ok(cryptoSrc.includes("function fillerIndex") && cryptoSrc.includes("256 % n"),

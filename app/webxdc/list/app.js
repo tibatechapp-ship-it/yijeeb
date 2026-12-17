@@ -5,15 +5,20 @@
   // حالة بلا نموذج أولي — مفتاح "__proto__" وارد من رسالة يبقى خاصية بيانات عادية
   const state = Object.create(null); // id → {text, done, by}
   const byId = (id) => document.getElementById(id);
+  // YJ-15b (CodeQL remote-property-injection): قائمة سماح صريحة لمفاتيح الحالة —
+  // حرف ألفائي-رقمي أو شرطة أو سطر سفلي حصرًا بسقف 64. النموذج الأولي الخالي
+  // (Object.create(null)) تحصين حقيقي، لكن التحقق الصريح هو الحاجز الذي يعترف
+  // به التحليل ويقطع الشك على أي خريطة مستقبلية
+  const KEY_OK = /^[A-Za-z0-9_-]{1,64}$/;
 
   function fold(u) {
     const p = u && u.payload;
     if (!p || typeof p !== "object") return;
-    if (p.type === "add" && typeof p.id === "string" && p.id && typeof p.text === "string" && p.text.trim()) {
+    if (p.type === "add" && typeof p.id === "string" && KEY_OK.test(p.id) && typeof p.text === "string" && p.text.trim()) {
       state[p.id] = { text: p.text.trim(), done: false, by: String(p.by || "") };
-    } else if (p.type === "toggle" && typeof p.id === "string" && state[p.id]) {
+    } else if (p.type === "toggle" && typeof p.id === "string" && KEY_OK.test(p.id) && state[p.id]) {
       state[p.id].done = !state[p.id].done;
-    } else if (p.type === "del" && typeof p.id === "string" && state[p.id]) {
+    } else if (p.type === "del" && typeof p.id === "string" && KEY_OK.test(p.id) && state[p.id]) {
       delete state[p.id];
     }
   }

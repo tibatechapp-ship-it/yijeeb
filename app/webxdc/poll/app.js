@@ -7,6 +7,10 @@
   const state = { config: null, votes: Object.create(null) };
   const byId = (id) => document.getElementById(id);
 
+  // YJ-15b (CodeQL remote-property-injection): قائمة سماح صريحة لمفتاح الصوت —
+  // نفس قاعدة تطبيق القائمة (KEY_OK) قبل أي كتابة بأصل من رسالة
+  const KEY_OK = /^[A-Za-z0-9_-]{1,64}$/;
+
   function fold(u) {
     const p = u && u.payload;
     if (!p || typeof p !== "object") return;
@@ -15,7 +19,7 @@
     } else if (p.type === "vote" && state.config) {
       const v = String(p.v || "");
       const o = Number(p.o);
-      if (v && Number.isInteger(o) && o >= 0 && o < state.config.opts.length) state.votes[v] = o;
+      if (KEY_OK.test(v) && Number.isInteger(o) && o >= 0 && o < state.config.opts.length) state.votes[v] = o;
     }
   }
 

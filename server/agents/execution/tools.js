@@ -391,8 +391,11 @@ class DocCreateTool extends Tool {
     fs.writeFileSync(tmp, this.ctx.store.fileEnc(Buffer.from("# " + title + "\n\n" + content, "utf8"), id + ".md"), { mode: 0o600 });
     fs.renameSync(tmp, p);
     try { fs.chmodSync(p, 0o600); } catch { /* بعض الأنظمة */ }
-    const bytes = fs.statSync(p).size;
-    const rec = { id, owner_id: String(actorId), title, path: p, bytes, sha256: sha256Hex(fs.readFileSync(p)), created_at: utcnow() };
+    // YJ-15b (CodeQL file-system-race): قراءة واحدة — الحجم والبصمة من البايتات
+    // المقروءة ذاتها، بلا نمط stat ثم read (نافذة تغيّر بين الاستدعائين)
+    const written = fs.readFileSync(p);
+    const bytes = written.length;
+    const rec = { id, owner_id: String(actorId), title, path: p, bytes, sha256: sha256Hex(written), created_at: utcnow() };
     this.ctx.store.insertDoc(rec);
     return ToolResult({ success: true, data: { document: { id, title, bytes, sha256: rec.sha256, path: p, created_at: rec.created_at } } });
   }
