@@ -196,11 +196,11 @@ describe("Double Ratchet — إنشاء الجلسة والتدفق الأساس
     const bob = await R.initResponder(sk, B);
     const w1 = await R.ratchetEncrypt(alice, idA, "أولى", AAD);
     await R.ratchetDecrypt(bob, idA, w1.rh, w1.ct, w1.iv, AAD);
-    // حفظ واستعادة (كما يفعل app.js عبر localStorage)
-    R.saveState("conv-1", idA, alice);
-    R.saveState("conv-1", idB, bob);
-    const alice2 = R.loadState("conv-1", idA);
-    const bob2 = R.loadState("conv-1", idB);
+    // حفظ واستعادة (كما يفعل app.js عبر وعاء الحالة)
+    await R.saveState("conv-1", idA, alice);
+    await R.saveState("conv-1", idB, bob);
+    const alice2 = await R.loadState("conv-1", idA);
+    const bob2 = await R.loadState("conv-1", idB);
     assert.ok(alice2 && bob2);
     const w2 = await R.ratchetEncrypt(alice2, idA, "متابعة", AAD);
     assert.equal(await R.ratchetDecrypt(bob2, idA, w2.rh, w2.ct, w2.iv, AAD), "متابعة");
@@ -275,19 +275,19 @@ describe("Double Ratchet — تنظيف الخيوط والمخازن", () => {
     store.clear();
     for (let i = 0; i < R.MAX_THREADS_PER_CONV + 4; i++) {
       const st = { v: 1, RK: "r", DHs: { pub: `d${i}`, priv: "p" }, DHr: null, CKs: null, CKr: null, Ns: 0, Nr: 0, PN: 0, MKSKIPPED: {}, used: 1000 + i };
-      R.saveState(conv, `t${i}`, st);
+      await R.saveState(conv, `t${i}`, st);
     }
-    R.trimThreads(conv, ["t2", "t3"]);
-    const left = R.listThreads(conv);
+    await R.trimThreads(conv, ["t2", "t3"]);
+    const left = await R.listThreads(conv);
     assert.ok(left.includes("t2") && left.includes("t3"), "المطلوب إبقاؤه بقي");
     assert.ok(left.length <= R.MAX_THREADS_PER_CONV + 2, `العدد داخل السقف + المحلي: ${left.length}`);
   });
 
   test("loadState يرفض حالة تالفة أو بإصدار مختلف", async () => {
     store.set("yijeeb-dr:conv-bad:t9", "not-json{{");
-    assert.equal(R.loadState("conv-bad", "t9"), null);
+    assert.equal(await R.loadState("conv-bad", "t9"), null);
     store.set("yijeeb-dr:conv-bad:t9", JSON.stringify({ v: 99 }));
-    assert.equal(R.loadState("conv-bad", "t9"), null);
+    assert.equal(await R.loadState("conv-bad", "t9"), null);
     store.delete("yijeeb-dr:conv-bad:t9");
   });
 });

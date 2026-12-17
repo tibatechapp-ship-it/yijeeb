@@ -172,6 +172,55 @@
     return dec.decode(pt);
   }
 
+  // ===== X3DH (ADR-006): مفتاح توقيع ECDSA P-256 + تحقق المنحنى على العميل =====
+  // مفتاح التوقيع مستقل عن هوية ECDH، وعلانيته مسجلة لدى الخادم لحساب واحد لا يتغير.
+  async function genEcdsaKeypair() {
+    const kp = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    return { pub: b64(await crypto.subtle.exportKey("raw", kp.publicKey)), priv: b64(await crypto.subtle.exportKey("pkcs8", kp.privateKey)) };
+  }
+  async function importEcdsaPriv(pkcs8B64) {
+    return crypto.subtle.importKey("pkcs8", unb64(pkcs8B64), { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+  }
+  async function importEcdsaPub(rawB64) {
+    return crypto.subtle.importKey("raw", unb64(rawB64), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  }
+  // التوقيع بصيغة raw r||s (64 بايت) — متوافق مع dsaEncoding:ieee-p1363 الخادمي
+  async function signEcdsaRaw(privPkcs8B64, msgBytes) {
+    const key = await importEcdsaPriv(privPkcs8B64);
+    return b64(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, msgBytes));
+  }
+  async function verifyEcdsaRaw(pubRawB64, sigB64, msgBytes) {
+    try {
+      const key = await importEcdsaPub(pubRawB64);
+      const sig = unb64(sigB64);
+      if (sig.length !== 64) return false;
+      return await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, sig, msgBytes);
+    } catch { return false; }
+  }
+  // تحقق نقطة P-256 على العميل (نفس قاعدة الخادم — BigInt بلا اعتماديات):
+  // raw 65 بايت 0x04‖X‖Y مع y² ≡ x³ − 3x + b (mod p)
+  const P256_P = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFFn;
+  const P256_B = 0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604Bn;
+  function isValidP256Raw(pubB64) {
+    if (typeof pubB64 !== "string" || !pubB64.length || pubB64.length > 200) return false;
+    let raw;
+    try { raw = Uint8Array.from(atob(String(pubB64)), (c) => c.charCodeAt(0)); } catch { return false; }
+    if (raw.length !== 65 || raw[0] !== 0x04) return false;
+    try {
+      const x = BigInt("0x" + Array.from(raw.slice(1, 33)).map((b) => b.toString(16).padStart(2, "0")).join(""));
+      const y = BigInt("0x" + Array.from(raw.slice(33)).map((b) => b.toString(16).padStart(2, "0")).join(""));
+      if (x <= 0n || x >= P256_P || y <= 0n || y >= P256_P) return false;
+      const lhs = (y * y) % P256_P;
+      const rhs = ((x * x % P256_P) * x + P256_P - 3n * x + P256_B) % P256_P;
+      return lhs === rhs;
+    } catch { return false; }
+  }
+  // معرّف مفتاح قصير فريد (kid): أول 16 حرف hex من SHA-256 على bytes المفتاح
+  async function kidFor(pubB64) {
+    const fp = await sha256Hex(pubB64);
+    return fp.slice(0, 16);
+  }
+
   async function encryptFile(key, arrayBuffer) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, arrayBuffer);
@@ -349,6 +398,7 @@
     wrapForDevice, unwrapFromDevice,
     pqDeviceAvailable, generatePQDeviceKeypair, pickWrapPath,
     wrapForDevicePQ, unwrapFromDevicePQ, hybridKey,
+    genEcdsaKeypair, signEcdsaRaw, verifyEcdsaRaw, isValidP256Raw, kidFor,
     encryptFile, decryptFile,
     deriveBackupKey, generateRecoveryCode, createKeyBackup, restoreFromBackup,
     sha256Hex, safetyNumber, safetyWords,

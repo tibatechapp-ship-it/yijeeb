@@ -80,13 +80,13 @@ describe("TYB-8: Node 24 موحّد وفحص القدرة في pq.js", () => {
 
 /* ============ TYB-9: فشل حفظ الرتشة مرئي ============ */
 describe("TYB-9: فشل حفظ حالة الرتشة مرئي لا صامت", () => {
-  test("امتلاء الحصة يبث yijeeb:ratchet-storage-error", () => {
+  test("امتلاء الحصة يبث yijeeb:ratchet-storage-error", async () => {
     const events = [];
     const listener = (e) => events.push(e.detail);
     self.addEventListener("yijeeb:ratchet-storage-error", listener);
     const origSet = localStorage.setItem;
     localStorage.setItem = () => { const err = new Error("quota exceeded"); err.name = "QuotaExceededError"; throw err; };
-    try { R.saveState("conv-x", "t1", { v: 1, RK: "k" }); }
+    try { await R.saveState("conv-x", "t1", { v: 1, RK: "k" }); }
     finally {
       localStorage.setItem = origSet;
       self.removeEventListener("yijeeb:ratchet-storage-error", listener);
@@ -95,13 +95,13 @@ describe("TYB-9: فشل حفظ حالة الرتشة مرئي لا صامت", ()
     assert.equal(events[0].op, "حفظ");
     assert.match(events[0].message, /quota/);
   });
-  test("الحفظ السليم يعمل — العقد محفوظ (roundtrip/drop/null)", () => {
+  test("الحفظ السليم يعمل — العقد محفوظ (roundtrip/drop/null)", async () => {
     const st = { v: 1, RK: "rk", DHs: { pub: "p", priv: "q" }, MKSKIPPED: {} };
-    R.saveState("conv-y", "t2", st);
-    assert.deepEqual(R.loadState("conv-y", "t2"), st);
-    assert.equal(R.loadState("conv-z", "nope"), null);
-    R.dropState("conv-y", "t2");
-    assert.equal(R.loadState("conv-y", "t2"), null);
+    await R.saveState("conv-y", "t2", st);
+    assert.deepEqual(await R.loadState("conv-y", "t2"), st);
+    assert.equal(await R.loadState("conv-z", "nope"), null);
+    await R.dropState("conv-y", "t2");
+    assert.equal(await R.loadState("conv-y", "t2"), null);
   });
 });
 

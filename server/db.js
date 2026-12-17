@@ -380,6 +380,44 @@ const MIGRATIONS = [
       db.exec("UPDATE group_key_versions SET wrapper_pubkey = (SELECT public_key FROM users WHERE users.id = group_key_versions.wrapped_by) WHERE wrapper_pubkey IS NULL");
     },
   },
+  {
+    v: 6,
+    // X3DH (ADR-006): مفاتيح مسبقة موقعة لإقامة جلسات DM.
+    // - prekeys: SPK (موقعة بمفتاح توقيع الحساب) + OPK (استخدام مرة واحدة — used_at
+    //   يميّز المستهلكة فلا تُعاد للجلب أبدًا). kid معرف فريد يوّلد بالعميل.
+    // - users.signing_pubkey: مفتاح توقيع ECDSA P-256 للحساب — يُسجل أول مرة عند
+    //   رفع دفعة، ثم يثبت (أي تغيير لاحق = رفض؛ تدويره جولة لاحقة مسموّكة).
+    // - prekey_wraps: خصوصيات المفاتيح ملفوفة لكل جهاز نشط للمالك (ECDP جهاز) —
+    //   الخادم مخزن أغلفة فقط لا يفكها؛ أي جهاز يفتح خصوصية الجهاز الذي رفع الدفعة.
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS prekeys (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          kid TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK(kind IN ('spk','opk')),
+          spki TEXT NOT NULL,
+          sig TEXT,
+          retired_at INTEGER,
+          used_at INTEGER,
+          created_at INTEGER NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_pk_user_kid ON prekeys(user_id, kid);
+        CREATE INDEX IF NOT EXISTS idx_pk_fetch ON prekeys(user_id, kind, used_at);
+        CREATE TABLE IF NOT EXISTS prekey_wraps (
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          device_id TEXT NOT NULL,
+          pid TEXT NOT NULL,
+          payload TEXT NOT NULL,
+          iv TEXT NOT NULL,
+          sender_pk TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          PRIMARY KEY (user_id, device_id, pid)
+        );
+      `);
+      try { db.exec("ALTER TABLE users ADD COLUMN signing_pubkey TEXT"); } catch { /* موجود */ }
+    },
+  },
 ];
 
 function runMigrations() {
@@ -727,6 +765,26 @@ const stmts = {
   deleteDeviceKeyWrap: db.prepare(`DELETE FROM device_key_wraps WHERE device_id = ? AND user_id = ?`),
   // دوران هوية الحساب يجعل كل التغليفات القديمة ميتة (تغلّف مفتاحًا ملغى) — تُحذف
   deleteDeviceKeyWrapsForUser: db.prepare(`DELETE FROM device_key_wraps WHERE user_id = ?`),
+  /* ---------------- X3DH prekeys (ADR-006) ---------------- */
+  getSigningPubkey: db.prepare(`SELECT signing_pubkey FROM users WHERE id = ?`),
+  setSigningPubkey: db.prepare(`UPDATE users SET signing_pubkey = ? WHERE id = ? AND signing_pubkey IS NULL`),
+  findUserByPublicKey: db.prepare(`SELECT id, username FROM users WHERE public_key = ?`),
+  insertPrekey: db.prepare(`INSERT OR IGNORE INTO prekeys (user_id, kid, kind, spki, sig, created_at) VALUES (?, ?, ?, ?, ?, ?)`),
+  retireOtherSpks: db.prepare(`UPDATE prekeys SET retired_at = ? WHERE user_id = ? AND kind = 'spk' AND kid != ? AND retired_at IS NULL`),
+  pruneRetiredSpks: db.prepare(`DELETE FROM prekeys WHERE user_id = ? AND kind = 'spk' AND retired_at IS NOT NULL AND retired_at < ?`),
+  currentSpk: db.prepare(`SELECT kid, spki, sig FROM prekeys WHERE user_id = ? AND kind = 'spk' AND retired_at IS NULL ORDER BY created_at DESC LIMIT 1`),
+  countUnusedOpks: db.prepare(`SELECT COUNT(*) AS c FROM prekeys WHERE user_id = ? AND kind = 'opk' AND used_at IS NULL`),
+  pickUnusedOpk: db.prepare(`SELECT id, kid, spki FROM prekeys WHERE user_id = ? AND kind = 'opk' AND used_at IS NULL ORDER BY created_at ASC LIMIT 1`),
+  markOpkUsed: db.prepare(`UPDATE prekeys SET used_at = ? WHERE id = ? AND used_at IS NULL`),
+  pruneOldUsedOpks: db.prepare(`DELETE FROM prekeys WHERE id IN (SELECT id FROM prekeys WHERE user_id = ? AND kind = 'opk' AND used_at IS NOT NULL ORDER BY used_at ASC LIMIT ?)`),
+  upsertPrekeyWrap: db.prepare(`
+    INSERT INTO prekey_wraps (user_id, device_id, pid, payload, iv, sender_pk, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(user_id, device_id, pid) DO UPDATE SET
+      payload = excluded.payload, iv = excluded.iv, sender_pk = excluded.sender_pk, created_at = excluded.created_at
+  `),
+  getPrekeyWrap: db.prepare(`SELECT payload, iv, sender_pk FROM prekey_wraps WHERE user_id = ? AND device_id = ? AND pid = ?`),
+  deletePrekeyWrapsForUser: db.prepare(`DELETE FROM prekey_wraps WHERE user_id = ? AND device_id = ?`),
   /* ---------------- أحداث الأجهزة (F5-ت24) ---------------- */
   insertDeviceEvent: db.prepare(
     `INSERT INTO device_events (user_id, device_id, event, at) VALUES (?, ?, ?, ?)`
