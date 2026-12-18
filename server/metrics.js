@@ -11,6 +11,7 @@ const counters = {
   devices_registered: 0,
   device_revocations: 0,
   rtc_configs: 0,
+  xff_untrusted: 0, // P0-03: ترويسات X-Forwarded-* وصلت والثقة صفر (تُهمل)
 };
 
 function inc(name, by = 1) {

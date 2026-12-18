@@ -30,7 +30,13 @@ jobs:
       - name: Lint (zero problems gate)
         run: cd server && npm run lint
       - name: Unit + integration tests
-        run: cd server && npm test
+        run: |
+          set -o pipefail
+          cd server && npm test 2>&1 | tee /tmp/test-out.txt
+      - name: README test count matches this run (P0-05)
+        run: |
+          node scripts/update-test-count.mjs /tmp/test-out.txt
+          git diff --exit-code README.md || { echo "FAIL: عدد الاختبارات في README لا يطابق تشغيل CI"; exit 1; }
       - name: "Coverage gate c8 — lines/statements 85%, functions 80%, branches 70% (actual 72.7% at gate raise)"
         run: cd server && npm run coverage
       - name: Agent flow examples (11)
@@ -45,6 +51,14 @@ jobs:
           WEBXDC_PUB_SHA256: "a5b1448469528479a5cf23151ebd55691e278efdd429e7194cf3857c96f8f9da"
       - name: i18n completeness
         run: node scripts/check-i18n.js
+      - name: Accessibility naming guard — zero unnamed buttons/fields (P0-04)
+        run: node scripts/check-a11y.js
+      - name: Copy guard — «طرف-لطرف» regression (P0-05)
+        run: |
+          if grep -rn "لططف" --include='*.md' --include='*.js' --include='*.html' --exclude-dir=node_modules --exclude-dir=.git . ; then
+            echo "FAIL: «لططف» عادت إلى المستودع — الصواب «طرف-لطرف»"
+            exit 1
+          fi
       - name: Secret scan
         run: bash scripts/scan-secrets.sh
       - name: Dependency audit
@@ -58,6 +72,28 @@ jobs:
           path: sbom-server.json
       - name: HTTP smoke test
         run: bash scripts/run-smoke.sh
+
+  android:
+    # P0-06: شرط Google Play منذ 31-08-2026 — targetSdk 36 وحزمة تُبنى في كل دفعة
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+      - name: Build debug APK + release AAB (unsigned — التوقيع الإنتاجي بجهاز المالك)
+        run: cd android && ./gradlew --no-daemon assembleDebug bundleRelease
+      - name: Verify targetSdk=36 in the merged manifest of the built package
+        run: |
+          MANIFEST="$(find android/app/build/intermediates -name 'AndroidManifest.xml' -path '*merged*' | head -1)"
+          test -n "${MANIFEST}" || { echo "FAIL: لا بيان مدموج في مخرجات البناء"; exit 1; }
+          echo "merged manifest: ${MANIFEST}"
+          grep -o 'android:minSdkVersion="[0-9]*"' "${MANIFEST}"
+          grep -o 'android:targetSdkVersion="[0-9]*"' "${MANIFEST}"
+          grep -q 'android:targetSdkVersion="36"' "${MANIFEST}" || { echo "FAIL: targetSdk ليس 36"; exit 1; }
 
   e2e:
     runs-on: ubuntu-24.04

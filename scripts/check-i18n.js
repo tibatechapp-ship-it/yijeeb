@@ -9,7 +9,7 @@ const used = new Set();
 for (const f of files) {
   const s = fs.readFileSync(path.join(appDir, f), "utf8");
   for (const m of s.matchAll(/\b(?:t|T)\(\s*"([A-Za-z0-9_]+)"/g)) used.add(m[1]);
-  for (const m of s.matchAll(/data-i18n(?:-ph)?="([A-Za-z0-9_]+)"/g)) used.add(m[1]);
+  for (const m of s.matchAll(/data-i18n(?:-ph|-aria)?="([A-Za-z0-9_]+)"/g)) used.add(m[1]);
 }
 const src = fs.readFileSync(path.join(appDir, "i18n.js"), "utf8");
 const dicts = {};

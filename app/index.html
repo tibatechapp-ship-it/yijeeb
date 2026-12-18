@@ -36,7 +36,7 @@
     </div>
     <p data-i18n="lockGateHint">أدخل رمز القفل للمتابعة</p>
     <form id="lock-form">
-      <input id="lock-pin" type="password" inputmode="numeric" autocomplete="off" data-i18n-ph="lockPinPh" placeholder="رمز القفل" maxlength="32" required />
+      <input data-i18n-aria="a11yLockPin" aria-label="رمز القفل" id="lock-pin" type="password" inputmode="numeric" autocomplete="off" data-i18n-ph="lockPinPh" placeholder="رمز القفل" maxlength="32" required />
       <button type="submit" id="lock-submit" data-i18n="lockUnlock">فتح</button>
     </form>
     <p id="lock-error" class="error"></p>
@@ -56,9 +56,9 @@
       <button class="tab" data-mode="register" data-i18n="register">حساب جديد</button>
     </div>
     <form id="auth-form">
-      <input id="username" data-i18n-ph="username" placeholder="اسم المستخدم" autocomplete="username" maxlength="24" required />
-      <input id="password" type="password" data-i18n-ph="password" placeholder="كلمة المرور" autocomplete="current-password" maxlength="72" required />
-      <select id="locale">
+      <input data-i18n-aria="a11yUsername" aria-label="اسم المستخدم" id="username" data-i18n-ph="username" placeholder="اسم المستخدم" autocomplete="username" maxlength="24" required />
+      <input data-i18n-aria="a11yPassword" aria-label="كلمة المرور" id="password" type="password" data-i18n-ph="password" placeholder="كلمة المرور" autocomplete="current-password" maxlength="72" required />
+      <select data-i18n-aria="a11yLocale" aria-label="لغة الواجهة" id="locale">
         <option value="ar">العربية</option>
         <option value="en">English</option>
         <option value="fr">Français</option>
@@ -116,7 +116,7 @@
       <h3 data-i18n="stories">ستوريات (24 ساعة)</h3>
       <p class="hint" data-i18n="storiesHint">مرئية لمن يشاركك محادثة — مشفرة لكل مستلم.</p>
       <form id="story-form" class="tab-form">
-        <input id="story-input" data-i18n-ph="storyPlaceholder" placeholder="بماذا تريد أن تجيب؟" maxlength="280" />
+        <input data-i18n-aria="a11yStoryInput" aria-label="حقل الحالة الجديدة" id="story-input" data-i18n-ph="storyPlaceholder" placeholder="بماذا تريد أن تجيب؟" maxlength="280" />
         <button type="submit" data-i18n="post">نشر</button>
       </form>
       <div id="stories-list" class="stories-list"></div>
@@ -135,7 +135,7 @@
     <!-- F5-ت19: لوحة طلبات الانضمام للمضيف -->
     <div id="room-reqs" class="hidden"></div>
     <div class="search-row">
-      <input id="search" data-i18n-ph="search" placeholder="ابحث في الرسائل..." />
+      <input data-i18n-aria="a11ySearch" aria-label="بحث في الرسائل" id="search" data-i18n-ph="search" placeholder="ابحث في الرسائل..." />
     </div>
     <button id="load-older" class="load-older hidden" data-i18n="loadOlder">تحميل أقدم</button>
     <div id="messages" class="messages"></div>
@@ -162,7 +162,7 @@
       <button aria-label="تطبيق مصغّر" type="button" id="app-btn" class="icon round" title="تطبيق مصغّر">🧩</button>
       <button aria-label="طلب" type="button" id="order-btn" class="icon round" title="طلب">📋</button>
       <button aria-label="تسجيل رسالة صوتية" type="button" id="mic-btn" class="icon round">🎤</button>
-      <input id="msg-input" autocomplete="off" data-i18n-ph="writeMsg" placeholder="اكتب رسالة..." />
+      <input data-i18n-aria="a11yMsgInput" aria-label="نص الرسالة" id="msg-input" autocomplete="off" data-i18n-ph="writeMsg" placeholder="اكتب رسالة..." />
       <button type="submit" class="send">➤</button>
     </form>
   </section>
@@ -200,7 +200,7 @@
     <div id="asst-msgs" class="asst-msgs"></div>
     <p id="asst-typing" class="asst-typing hidden" data-i18n="asstThinking">يفكّر…</p>
     <form id="asst-form" class="asst-composer">
-      <input id="asst-input" autocomplete="off" data-i18n-ph="asstPh" placeholder="اسأل المساعد… ابحث، ترجم، لخّص، ذكّرني" maxlength="500" />
+      <input data-i18n-aria="a11yAsstInput" aria-label="سؤال إلى المساعد" id="asst-input" autocomplete="off" data-i18n-ph="asstPh" placeholder="اسأل المساعد… ابحث، ترجم، لخّص، ذكّرني" maxlength="500" />
       <button type="submit" class="send">➤</button>
     </form>
   </section>
@@ -231,9 +231,9 @@
   <div class="modal-card">
     <h3 data-i18n="newGroup">مجموعة جديدة</h3>
     <form id="group-form">
-      <input id="group-name" data-i18n-ph="groupName" placeholder="اسم المجموعة" required maxlength="64" />
-      <textarea id="group-members" data-i18n-ph="members" placeholder="أعضاء (مفصولة بفواصل)" rows="3"></textarea>
-      <select id="group-type">
+      <input data-i18n-aria="a11yGroupName" aria-label="اسم المجموعة" id="group-name" data-i18n-ph="groupName" placeholder="اسم المجموعة" required maxlength="64" />
+      <textarea data-i18n-aria="a11yGroupMembers" aria-label="أعضاء المجموعة" id="group-members" data-i18n-ph="members" placeholder="أعضاء (مفصولة بفواصل)" rows="3"></textarea>
+      <select data-i18n-aria="a11yGroupType" aria-label="نوع المجموعة" id="group-type">
         <option value="group" data-i18n="group">مجموعة</option>
         <option value="channel" data-i18n="channel">قناة</option>
       </select>
@@ -251,7 +251,7 @@
     <div id="recovery-display" class="code-box"></div>
     <button id="copy-recovery" class="ghost" data-i18n="copy">نسخ</button>
     <label class="check-row">
-      <input type="checkbox" id="ack-recovery" />
+      <input type="checkbox" data-i18n-aria="a11yAckRecovery" aria-label="خيار استرداد الإيصالات" id="ack-recovery" />
       <span data-i18n="ackSaved">حفظته في مكان آمن</span>
     </label>
     <button id="confirm-recovery" disabled class="primary" data-i18n="cont">متابعة</button>
@@ -269,7 +269,7 @@
     </div>
     <div class="set-row">
       <span data-i18n="theme">المظهر</span>
-      <select id="theme-select">
+      <select data-i18n-aria="a11yThemeSelect" aria-label="المظهر" id="theme-select">
         <option value="dark" data-i18n="dark">داكن</option>
         <option value="light" data-i18n="light">فاتح</option>
       </select>
@@ -277,8 +277,8 @@
     <details class="set-details">
       <summary data-i18n="changePass">تغيير كلمة المرور</summary>
       <form id="pass-form">
-        <input id="old-pass" type="password" data-i18n-ph="oldPass" placeholder="القديمة" autocomplete="current-password" />
-        <input id="new-pass" type="password" data-i18n-ph="newPass" placeholder="الجديدة" autocomplete="new-password" />
+        <input data-i18n-aria="a11yOldPass" aria-label="كلمة المرور الحالية" id="old-pass" type="password" data-i18n-ph="oldPass" placeholder="القديمة" autocomplete="current-password" />
+        <input data-i18n-aria="a11yNewPass" aria-label="كلمة المرور الجديدة" id="new-pass" type="password" data-i18n-ph="newPass" placeholder="الجديدة" autocomplete="new-password" />
         <button type="submit" class="primary" data-i18n="changePass">تغيير كلمة المرور</button>
       </form>
       <p id="pass-msg" class="hint"></p>
@@ -301,9 +301,9 @@
       <summary data-i18n="applockTitle">قفل التطبيق (ثلاثة رموز)</summary>
       <p class="hint" data-i18n="applockHint">رمز حقيقي يفتح حسابك الكامل، رمز مخادع يفتح ملفًا نظيفًا منفصل التخزين (قاعدة مستقلة بلا أي من بياناتك)، ورمز مسح يمحو كل البيانات المحلية فورًا بلا استرداد — جميعها مملحة ومجزأة PBKDF2 ولا يعلم الخادم بوجودها أبدًا.</p>
       <div id="applock-setup">
-        <input id="applock-real" type="password" data-i18n-ph="applockRealPh" placeholder="الرمز الحقيقي (4+)" autocomplete="new-password" maxlength="32" />
-        <input id="applock-decoy" type="password" data-i18n-ph="applockDecoyPh" placeholder="الرمز المخادع (اختياري)" autocomplete="new-password" maxlength="32" />
-        <input id="applock-wipe" type="password" data-i18n-ph="applockWipePh" placeholder="رمز المسح (اختياري)" autocomplete="new-password" maxlength="32" />
+        <input data-i18n-aria="a11yApplockReal" aria-label="رمز القفل الحقيقي" id="applock-real" type="password" data-i18n-ph="applockRealPh" placeholder="الرمز الحقيقي (4+)" autocomplete="new-password" maxlength="32" />
+        <input data-i18n-aria="a11yApplockDecoy" aria-label="رمز الشاشة المزيفة" id="applock-decoy" type="password" data-i18n-ph="applockDecoyPh" placeholder="الرمز المخادع (اختياري)" autocomplete="new-password" maxlength="32" />
+        <input data-i18n-aria="a11yApplockWipe" aria-label="رمز محو البيانات" id="applock-wipe" type="password" data-i18n-ph="applockWipePh" placeholder="رمز المسح (اختياري)" autocomplete="new-password" maxlength="32" />
         <button id="applock-enable-btn" class="primary" data-i18n="applockEnable">تفعيل</button>
       </div>
       <button id="applock-disable-btn" class="ghost hidden" data-i18n="applockDisable">إزالة القفل (بالرمز الحقيقي)</button>
@@ -318,18 +318,18 @@
     <details class="set-details">
       <summary data-i18n="rulesTitle">التمييز والتجاهل (محلي خالص)</summary>
       <p class="hint" data-i18n="rulesHint">كلمات تُبرز الرسائل المطابقة، وكلمات تُكتم أصحابها — تُخزَّن مشفرة على جهازك ولا تصل الخادم أبدًا (سطر أو فاصلة لكل كلمة).</p>
-      <input id="mentions-rules" type="text" data-i18n-ph="mentionsPh" placeholder="كلمات التمييز" />
-      <input id="ignores-rules" type="text" data-i18n-ph="ignoresPh" placeholder="كلمات التجاهل" />
-      <label class="set-check"><input type="checkbox" id="jitter-toggle" /> <span data-i18n="jitterLabel">تأخير إرسال عشوائي (0–2 ثانية) — كسر الارتباط الزمني</span></label>
+      <input data-i18n-aria="a11yMentionsRules" aria-label="قواعد الإشارات" id="mentions-rules" type="text" data-i18n-ph="mentionsPh" placeholder="كلمات التمييز" />
+      <input data-i18n-aria="a11yIgnoresRules" aria-label="قواعد التجاهل" id="ignores-rules" type="text" data-i18n-ph="ignoresPh" placeholder="كلمات التجاهل" />
+      <label class="set-check"><input type="checkbox" data-i18n-aria="a11yJitterToggle" aria-label="تفعيل التشويش الزمني" id="jitter-toggle" /> <span data-i18n="jitterLabel">تأخير إرسال عشوائي (0–2 ثانية) — كسر الارتباط الزمني</span></label>
       <p id="rules-status" class="hint"></p>
     </details>
     <details class="set-details">
       <summary data-i18n="busyTitle">الرد التلقائي (وضع مشغول)</summary>
       <p class="hint" data-i18n="busyHint">يرد تلقائيًا برسالة مشفرة على من يراسلك خلال ساعات محددة — لا يُخبر الخادم بحالتك أبدًا.</p>
-      <label class="set-check"><input type="checkbox" id="busy-toggle" /> <span data-i18n="busyOn">تفعيل وضع المشغول</span></label>
-      <input id="busy-text" type="text" data-i18n-ph="busyTextPh" placeholder="نص الرد التلقائي" />
-      <input id="busy-hours" type="text" data-i18n-ph="busyHoursPh" placeholder="ساعات العمل 09:00-17:00 (فارغ = دائمًا)" style="direction:ltr" />
-      <input id="busy-exceptions" type="text" data-i18n-ph="busyExcPh" placeholder="أسماء مستثناة (فاصلة بينها)" />
+      <label class="set-check"><input type="checkbox" data-i18n-aria="a11yBusyToggle" aria-label="تفعيل حالة الانشغال" id="busy-toggle" /> <span data-i18n="busyOn">تفعيل وضع المشغول</span></label>
+      <input data-i18n-aria="a11yBusyText" aria-label="نص حالة الانشغال" id="busy-text" type="text" data-i18n-ph="busyTextPh" placeholder="نص الرد التلقائي" />
+      <input data-i18n-aria="a11yBusyHours" aria-label="ساعات الانشغال" id="busy-hours" type="text" data-i18n-ph="busyHoursPh" placeholder="ساعات العمل 09:00-17:00 (فارغ = دائمًا)" style="direction:ltr" />
+      <input data-i18n-aria="a11yBusyExceptions" aria-label="استثناءات الانشغال" id="busy-exceptions" type="text" data-i18n-ph="busyExcPh" placeholder="أسماء مستثناة (فاصلة بينها)" />
       <p id="busy-status" class="hint"></p>
     </details>
     <details class="set-details">
@@ -337,7 +337,7 @@
       <p class="hint" data-i18n="backupHint">صدّر سجلك ومفاتيحك في ملف مشفر بعبارة تحددها (PBKDF2 + AES-GCM) — الخادم لا يرى العبارة ولا الملف. الاستيراد يرجع الرسائل كمحادثات أرشيفية.</p>
       <button id="backup-export-btn" class="ghost" data-i18n="backupExport">تصدير ملف مشفر</button>
       <button id="backup-import-btn" class="ghost" data-i18n="backupImport">استيراد ملف</button>
-      <input id="backup-file" type="file" accept="application/json" class="hidden" />
+      <input data-i18n-aria="a11yBackupFile" aria-label="ملف النسخة الاحتياطية" id="backup-file" type="file" accept="application/json" class="hidden" />
       <p id="backup-status" class="hint"></p>
     </details>
     <details class="set-details" id="google-details">
@@ -353,7 +353,7 @@
     <details class="set-details">
       <summary data-i18n="accDelTitle">حذف الحساب (نهائي فوري)</summary>
       <p class="hint" data-i18n="accDelHint">حذف ذاتي متوافق مع PDPL: تُحيَّر هويتك فورًا وتُمحى أجهزتك وجلساتك ومفاتيحك المسبقة ونسخك وعضوياتك — رسائلك المعتمة تبقى بلا ربط هُويّة. لا تراجع بعد التأكيد.</p>
-      <input id="acc-del-pass" type="password" data-i18n-ph="accDelPassPh" placeholder="كلمة المرور للتأكيد (حسابات كلمة المرور)" autocomplete="current-password" />
+      <input data-i18n-aria="a11yAccDelPass" aria-label="كلمة المرور لتأكيد حذف الحساب" id="acc-del-pass" type="password" data-i18n-ph="accDelPassPh" placeholder="كلمة المرور للتأكيد (حسابات كلمة المرور)" autocomplete="current-password" />
       <button id="acc-del-btn" class="ghost danger">حذف حسابي نهائيًا</button>
       <p id="acc-del-status" class="hint"></p>
     </details>
@@ -376,7 +376,7 @@
     <p class="hint" data-i18n="safetyQrHint">هذا رمز QR لمفتاحك العام. دع الطرف الآخر يمسحه، أو امسح رمزه أدناه.</p>
     <div class="safety-actions">
       <button id="safety-scan" class="ghost" data-i18n="safetyScan">مسح بالكاميرا</button>
-      <input id="safety-manual" data-i18n-ph="safetyManualPh" placeholder="أو الصق المفتاح العام للطرف الآخر" />
+      <input data-i18n-aria="a11ySafetyManual" aria-label="نص التحقق اليدوي" id="safety-manual" data-i18n-ph="safetyManualPh" placeholder="أو الصق المفتاح العام للطرف الآخر" />
       <button id="safety-verify" class="primary" data-i18n="safetyVerify">تحقق</button>
     </div>
     <video id="safety-video" class="safety-video hidden" autoplay playsinline muted></video>
@@ -416,9 +416,9 @@
     <p class="hint" data-i18n="catHint">بنود وأسعار داخل الحاوية المشفرة نفسها — يُشارك كرسالة عادية، والخادم لا يرى شيئًا.</p>
     <div id="cat-items"></div>
     <div class="cat-row">
-      <input id="cat-name" maxlength="80" data-i18n-ph="catNamePh" placeholder="اسم البند">
-      <input id="cat-price" maxlength="24" data-i18n-ph="catPricePh" placeholder="السعر">
-      <input id="cat-desc" maxlength="200" data-i18n-ph="catDescPh" placeholder="وصف (اختياري)">
+      <input data-i18n-aria="a11yCatName" aria-label="اسم المنتج" id="cat-name" maxlength="80" data-i18n-ph="catNamePh" placeholder="اسم البند">
+      <input data-i18n-aria="a11yCatPrice" aria-label="السعر" id="cat-price" maxlength="24" data-i18n-ph="catPricePh" placeholder="السعر">
+      <input data-i18n-aria="a11yCatDesc" aria-label="وصف المنتج" id="cat-desc" maxlength="200" data-i18n-ph="catDescPh" placeholder="وصف (اختياري)">
     </div>
     <div class="cat-actions">
       <button id="cat-add" class="ghost" data-i18n="catAdd">إضافة بند</button>
@@ -432,19 +432,19 @@
     <h4 class="dash-h" data-i18n="bcTitle">بث تجميعي مشفر</h4>
     <p class="hint" data-i18n="bcHint">رسالة واحدة إلى قائمة عملائك — تُشفّر لكل عميل في محادثته الخاصة بمفتاحها هو، ولا يرى الخادم القائمة ولا المحتوى.</p>
     <div class="bc-row">
-      <select id="bc-list"></select>
-      <input id="bc-name" maxlength="40" data-i18n-ph="bcListName" placeholder="اسم القائمة">
+      <select data-i18n-aria="a11yBcList" aria-label="قائمة البث" id="bc-list"></select>
+      <input data-i18n-aria="a11yBcName" aria-label="اسم قائمة البث" id="bc-name" maxlength="40" data-i18n-ph="bcListName" placeholder="اسم القائمة">
       <div class="cat-actions">
         <button id="bc-new" class="ghost" data-i18n="bcNewList">قائمة جديدة</button>
         <button id="bc-del" class="ghost" data-i18n="bcDelList">حذف القائمة</button>
       </div>
     </div>
     <div class="bc-row">
-      <select id="bc-add-sel"></select>
+      <select data-i18n-aria="a11yBcAddSel" aria-label="جهة تُضاف إلى القائمة" id="bc-add-sel"></select>
       <button id="bc-add" class="ghost" data-i18n="bcAddMember">إضافة عميل</button>
     </div>
     <div id="bc-members"></div>
-    <textarea id="bc-text" rows="2" maxlength="500" data-i18n-ph="bcComposePh" placeholder="نص البث…"></textarea>
+    <textarea data-i18n-aria="a11yBcText" aria-label="نص رسالة البث" id="bc-text" rows="2" maxlength="500" data-i18n-ph="bcComposePh" placeholder="نص البث…"></textarea>
     <div class="cat-actions">
       <button id="bc-send" data-i18n="bcSend">بث الآن</button>
       <span id="bc-plan" class="bc-plan"></span>
@@ -458,7 +458,7 @@
   <div class="modal-card">
     <h3 data-i18n="gSearchTitle">بحث شامل</h3>
     <p class="hint" data-i18n="gSearchHint">ابحث في النص والصوت المفكوك وأسماء الملفات عبر كل المحادثات — الفهرس على جهازك حصرًا.</p>
-    <input id="gsearch-input" data-i18n-ph="gSearchPh" placeholder="ابحث في كل المحادثات…" autocomplete="off" />
+    <input data-i18n-aria="a11yGsearch" aria-label="البحث العام" id="gsearch-input" data-i18n-ph="gSearchPh" placeholder="ابحث في كل المحادثات…" autocomplete="off" />
     <div id="gsearch-results" class="g-results"></div>
     <button id="close-gsearch" class="ghost" data-i18n="close">إغلاق</button>
   </div>
