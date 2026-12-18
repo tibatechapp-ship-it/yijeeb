@@ -1455,18 +1455,32 @@ function render2faEnabled(box) {
 async function setup2fa() {
   const box = $("twofa-box");
   try {
-    const r = await api("/api/auth/2fa/setup", { method: "POST" });
+    // v4-ع2: التفعيل يتطلب تأكيد كلمة المرور خادميًا — رمز وصول مسروق لا يقفل الحساب
+    // خلف TOTP يملكه المهاجم. نمط نموذج التعطيل ذاته: حقل كلمة مرور ثم المتابعة.
     box.innerHTML = "";
-    box.appendChild(mkEl("p", "hint", t("twoFaSecret")));
-    box.appendChild(mkEl("div", "recovery-codes", r.secret));
-    const img = mkEl("img"); img.className = "twofa-qr"; img.src = qrDataUrl(r.otpauth_url, 180); box.appendChild(img);
-    const input = mkEl("input"); input.placeholder = t("twoFaCode"); input.autocomplete = "one-time-code";
-    const btn = mkEl("button", "primary", t("twoFaVerify"));
-    box.append(input, btn);
-    btn.onclick = async () => {
+    const pass = mkEl("input"); pass.type = "password"; pass.placeholder = t("password"); pass.autocomplete = "current-password";
+    const cont = mkEl("button", "primary", t("twoFaEnable"));
+    cont.type = "button"; // v4-ع2: داخل form — النوع الافتراضي submit كان يعيد تحميل الصفحة
+    const form = document.createElement("form");
+    form.className = "twofa-form";
+    form.append(pass, cont);
+    box.appendChild(form);
+    cont.onclick = async () => {
       try {
-        const v = await api("/api/auth/2fa/verify", { method: "POST", body: JSON.stringify({ code: input.value.trim() }) });
-        if (v && v.ok) showRecoveryCodes(box, v.recovery_codes || []);
+        const r = await api("/api/auth/2fa/setup", { method: "POST", body: JSON.stringify({ password: pass.value }) });
+        box.innerHTML = "";
+        box.appendChild(mkEl("p", "hint", t("twoFaSecret")));
+        box.appendChild(mkEl("div", "recovery-codes", r.secret));
+        const img = mkEl("img"); img.className = "twofa-qr"; img.src = qrDataUrl(r.otpauth_url, 180); box.appendChild(img);
+        const input = mkEl("input"); input.placeholder = t("twoFaCode"); input.autocomplete = "one-time-code";
+        const btn = mkEl("button", "primary", t("twoFaVerify"));
+        box.append(input, btn);
+        btn.onclick = async () => {
+          try {
+            const v = await api("/api/auth/2fa/verify", { method: "POST", body: JSON.stringify({ code: input.value.trim() }) });
+            if (v && v.ok) showRecoveryCodes(box, v.recovery_codes || []);
+          } catch (err) { box.appendChild(mkEl("p", "hint", trError(err.message))); }
+        };
       } catch (err) { box.appendChild(mkEl("p", "hint", trError(err.message))); }
     };
   } catch (e) { box.appendChild(mkEl("p", "hint", trError(e.message))); }
@@ -1602,7 +1616,12 @@ function connectSocket() {
       localStorage.setItem("yijeeb_autoreply_last", JSON.stringify(lastMap));
       const replyEnv = { k: "text", x: rs.busyText || "أنا مشغول حاليًا — سأجيبك لاحقًا.", f: state.user.id };
       const padded = YijCrypto.padToBucket(JSON.stringify(replyEnv), YijCrypto.PADDING_BUCKETS, 0).container;
-      const { ciphertext, iv } = await YijCrypto.encrypt(key, padded, null);
+      // v4-د8: AAD مثل بقية المسارات (ثابت WS-X) — كان الغلاف بلا ربط سياق، فيقبله
+      // أي سياق DM يشارك مفتاح الهوية ذاته (نقل رسالة بين محادثتين يصير ممكنًا)
+      const aad = conv.token
+        ? "yijeeb-gw|conv:" + conv.id + "|kv:1"
+        : "yijeeb-v2|conv:" + conv.id + "|snd:" + state.user.id + "|kv:1|t:text";
+      const { ciphertext, iv } = await YijCrypto.encrypt(key, padded, aad);
       const wire = { localId: newLocalId(), ciphertext, iv, type: "text", ts: YijCrypto.obfuscateTs(Date.now()), key_version: 1 };
       if (conv.token) wire.tk = conv.token; else wire.conversationId = conv.id;
       await emitWithOutbox(wire);
@@ -1810,12 +1829,17 @@ async function refreshMissed() {
     if (!conv) return;
     if (await backfillMissed()) return;
     const data = await api(`/api/conversations/${conv.id}/messages`);
+    // v4-د5: حارس سباق تبديل المحادثة — الـawait أعلاه يفتح نافذة يبدّل فيها المستخدم
+    // المحادثة؛ المتابعة كانت تمسح DOM المحادثة الجديدة وترسم رسائل القديمة فيها
+    if (state.activeConv !== conv) return;
     $("messages").innerHTML = "";
     state.hasMoreMessages = !!data.hasMore;
     state.oldestId = data.messages.length ? data.messages[0].id : null;
     $("load-older").classList.toggle("hidden", !state.hasMoreMessages);
     for (const m of data.messages) {
+      if (state.activeConv !== conv) return; // التبديل منتصف الحلقة: لا رسم في محادثة غريبة
       const env = await openEnvelope(m);
+      if (state.activeConv !== conv) return;
       renderEnvelope(m, env);
     }
     markRead();
@@ -1853,11 +1877,14 @@ async function backfillRun() {
   let after = cursor, pages = 0, added = false;
   while (pages < 5) {
     const data = await api(`/api/conversations/${conv.id}/messages?after=${after}`);
+    if (state.activeConv !== conv) return added; // v4-د5: حارس تبديل المحادثة
     const rows = data.messages || [];
     for (const m of rows) {
       if (document.querySelector(`[data-mid="${m.id}"]`)) continue;
+      if (state.activeConv !== conv) return added;
       try {
         const env = await openEnvelope(m);
+        if (state.activeConv !== conv) return added;
         renderEnvelope(m, env);
         added = true;
       } catch (e) {
@@ -2328,15 +2355,28 @@ function trKey() {
 }
 function trLoad() {
   if (typeof YijVSearch === "undefined") return;
-  try {
-    const v = JSON.parse(localStorage.getItem(trKey()) || "{}");
-    if (v && typeof v === "object" && !Array.isArray(v)) trStore = v;
-  } catch { trStore = {}; }
+  // v4-د3: تفريغ الصوتيات = محتوى مستخدم — خزنة عند الفتح، ولا كتابة نصية على الإطلاق.
+  // المقفلة: بقاء في الذاكرة لهذه الجلسة (الميزة تعمل دون أثر at-rest)
+  (async () => {
+    try {
+      let v = null;
+      if (typeof YijVault !== "undefined" && YijVault.isUnlocked()) v = await YijVault.get(trKey());
+      if (v == null) {
+        const raw = localStorage.getItem(trKey());
+        if (raw) {
+          v = JSON.parse(raw);
+          if (typeof YijVault !== "undefined" && YijVault.isUnlocked()) { YijVault.put(trKey(), JSON.stringify(v)).catch(() => {}); localStorage.removeItem(trKey()); }
+        }
+      }
+      if (v && typeof v === "object" && !Array.isArray(v)) trStore = v;
+    } catch { /* */ }
+  })();
 }
 function trSave() {
   try {
     if (typeof YijVSearch !== "undefined") YijVSearch.trimTranscripts(trStore);
-    localStorage.setItem(trKey(), JSON.stringify(trStore));
+    if (typeof YijVault !== "undefined" && YijVault.isUnlocked()) { YijVault.put(trKey(), JSON.stringify(trStore)).catch(() => {}); return; }
+    /* خزنة مقفلة: لا localStorage — النص يبقى في الذاكرة لهذه الجلسة فقط */
   } catch { /* اختياري */ }
 }
 
@@ -2348,16 +2388,28 @@ function gidxKey() {
 }
 function gidxLoad() {
   if (typeof YijVSearch === "undefined") return;
-  try {
-    const v = JSON.parse(localStorage.getItem(gidxKey()) || "{}");
-    if (v && typeof v === "object" && !Array.isArray(v)) gidx = v;
-  } catch { gidx = {}; }
-  gidxReady = true;
+  // v4-د3: نصوص الرسائل المفكوكة (حتى 1500×200) — خزنة عند الفتح ولا localStorage
+  (async () => {
+    try {
+      let v = null;
+      if (typeof YijVault !== "undefined" && YijVault.isUnlocked()) v = await YijVault.get(gidxKey());
+      if (v == null) {
+        const raw = localStorage.getItem(gidxKey());
+        if (raw) {
+          v = JSON.parse(raw);
+          if (typeof YijVault !== "undefined" && YijVault.isUnlocked()) { YijVault.put(gidxKey(), JSON.stringify(v)).catch(() => {}); localStorage.removeItem(gidxKey()); }
+        }
+      }
+      if (v && typeof v === "object" && !Array.isArray(v)) gidx = v;
+    } catch { /* */ }
+    gidxReady = true;
+  })();
 }
 function gidxSave() {
   try {
     if (typeof YijVSearch !== "undefined") YijVSearch.trimIndex(gidx);
-    localStorage.setItem(gidxKey(), JSON.stringify(gidx));
+    if (typeof YijVault !== "undefined" && YijVault.isUnlocked()) { YijVault.put(gidxKey(), JSON.stringify(gidx)).catch(() => {}); return; }
+    /* خزنة مقفلة: لا localStorage — الفهرس في الذاكرة لهذه الجلسة فقط */
   } catch { /* اختياري */ }
 }
 function gidxFeed(m, kind, text) {
@@ -2482,6 +2534,8 @@ function lastOpenOrderForConv(convId) {
 }
 async function sendOrderStatus(sid, stateName) {
   if (!state.activeKey || !state.activeConv) return alert(t("keyNotReady"));
+  // v4-د13: تثبيت المحادثة قبل الـawait (نمط launchApp ذاته)
+  const conv = state.activeConv;
   const env = YijMerchant.orderEnv(sid, stateName);
   if (!env) return;
   env.f = state.user.id;
@@ -2490,10 +2544,10 @@ async function sendOrderStatus(sid, stateName) {
     localId: newLocalId(),
     ciphertext, iv, type: "text", // النوع الخارجي ثابت نصي — الخادم لا يميز الطلبات (zero metadata)
     ts: YijCrypto.obfuscateTs(Date.now()),
-    key_version: state.activeConv.type === "dm" ? 1 : (state.activeKeyVersion || 1),
+    key_version: conv.type === "dm" ? 1 : (state.activeKeyVersion || 1),
   };
-  if (state.activeConv.token) wire.tk = state.activeConv.token;
-  else wire.conversationId = state.activeConv.id;
+  if (conv.token) wire.tk = conv.token;
+  else wire.conversationId = conv.id;
   await emitWithOutbox(wire);
 }
 // N2: قائمة زر الطلب — طلب جديد أو تقدم الحالة الحالية للمحادثة
@@ -3403,7 +3457,7 @@ function appendFile(m, env, prepend = false) {
   if (!prepend) $("messages").scrollTop = $("messages").scrollHeight;
   appendReactRow(div, m); // N7: رقائق التفاعل إن وُجدت
 
-  loadAttachment(env, att).catch(() => {
+  loadAttachment(env, att, null, m.key_version).catch(() => {
     att.innerHTML = `<div class="file-card"><span class="f-ico">❌</span><div class="meta"><b></b><small>${t("fileFailed")}</small></div></div>`;
     att.querySelector("b").textContent = env.filename;
   });
@@ -3502,7 +3556,7 @@ function appendVoice(m, env, prepend = false) {
     };
     audio.onended = () => { play.textContent = "▶"; playing = false; };
     audio.onerror = () => { play.textContent = "✕"; play.disabled = true; };
-  }).catch(() => {
+  }, m.key_version).catch(() => {
     // جولة 2026-12 (RV-ع11): فشل جلب الصوتية كان unhandled rejection وزر التشغيل يظل ميتًا
     play.textContent = "✕"; play.disabled = true;
   });
@@ -3541,14 +3595,20 @@ function appendAppCard(m, env, prepend = false) {
   if (state.activeConv) YijWebXDC.attach(state.activeConv.id, env, frame.contentWindow);
 }
 
-async function loadAttachment(env, container, onBuf) {
+async function loadAttachment(env, container, onBuf, keyVersion) {
   // YJ-11 (مراجعة 2026-12-17): هذا مسار fetch مباشر لا يمرّ بـapi() — تجديد استباقي
   // قبل الاستخدام يحمي التبويب العائد من الخلفية برمز منتهٍ (كان سيفشل 401 بلا إعادة)
   await ensureFreshToken();
   const res = await fetch(`/api/attachments/${env.attachmentId}`, { headers: { Authorization: "Bearer " + state.token } });
   if (!res.ok) throw new Error("HTTP " + res.status);
   const ctBuf = await res.arrayBuffer();
-  const ptBuf = await YijCrypto.decryptFile(state.activeKey, ctBuf, env.fileIv);
+  // v4-د3: الفك بمفتاح إصدار الرسالة لا بالمفتاح النشط — كانت كل مرفقات ما قبل
+  // تدوير مفتاح المجموعة تتحطم (GCM يفشل) بعد كل تدوير. keyForMessage يُشتق الصحيح.
+  let decKey = state.activeKey;
+  if (keyVersion != null && state.activeConv) {
+    try { decKey = await keyForMessage(state.activeConv, keyVersion); } catch { /* يسقط للمفتاح النشط */ }
+  }
+  const ptBuf = await YijCrypto.decryptFile(decKey, ctBuf, env.fileIv);
   if (onBuf) return onBuf(ptBuf);
   const blob = new Blob([ptBuf], { type: env.mime });
   const url = URL.createObjectURL(blob);
@@ -3627,7 +3687,17 @@ async function editMessage(m, env, msgEl) {
   const newText = prompt(t("editPrompt"), current);
   if (!newText || newText === current || !state.activeKey) return;
   const newEnv = { k: "text", x: newText.trim(), r: env.r || null };
-  const { ciphertext, iv } = await sealEnvelope(newEnv);
+  // v4-د9: التعديل يُشفَّر بمفتاح إصدار الرسالة الأصلي — sealEnvelope كان يستخدم
+  // المفتاح النشط بينما البث الخادمي يحمل keyVersion الأصلي، فتفشل الفك لدى المستقبلين
+  // بعد أي تدوير مفتاح مجموعة (تحديث محلي فقط ينجح)
+  const kv = Number.isInteger(m.key_version) ? m.key_version : 1;
+  const editKey = kv === (state.activeKeyVersion || 1) ? state.activeKey : await keyForMessage(state.activeConv, kv);
+  if (!editKey) return;
+  const padded = YijCrypto.padToBucket(JSON.stringify(newEnv), YijCrypto.PADDING_BUCKETS, 0).container;
+  const aad = state.activeConv.token
+    ? "yijeeb-gw|conv:" + state.activeConv.id + "|kv:" + kv
+    : "yijeeb-v2|conv:" + state.activeConv.id + "|snd:" + state.user.id + "|kv:" + kv + "|t:text";
+  const { ciphertext, iv } = await YijCrypto.encrypt(editKey, padded, aad);
   state.socket.emit("message:edit", { messageId: m.id, ciphertext, iv });
   // تحديث محلي فوري — صدى message:edited لرسالتي قد لا يُفك (مفتاحها في سجل مرسلي)
   state.envCache.set(m.id, newEnv);
@@ -3712,6 +3782,12 @@ function showAppPicker() {
 }
 async function launchApp(appId, envIn = null) {
   if (!state.activeKey || !state.activeConv) return;
+  // v4-د1: تحقق وقت التشغيل من توقيع السجل — كان التحقق وقت البناء حصرًا، وأي طبقة
+  // تخدم الأصول يمكنها تبديل مصدر التطبيق ويعمل بلا رفض. الفحص مرة لكل تطبيق بالجلسة.
+  if (!(await ensureXdcVerified(appId))) return alert(t("xdcVerifyFail"));
+  // v4-د13: تثبيت المحادثة قبل الـawait — كان التوجيه لـstate.activeConv بعد التشفير
+  // فيسافر الغلاف لمحادثة غيّرها المستخدم أثناء العملية
+  const conv = state.activeConv;
   // إما غلاف جاهز من المضيف (تحديث من إطار تطبيق) أو إطلاق مثيل جذري جديد
   const env = envIn && YijWebXDC.isAppEnv(envIn) && YijWebXDC.INSTANCE_RE.test(String(envIn.i || "")) ? envIn : YijWebXDC.launch(appId);
   if (!env) return;
@@ -3719,13 +3795,34 @@ async function launchApp(appId, envIn = null) {
   const { ciphertext, iv } = await sealEnvelope(env);
   const wire = {
     localId: newLocalId(),
-    ciphertext, iv, type: "text", // النوع الخارجي يبقى نصًا — الخادم لا يميز رسائل التطبيقات (zero metadata)
+    ciphertext, iv, type: "text", // النوع الخارجي يبقى نص — الخادم لا يميز رسائل التطبيقات (zero metadata)
     ts: YijCrypto.obfuscateTs(Date.now()),
-    key_version: state.activeConv.type === "dm" ? 1 : (state.activeKeyVersion || 1),
+    key_version: conv.type === "dm" ? 1 : (state.activeKeyVersion || 1),
   };
-  if (state.activeConv.token) wire.tk = state.activeConv.token;
-  else wire.conversationId = state.activeConv.id;
+  if (conv.token) wire.tk = conv.token;
+  else wire.conversationId = conv.id;
   await emitWithOutbox(wire);
+}
+
+// v4-د1: التحقق من إدخال السجل الموقّع مقابل المصدر الحالي (fail-closed بعد إصلاح xdc-sign)
+const xdcVerifiedOnce = new Set();
+async function ensureXdcVerified(appId) {
+  if (xdcVerifiedOnce.has(appId)) return true;
+  if (typeof YijXdcSign === "undefined" || !YijWebXDC.APPS[appId]) return false;
+  try {
+    const [regRes, srcRes] = await Promise.all([
+      fetch("/xdc-registry.json"),
+      fetch(YijWebXDC.APPS[appId].src),
+    ]);
+    if (!regRes.ok || !srcRes.ok) return false;
+    const reg = await regRes.json();
+    const entry = (reg.entries || []).find((e) => e && e.id === appId);
+    if (!entry) return false;
+    const v = await YijXdcSign.verifyEntry(reg.pub, entry, await srcRes.text());
+    if (!v || !v.ok) return false;
+    xdcVerifiedOnce.add(appId);
+    return true;
+  } catch { return false; }
 }
 
 async function sendFile(file, kind, extra = {}) {
@@ -4087,10 +4184,16 @@ if (copyAddrBtn) copyAddrBtn.addEventListener("click", () => {
 let rulesState = { mentions: [], ignores: [], busy: false, busyText: "", busyHours: "", busyExceptions: [], jitter: false };
 let rulesLoaded = false;
 async function rulesKeyPass() {
+  // v4-د5م: العبارة العشوائية تُحفظ في الخزنة (مغلّفة بمفتاح الجهاز) عند توفرها —
+  // كانت تُكتب نصًا صريحًا في IndexedDB بجوار blob المشفر نفسه (إخفاء شكل لا تشفيرًا).
+  // نسخ idb القديمة تبقى مقروءة للتوافق، والجديدة لا تُكتب فيها.
   let pass = null;
-  try { pass = await idbGet("rulesKeyPass"); } catch { /* */ }
+  const vaultOn = typeof YijVault !== "undefined" && YijVault.isUnlocked();
+  if (vaultOn) { try { pass = await YijVault.get("rulesKeyPass"); } catch { /* */ } }
+  if (!pass) { try { pass = await idbGet("rulesKeyPass"); } catch { /* */ } }
   if (!pass) {
     pass = YijCrypto.b64(crypto.getRandomValues(new Uint8Array(32)));
+    if (vaultOn) { try { await YijVault.put("rulesKeyPass", pass); return pass; } catch { /* يسقط لـidb */ } }
     await idbPut("rulesKeyPass", pass);
   }
   return pass;
@@ -4362,6 +4465,22 @@ if (lockDisableBtn) lockDisableBtn.addEventListener("click", async () => {
 // ===== F5-ت13: الخزنة المشفرة — حالة الرتشة المحلية (yijeeb-dr:*) مشفرة على السكون =====
 const DR_LS_PREFIX = "yijeeb-dr";
 function vaultActive() { return typeof YijVault !== "undefined" && localStorage.getItem("yijeeb_vault_on") === "1"; }
+// مراجعة 2026-12 (v4-ع7): مهايئ الخزنة للرتشة يُربط عند كل فتح/تفعيل لا عند الإقلاع حصرًا —
+// كان الإرباط مرة واحدة في boot؛ تفعيل/ترقية الخزنة وسط الجلسة كان يترك المهايئ غير مربوط
+// فتقرأ loadState من localStorage (فارغ) وتُعاد تهيئة الخيوط، ويعيد saveState كتابة
+// RK/CK/DHs.priv نصًا صريحًا — عكس غرض التفعيل. المهايئ المربوط دائمًا يحسم عند كل نداء:
+// خزنة مقفلة = فشل مرئي (TYB-9) بدل كتابة نصية، ولا سقوط إلى localStorage بعد الترحيل.
+async function wireRatchetVaultAdapter() {
+  if (typeof YijVault === "undefined" || typeof YijRatchet === "undefined") return;
+  if (!vaultActive()) return;
+  try { if (!(await YijVault.isConfigured())) return; } catch { return; }
+  YijRatchet.setStorageAdapter({
+    async get(k) { if (!YijVault.isUnlocked()) return null; try { return await YijVault.get(k); } catch { return null; } },
+    async set(k, v) { if (!YijVault.isUnlocked()) throw new Error("vault locked"); await YijVault.put(k, v); },
+    async del(k) { try { await YijVault.remove(k); } catch { /* */ } },
+    async keys(p) { if (!YijVault.isUnlocked()) return []; try { return (await YijVault.listItems()).filter((n) => n.startsWith(p)); } catch { return []; } },
+  });
+}
 function vaultKeysList() {
   return Object.keys(localStorage).filter((k) => k.startsWith(DR_LS_PREFIX));
 }
@@ -4406,6 +4525,7 @@ if (vaultEnableBtn) vaultEnableBtn.addEventListener("click", async () => {
       const ok = await YijVault.upgradeToPassphrase(p1);
       if (!ok) throw new Error("upgrade failed");
       localStorage.setItem("yijeeb_vault_mode", "passphrase");
+      await wireRatchetVaultAdapter(); // v4-ع7: الإرباط عند الترقية لا عند الإقلاع حصرًا
       await vaultUpdateUi();
       $("vault-status").textContent = t("vaultEnabledMsg");
       return;
@@ -4416,6 +4536,7 @@ if (vaultEnableBtn) vaultEnableBtn.addEventListener("click", async () => {
     const migrated = await vaultMigrateIn();
     localStorage.setItem("yijeeb_vault_on", "1");
     localStorage.setItem("yijeeb_vault_mode", "passphrase");
+    await wireRatchetVaultAdapter(); // v4-ع7: الإرباط عند التفعيل الأولي وسط الجلسة
     await vaultUpdateUi();
     $("vault-status").textContent = t("vaultEnabledMsg") + (migrated ? ` (${migrated})` : "");
   } catch (e) {
@@ -4487,6 +4608,8 @@ $("acc-del-btn").addEventListener("click", async () => {
   if (!confirm(t("accDelConfirm"))) return;
   try {
     await api("/api/account", { method: "DELETE", body: JSON.stringify({ password: pass }) });
+    // v4-د11: الحق المحلي في المحو (PDPL) — بقايا الهوية والمفاتيح على الجهاز تموت مع الحساب
+    try { if (typeof YijAppLock !== "undefined" && YijAppLock.wipeAll) await YijAppLock.wipeAll(); } catch { /* */ }
     alert(t("accDelDone"));
     leaveApp();
   } catch (e) {
@@ -5056,17 +5179,12 @@ function appLockGate() {
               if (pass) await YijVault.unlock(pass);
             }
           }
+          // v4-ع7: خزنة عبارة رفضت المستخدم فتحها ⇒ لا حالة رتشة مقروءة ولا مفاتيح —
+          // المتابعة كانت تعيد تأسيس الخيوط وتكتب الحالة الجديدة نصًا صريحًا. إغلاق صريح.
+          if (!YijVault.isUnlocked()) { alert(t("vaultLocked")); leaveApp(); return; }
         }
-        // ADR-007: الخزنة هي وعاء الرتشة — بنود الرتشة تُكتب وتُقرأ عبرها مباشرة
-        // (بلا إعادة إصدار نصي عند الإقلاع؛ كان vaultRestoreOut يُرجع الحالة صريحة فورًا)
-        if (YijVault.isUnlocked() && typeof YijRatchet !== "undefined") {
-          YijRatchet.setStorageAdapter({
-            async get(k) { try { return await YijVault.get(k); } catch { return null; } },
-            async set(k, v) { await YijVault.put(k, v); },
-            async del(k) { await YijVault.remove(k); },
-            async keys(p) { try { return (await YijVault.listItems()).filter((n) => n.startsWith(p)); } catch { return []; } },
-          });
-        }
+        // ADR-007: الخزنة هي وعاء الرتشة — الإرباط عند كل إقلاع (v4-ع7) لا مرة واحدة
+        await wireRatchetVaultAdapter();
         await vaultUpdateUi();
       }
     } catch { /* الخزنة اختيارية */ }
