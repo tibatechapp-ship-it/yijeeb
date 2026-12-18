@@ -14,15 +14,20 @@ process.env.ALERTS_ENABLED = "0"; // لا حلقة دورية أثناء الا�
 
 const alerts = require("../alerts.js");
 
-// قاعدة بيانات حقيقية مؤقتة (تدعم PRAGMA integrity_check)
+// قاعدة بيانات حقيقية مؤقتة عبر node:sqlite المدمجة في Node ≥24 (hardening-r2 م4):
+// كان الإصدار السابق يعتمد better-sqlite3 وهي غير معلنة في devDependencies،
+// فتغيب عن node_modules ويُتخطى فحصا DB صامتًا فيُعدّان «ناجحين» بلا عمل.
+// alerts.js يدعم واجهتَي better-sqlite3 (pluck) وnode:sqlite ({integrity_check}) أصلاً —
+// نستخدم المدمجة فتعمل الفحوص الحقيقية بلا أي اعتماد جديد.
 const { mkDb } = (() => {
-  const Database = (() => { try { return require("better-sqlite3"); } catch { return null; } })();
-  if (!Database) return { mkDb: null };
+  const { DatabaseSync } = require("node:sqlite");
   return {
     mkDb: () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yijeeb-alerts-"));
-      const db = new Database(path.join(dir, "t.db"));
+      const file = path.join(dir, "t.db");
+      const db = new DatabaseSync(file);
       db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
+      db.name = file; // alerts.js يقرأ db.name لمسار الملف وقياس الحجم
       return db;
     },
   };
@@ -36,7 +41,6 @@ describe("المراقبة — الفحوص الأربعة", () => {
   beforeEach(() => alerts._resetCooldown());
 
   test("كل الفحوص خضراء في بيئة صحية", () => {
-    if (!mkDb) return;
     const db = mkDb();
     const r = alerts.collectChecks({ db, counters: fakeCounters({ total: 100, srv: 2 }), freeMbProbe: () => 50_000 });
     for (const name of ["memory", "db_size", "db_integrity", "disk_free", "error_rate"]) {
@@ -61,7 +65,6 @@ describe("المراقبة — الفحوص الأربعة", () => {
   });
 
   test("قاعدة بيانات تالفة يُكتشف فشل integrity_check", () => {
-    if (!mkDb) return;
     const db = mkDb();
     // إتلاف مباشر لصفحة عبر الكتابة على الملف بعد الإغلاق؟ بدلها: فحص بمكتبة قاعدة عبر PRAGMA لا يتأثر —
     // نحاكي الفشل بحقن دالة collectChecks بمكتبة تُرجع خطأ

@@ -20,6 +20,7 @@ const crypto = require("crypto");
 const { stmts } = require("./db");
 const { deriveAddress, isValidP256PublicKey } = require("./address");
 const metrics = require("./metrics");
+const aw = require("./aw"); // hardening-r2 م3: كل معالج async يُغلّف
 const {
   createSession, publicUser, verifySecondFactor, resolveDevice, issueSessionTokens,
 } = require("./auth");
@@ -113,7 +114,7 @@ router.get("/google/config", (_req, res) => {
 
 /* الدخول/الربط/التسجيل عبر جوجل — مسار واحد بثلاث نتائج:
    جلسة قائمة (google_sub) · ربط بريد موثق (+2FA إن مفعلة) · حساب جديد (يطلب publicKey) */
-router.post("/google", async (req, res) => {
+router.post("/google", aw(async (req, res) => {
   if (!GOOGLE_CLIENT_ID) return res.status(503).json({ error: "google_login_disabled" });
   const { credential, code, publicKey, locale } = req.body || {};
   if (typeof credential !== "string" || !credential || credential.length > ID_TOKEN_MAX_CHARS) {
@@ -191,6 +192,6 @@ router.post("/google", async (req, res) => {
   metrics.inc("google_logins");
   // YJ-11: الزوج كاملًا — وصول قصير + تحديث دوّار بنفس دلالات الدخول بكلمة المرور
   res.json({ ...issueSessionTokens(user, jti, deviceId), user });
-});
+}));
 
 module.exports = { router, verifyGoogleIdToken, __setJwksFetcher, GOOGLE_CLIENT_ID };
