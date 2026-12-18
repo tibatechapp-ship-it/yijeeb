@@ -8,7 +8,7 @@
 
 [![CI](https://github.com/tibatechapp-ship-it/yijeeb/actions/workflows/ci.yml/badge.svg)](https://github.com/tibatechapp-ship-it/yijeeb/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/tibatechapp-ship-it/yijeeb/actions/workflows/codeql.yml/badge.svg)](https://github.com/tibatechapp-ship-it/yijeeb/actions/workflows/codeql.yml)
-[![License: server proprietary](https://img.shields.io/badge/server-proprietary-red)](./LICENSE) [![License: client AGPL-3.0](https://img.shields.io/badge/client%20(app%2F%2A)-AGPL--3.0-blue)](./LICENSE.AGPL-3.0)
+[![License: proprietary — جميع الحقوق محفوظة](https://img.shields.io/badge/license-proprietary-red)](./LICENSE)
 
 [صفحة الثقة](app/trust.html) · [سياسة الأمن](SECURITY.md) · [التحميل](#التحميل) · English below
 
@@ -60,7 +60,7 @@ cd server && npm ci && npm start    # http://localhost:3000
 ```
 
 ```bash
-# الاختبارات (688 اختبارًا)
+# الاختبارات (706 اختبارًا)
 cd server && npm ci && npm test
 ```
 
@@ -82,7 +82,7 @@ e2e/        اختبارات متصفح حقيقية (Playwright)
 
 ## الرخصة
 
-© 2026 Tiba Tech — جميع الحقوق محفوظة. **الخادم والأصول مملوكة**: يُمنع نسخ كود الخادم أو تعديله أو استخدامه تجاريًا دون إذن كتابي مسبق ([LICENSE](./LICENSE)، لطلبات الإذن: tibatech@tiba.tech). **وحدات العميل النقية (`app/*`)** مرخصة تحت **AGPL-3.0** كما وعدت M1.1 — النص الكامل في [LICENSE.AGPL-3.0](./LICENSE.AGPL-3.0)، والاستثناء الموثق في البند 8 من LICENSE. هذا الاستثناء هو ما يرفع عائق F-Droid عن العميل.
+© 2026 Tiba Tech — جميع الحقوق محفوظة. **المستودع كاملًا — العميل والخادم والوثائق — تحت رخصة خاصة** ([LICENSE](./LICENSE)) وفق قرار المالك 2026-12-17 (GOVERNANCE §4 وتعديل ADR-001 المعتمد): يُمنع نسخ الكود أو تعديله أو استخدامه تجاريًا أو انتحاله دون إذن كتابي مسبق (tibatech@tiba.tech)، والاستخدام المسموح دون إذن هو استخدام التطبيق الرسمي كمستخدم نهائي. [LICENSE.AGPL-3.0](./LICENSE.AGPL-3.0) **سجل تاريخي فقط** — الاستثناء الذي كان معدًا لوحدات العميل أُوقف بالقرار نفسه، و**مسار F-Droid متوقف**؛ التوزيع الرسمي: الويب (PWA) وGoogle Play عبر TWA.
 
 ---
 

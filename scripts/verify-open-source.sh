@@ -34,11 +34,16 @@ fi
 echo "== 2) مسح السرّيات على الاستنساخ النظيف"
 bash "$TMP/src/scripts/scan-secrets.sh"
 
-echo "== 3) خريطة التراخيص المجزأة (ADR-001)"
+echo "== 3) خريطة التراخيص الموحدة (ADR-001 — تعديل المالك 2026-12-17)"
 grep -qi "PROPRIETARY SOFTWARE LICENSE" "$TMP/src/LICENSE"
 grep -qi " proprietary" "$TMP/src/server/LICENSE" 2>/dev/null || grep -qiE "proprietary|مملوك" "$TMP/src/server/LICENSE"
 test -f "$TMP/src/docs/adr/ADR-001-license-and-governance.md"
-echo "   LICENSE (رخصة خاصة — جميع الحقوق محفوظة) + server/LICENSE + ADR-001 موجودة"
+if grep -qi "EXCEPTION" "$TMP/src/LICENSE"; then
+  echo "FAIL: استثناء AGPL نافذ في LICENSE — البند 8 يجب أن يكون ملاحظة إيقاف (قرار 2026-12-17)" >&2
+  exit 1
+fi
+grep -qi "AMENDMENT NOTE" "$TMP/src/LICENSE"
+echo "   LICENSE (رخصة خاصة موحدة) + server/LICENSE + ADR-001 — ولا استثناء AGPL نافذ (البند 8 = ملاحظة إيقاف)"
 
 echo "== 4) تثبيت واختبارات كاملة"
 cd "$TMP/src/server"

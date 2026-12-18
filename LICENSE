@@ -110,43 +110,39 @@ ENGLISH
    اتخاذ جميع سبل الانتصاف المتاحة قانونًا.
 
 ====================================================================
-8. EXCEPTION — CLIENT MODULES UNDER AGPL-3.0 — استثناء وحدات العميل
+8. AMENDMENT NOTE — UNIFIED PROPRIETARY LICENSE (2026-12-17)
+   ملاحظة التعديل — الترخيص الخاص الموحد (2026-12-17)
 ====================================================================
 
 ENGLISH
-This exception resolves the licensing contradiction documented in
-issue #14 (M1.1) and unblocks F-Droid inclusion of the client:
+Per the Owner's decision of 2026-12-17 (GOVERNANCE.md section 4 and
+the approved amendment in docs/adr/ADR-001-license-and-governance.md),
+the entire repository - client, server, documentation and assets - is
+proprietary under sections 1-7 above.
 
-  The pure client modules shipped under the `app/` directory
-  (`app/*.js`, `app/*.html`, `app/*.css`, `app/fonts/*`, `app/icons/*`,
-  `app/webxdc/*` — excluding server code in `server/`) ARE LICENSED
-  under the GNU Affero General Public License v3.0 (AGPL-3.0-only),
-  the full text of which is provided in the accompanying file
-  LICENSE.AGPL-3.0. This applies retroactively from the first public
-  commit of this repository.
+  An AGPL-3.0 exception for the client modules under app/ (documented
+  in issue #14, M1.1) was considered to unblock F-Droid inclusion.
+  That exception is DISCONTINUED: it is not in effect, and the
+  free-license distribution paths tied to it (F-Droid, the NLnet
+  application file) are stopped. LICENSE.AGPL-3.0 is retained in the
+  repository as a historical reference only.
 
-  Everything else — the server (`server/`), build tooling, branding,
-  documentation, and all other assets — remains proprietary under the
-  terms of sections 1-7 above.
+  Official distribution: the official web app (PWA) and Google Play
+  via the TWA package. Any future opening of any part is a separate,
+  documented Owner decision recorded in ADR-001.
 
-  The AGPL-3.0 grant for client modules does NOT include a license to
-  the trademarks, the server infrastructure, or the service itself
-  (see section 5). Nothing in this exception limits section 2's
-  restrictions on the proprietary parts of the Software.
+ARABIC — العربية
+بموجب قرار المالك في 2026-12-17 (GOVERNANCE.md القسم 4 والتعديل المعتمد
+في docs/adr/ADR-001-license-and-governance.md) أصبح المستودع كاملًا —
+العميل والخادم والوثائق والأصول — تحت الرخصة الخاصة للبنود 1-7 أعلاه.
 
-العربية
-هذا الاستثناء يحسم التناقض الموثق في المسألة #14 (M1.1) ويرفع عائق
-ف-درويد عن العميل:
+  استثناء AGPL-3.0 لوحدات العميل تحت app/ (الموثق في المسألة #14، M1.1)
+  كان معدًا لرفع عائق F-Droid — وقد أُوقِف: فهو غير نافذ، ومسارات
+  التوزيع المرتبطة بالتراخيص الحرة (F-Droid وملف NLnet) متوقفة.
+  يُبقى الملف LICENSE.AGPL-3.0 سجلًا تاريخيًا فقط.
 
-  وحدات العميل النقية تحت مجلد `app/` (ملفات `app/*.js` و`app/*.html`
-  و`app/*.css` و`app/fonts/*` و`app/icons/*` و`app/webxdc/*` —
-  باستثناء كود الخادم في `server/`) مرخصة تحت رخصة GNU Affero
-  العامة الإصدار 3.0 (AGPL-3.0-only)، ونصها الكامل في الملف المرفق
-  LICENSE.AGPL-3.0. وتسري بأثر رجعي من أول إيداع عام لهذا المستودع.
+  التوزيع الرسمي: تطبيق الويب الرسمي (PWA) وGoogle Play عبر حزمة TWA.
+  أي فتح مستقبلي لأي جزء قرار مملكي منفصل موثق في ADR-001.
 
-  كل ما عدا ذلك — الخادم (`server/`) وأدوات البناء والعلامات
-  والوثائق وسائر الأصول — يبقى مملوكًا وفق البنود 1-7 أعلاه.
-
-  منح AGPL-3.0 لوحدات العميل لا يشمل رخصة على العلامات التجارية أو
-  البنية الخادمية أو الخدمة ذاتها (انظر البند 5)، ولا يقيّد قيود
-  البند 2 على الأجزاء المملوكة.
+  (نص الاستثناء القديم حُذف من هذا الملف بموجب قرار 2026-12-17 —
+  والتفصيل الكامل أعلاه في ملاحظة التعديل.)
