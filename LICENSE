@@ -108,3 +108,45 @@ ENGLISH
 7. الإنهاء
    أي مخالفة لهذه الرخصة تُنهي جميع الأذون الممنوحة فورًا، ويحق للمالك
    اتخاذ جميع سبل الانتصاف المتاحة قانونًا.
+
+====================================================================
+8. EXCEPTION — CLIENT MODULES UNDER AGPL-3.0 — استثناء وحدات العميل
+====================================================================
+
+ENGLISH
+This exception resolves the licensing contradiction documented in
+issue #14 (M1.1) and unblocks F-Droid inclusion of the client:
+
+  The pure client modules shipped under the `app/` directory
+  (`app/*.js`, `app/*.html`, `app/*.css`, `app/fonts/*`, `app/icons/*`,
+  `app/webxdc/*` — excluding server code in `server/`) ARE LICENSED
+  under the GNU Affero General Public License v3.0 (AGPL-3.0-only),
+  the full text of which is provided in the accompanying file
+  LICENSE.AGPL-3.0. This applies retroactively from the first public
+  commit of this repository.
+
+  Everything else — the server (`server/`), build tooling, branding,
+  documentation, and all other assets — remains proprietary under the
+  terms of sections 1-7 above.
+
+  The AGPL-3.0 grant for client modules does NOT include a license to
+  the trademarks, the server infrastructure, or the service itself
+  (see section 5). Nothing in this exception limits section 2's
+  restrictions on the proprietary parts of the Software.
+
+العربية
+هذا الاستثناء يحسم التناقض الموثق في المسألة #14 (M1.1) ويرفع عائق
+ف-درويد عن العميل:
+
+  وحدات العميل النقية تحت مجلد `app/` (ملفات `app/*.js` و`app/*.html`
+  و`app/*.css` و`app/fonts/*` و`app/icons/*` و`app/webxdc/*` —
+  باستثناء كود الخادم في `server/`) مرخصة تحت رخصة GNU Affero
+  العامة الإصدار 3.0 (AGPL-3.0-only)، ونصها الكامل في الملف المرفق
+  LICENSE.AGPL-3.0. وتسري بأثر رجعي من أول إيداع عام لهذا المستودع.
+
+  كل ما عدا ذلك — الخادم (`server/`) وأدوات البناء والعلامات
+  والوثائق وسائر الأصول — يبقى مملوكًا وفق البنود 1-7 أعلاه.
+
+  منح AGPL-3.0 لوحدات العميل لا يشمل رخصة على العلامات التجارية أو
+  البنية الخادمية أو الخدمة ذاتها (انظر البند 5)، ولا يقيّد قيود
+  البند 2 على الأجزاء المملوكة.
