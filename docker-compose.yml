@@ -14,6 +14,8 @@ services:
       RTC_TURN_SECRET: "${RTC_TURN_SECRET:?RTC_TURN_SECRET مطلوب — ولّده بـ: openssl rand -base64 32}"
       RTC_TURN: "${RTC_TURN:-turn:${TURN_DOMAIN:-example.com}:3478?transport=udp,turns:${TURN_DOMAIN:-example.com}:5347?transport=tcp}"
       RTC_STUN: "${RTC_STUN:-stun:${TURN_DOMAIN:-example.com}:3478}"
+      # P0-03: خلف بروكسي عكسي اضبط عدد القفزات (nginx واحد أمام الحاوية = 1) — انظر .env.example
+      TRUST_PROXY: "${TRUST_PROXY:-0}"
       #   JWT_SECRET: "ضع-سرًا-عشوائيًا-طويلًا-هنا"
       #   BACKUP_DIR: "/data/backups"
       #   STATS_KEY: ""

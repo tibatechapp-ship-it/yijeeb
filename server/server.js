@@ -33,13 +33,11 @@ const io = new Server(server, {
   pingTimeout: 30000,
 });
 
-app.set("trust proxy", (process.env.TRUST_PROXY === "1" || process.env.TRUST_PROXY === "true") ? 1 : 0);
-// مراجعة 2026-12 (تنبيه ذاتي): نشر خلف بروكسي بلا TRUST_PROXY يجعل عدّادات حد المعدل عالمية
-// (كل المستخدمين سلة واحدة — توفر تتنكر أمنًا)، وضبطه بلا بروكسي يسمح بانتحال X-Forwarded-For.
-// المرجع: docs/review-2026-12.md — لا نرفض الإقلاع (التشغيل المباشر مشروع)، نحذّر فقط في الإنتاج.
-if (process.env.NODE_ENV === "production" && !process.env.TRUST_PROXY) {
-  console.warn("[SECURITY-WARN] TRUST_PROXY غير مضبوط في الإنتاج. خلف بروكسي (Render/nginx) اضبط TRUST_PROXY=1 وإلا أصبحت عدادات حد المعدل عالمية؛ تشغيل مباشر بلا بروكسي فلا مشكلة.");
-}
+// P0-03: التحليل الصارم لـTRUST_PROXY (أعداد 0..5 وtrue بمعنى 1) — قيمة شاذة تفشل
+// في الإنتاج وتُحذَّر في التطوير، والقيمة الناقصة تحذير إنتاجي واحد، وترويسات
+// X-Forwarded-* بلا ثقة تُهمل وتُعدّ في /metrics (xff_untrusted). المنطق كله في
+// server/trust-proxy.js مختبَرًا وحدةً وHTTPً (tests/trust-proxy.test.js).
+require("./trust-proxy").applyTrustProxy(app);
 // المرحلة 3-ت7 (تقييم): معرف طلب + سجل JSON منظّم لمسار /api فقط — بلا محتوى ولا أسرار
 app.use((req, res, next) => {
   req.id = crypto.randomUUID();
