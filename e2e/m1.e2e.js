@@ -156,7 +156,9 @@ function makeWav(seconds = 1.2) {
   } catch (e) {
     console.error("[م1] FAIL:", e && e.message);
     try { await browser.close(); } catch { /* */ }
-    process.exit(1);
+    // مراجعة 2026-12 (v4-ط14): exitCode لا exit — كان process.exit يتجاوز finally
+    // فيترك عملية خادم يتيمة ومجلدًا مؤقتًا بلا تنظيف
+    process.exitCode = 1;
   } finally {
     cleanup();
   }

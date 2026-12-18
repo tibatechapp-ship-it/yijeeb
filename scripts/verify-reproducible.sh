@@ -13,7 +13,9 @@ B="$(mktemp -d /tmp/yijeeb-repro-b-XXXX)"
 cleanup() { rm -rf "$A" "$B"; }
 trap cleanup EXIT
 
-echo "== 1) بنيتان مستقلتان من المرجع: $SRC"
+echo "== 1) تجميد شجرة المرجع مرتين (v4-ط13: العميل بلا خطوة بناء أصلًا — فالبناء
+   الحتمي بالتعريف؛ قيمة هذا الفحص تجميد الشجرة + تقرير SRI، وأي ادعاء «بنيتين
+   مستقلتين» أوسع من المقايَس فعليًا)"
 git -C "$SRC" archive HEAD | tar -x -C "$A"
 git -C "$SRC" archive HEAD | tar -x -C "$B"
 
@@ -25,11 +27,12 @@ manifest "$A" > "$A/manifest.sha256"
 manifest "$B" > "$B/manifest.sha256"
 COUNT="$(wc -l < "$A/manifest.sha256")"
 
-echo "== 3) مطابقة البنيتين"
-if diff -u "$A/manifest.sha256" "$B/manifest.sha256" >/tmp/repro-diff.txt 2>&1; then
+echo "== 3) مطابقة الشجرتين"
+DIFF="$(mktemp /tmp/yijeeb-repro-diff-XXXX)" # v4-ط13: لا مسار ثابت مشترك
+if diff -u "$A/manifest.sha256" "$B/manifest.sha256" >"$DIFF" 2>&1; then
   echo "   مطابقة تامة: ${COUNT} أصلًا متطابقًا بايت ببايت"
 else
-  echo "   اختلاف اكتُشف:"; cat /tmp/repro-diff.txt; exit 1
+  echo "   اختلاف اكتُشف:"; cat "$DIFF"; exit 1
 fi
 
 echo "== 4) تقرير SRI (sha384) لسكربتات app/index.html — جاهز للتمكين عند التثبيت"

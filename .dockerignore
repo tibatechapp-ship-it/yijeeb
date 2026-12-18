@@ -2,6 +2,11 @@ node_modules
 server/node_modules
 server/tests
 data
+# مراجعة 2026-12 (v4-ط8): أنماط الجذر حصرًا لا تغطي server/data ولا server/.env —
+# كان COPY server يُدخل قاعدة التطوير المحلية وأسرارها في طبقات الصورة المنشورة
+server/data
+server/coverage
+**/.env*
 .git
 .github
 .gitignore

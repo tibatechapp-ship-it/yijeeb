@@ -63,4 +63,18 @@ describe("M4.2 — بوابة الدفع الوهمية بعنات التكرا�
     }
     assert.ok(gw2.store.size <= 5000, "السجل مقيد بالسقف");
   });
+
+  // مراجعة 2026-12 (v4-و5): الحالة الأصلية جزء من «النتيجة نفسها حرفيًا» —
+  // كانت إعادة الفاشل تعيد 200 دائمًا فتُفقد تسوية حالة الفشل
+  test("إعادة دفعة فاشلة تعيد 402 الأصلي لا 200", () => {
+    const gw = new MockPaymentGateway({ successRate: 0 });
+    const kf = "fail-key-0123456789abcdef";
+    const r1 = gw.charge(kf, ORDER);
+    assert.equal(r1.status, 402);
+    assert.equal(r1.settled, false);
+    const r2 = gw.charge(kf, ORDER);
+    assert.equal(r2.status, 402, "الحالة الأصلية تُعاد حرفيًا");
+    assert.equal(r2.replayed, true);
+    assert.equal(r2.settled, false);
+  });
 });

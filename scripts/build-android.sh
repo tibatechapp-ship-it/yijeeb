@@ -88,8 +88,8 @@ if [[ -n "${ANDROID_KEYSTORE:-}" && -f "$ANDROID_KEYSTORE" ]]; then
     cp "$UNSIGNED" "$APK"
     "$APKSIGNER" sign \
       --ks "$ANDROID_KEYSTORE" --ks-key-alias "${ANDROID_KEY_ALIAS:-yijeeb}" \
-      --ks-pass "pass:${ANDROID_KEYSTORE_PASS}" \
-      ${ANDROID_KEY_PASS:+--key-pass "pass:$ANDROID_KEY_PASS"} \
+      --ks-pass "env:ANDROID_KEYSTORE_PASS" \
+      ${ANDROID_KEY_PASS:+--key-pass "env:ANDROID_KEY_PASS"} \
       --out "$APK" "$UNSIGNED"
     "$APKSIGNER" verify --print-certs "$APK" | sed 's/^/   /'
     rm -f "$UNSIGNED"

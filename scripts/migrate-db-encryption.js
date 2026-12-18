@@ -17,6 +17,21 @@ if (!process.env.YIJEEB_DB_PASSWORD) {
   console.error("خطأ: عيّن YIJEEB_DB_PASSWORD قبل التشغيل (نفس القيمة المستخدمة لتشغيل الخادم)");
   process.exit(1);
 }
+// مراجعة 2026-12 (v4-ط1): تأكيد مزدوج — كلمة مهجأة حرفًا واحدًا كانت تشفّر القاعدة
+// كاملة بمفتاح خاطئ (وبلا نسخة احتياطية = إغلاق دائم) قبل أي تأكيد من المشغّل
+if (process.env.YIJEEB_DB_PASSWORD_CONFIRM !== process.env.YIJEEB_DB_PASSWORD && !process.argv.includes("--yes")) {
+  console.error("خطأ: عيّن YIJEEB_DB_PASSWORD_CONFIRM بنفس القيمة (أمر لا رجعة فيه)، أو مرّر --yes صراحةً");
+  process.exit(1);
+}
+
+// v4-ط1: نسخة احتياطية إلزامية قبل أول كتابة — القفل الدائم لا يُعالج لاحقًا
+const fs = require("fs");
+const DB_FILE = path.join(process.env.DATA_DIR, "yijeeb.db");
+if (fs.existsSync(DB_FILE)) {
+  const bak = DB_FILE + ".pre-encrypt-" + new Date().toISOString().replace(/[:.]/g, "-");
+  fs.copyFileSync(DB_FILE, bak);
+  console.log("نسخة احتياطية: " + bak);
+}
 
 const { db, atRest, close } = require(path.join(SERVER_DIR, "db.js"));
 const { isEncrypted } = require(path.join(SERVER_DIR, "db-encryption.js"));
@@ -54,8 +69,29 @@ migrate("group_keys", "user_id", ["wrapped_key", "iv"]);
 migrate("users", "id", ["password_hash"]);
 console.log(`انتهى — ${total} صفًا أُعيد تشفيره. التحقق النهائي…`);
 
-// تحقق: عيّنة تُفك بنجاح بالمفتاح الحالي (يرمي عند أي قيمة غير مقروءة)
-const sample = db.prepare("SELECT ciphertext, iv FROM messages LIMIT 5").all();
-for (const s of sample) { atRest.dec(s.ciphertext); atRest.dec(s.iv); }
-console.log("التحقق نجح — كل القيم تُقرأ بالمفتاح الحالي.");
+// v4-ط1: تحقق كامل لا عيّنة — كل قيمة في كل الجداول المُرحَّلة تُفك ويُختبر
+// (عيّنة 5 صفوف كانت تعلن «التحقق نجح» مع صفوف تالفة في بقية الجداول)
+let failed = 0;
+for (const [table, fields] of [
+  ["messages", ["ciphertext", "iv"]],
+  ["stories", ["ciphertext", "iv"]],
+  ["story_keys", ["wrapped_key", "iv"]],
+  ["key_backups", ["ciphertext", "iv"]],
+  ["group_keys", ["wrapped_key", "iv"]],
+  ["users", ["password_hash"]],
+]) {
+  const rows = db.prepare(`SELECT ${fields.join(", ")} FROM ${table}`).all();
+  for (const r of rows) {
+    for (const f of fields) {
+      if (typeof r[f] === "string" && r[f].length) {
+        try { atRest.dec(r[f]); } catch { failed++; console.error(`  قيمة لا تُقرأ: ${table}.${f} (id=${r.id ?? "?"})`); }
+      }
+    }
+  }
+}
+if (failed) {
+  console.error(`فشل التحقق — ${failed} قيمة لا تُقرأ بالمفتاح الحالي. أوقف التشغيل واستعد النسخة الاحتياطية.`);
+  process.exit(1);
+}
+console.log("التحقق نجح — كل القيم في كل الجداول تُقرأ بالمفتاح الحالي.");
 close();

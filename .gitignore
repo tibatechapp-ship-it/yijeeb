@@ -31,5 +31,10 @@ android/app/build/
 android/app-release-signed.apk
 android/*.keystore
 android/keystore.properties
+# مراجعة 2026-12 (v4-ط7): مخازن المفاتيح بجذر المستودع أيضًا — السكربت نفسه يوصي
+# بإنشاء yijeeb-android.keystore في الجذر، وكان غير مغطى (فقدان تحديثات Play لو أُلزم)
+*.keystore
+*.jks
+/keystore.properties
 .zcode-site/
 .zcode-site.json

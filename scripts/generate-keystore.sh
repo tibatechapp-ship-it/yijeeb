@@ -39,6 +39,7 @@ keytool -genkeypair -v \
   -keyalg RSA -keysize 2048 -validity 10000 \
   -storepass "$PASS" -keypass "$PASS" \
   -dname "$DNAME" >/dev/null
+chmod 600 "$KS" # مراجعة 2026-12 (v4-ط11): مخزن التوقيع بصلاحيات المالك حصرًا
 
 echo "== مُخزن المفاتيح جاهز =="
 echo "   الملف: $KS (alias: $ALIAS)"

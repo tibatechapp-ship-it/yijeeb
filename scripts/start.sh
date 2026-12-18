@@ -5,6 +5,7 @@
 # الاستخدام:  bash scripts/start.sh
 # ============================================================
 set -e
+umask 077 # v4-ط5: الأسرار المولدة لا تكتب 0644 أبدًا (إصلاح L-05 كان في docker فقط)
 
 # جذر المستودع = مجلد سكربتات + ..
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -24,6 +25,7 @@ if [ -z "$JWT_SECRET" ]; then
     JWT_SECRET="$(openssl rand -hex 32 2>/dev/null || true)"
     [ -n "$JWT_SECRET" ] || JWT_SECRET="$(node -p "require('crypto').randomBytes(32).toString('hex')")"
     printf '%s' "$JWT_SECRET" > "$SECRET_FILE"
+    chmod 600 "$SECRET_FILE" 2>/dev/null || true # v4-ط5: قراءة أي مستخدم محلي = انتحال الجميع
     echo "› وُلِّد سر جلسة جديد وحُفظ في: $SECRET_FILE"
   fi
   export JWT_SECRET

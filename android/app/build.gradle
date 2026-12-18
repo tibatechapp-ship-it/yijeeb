@@ -24,9 +24,11 @@ android {
         release {
             if (keystorePath) {
                 storeFile file(keystorePath)
-                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                // مراجعة 2026-12 (v4-ط4): الاسمان موحدان مع scripts/build-android.sh —
+                // كان gradle يقرأ ANDROID_KEYSTORE_PASSWORD بينما السكربت يفحص ANDROID_KEYSTORE_PASS
+                storePassword System.getenv("ANDROID_KEYSTORE_PASS") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
                 keyAlias System.getenv("ANDROID_KEY_ALIAS") ?: "yijeeb"
-                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+                keyPassword System.getenv("ANDROID_KEY_PASS") ?: System.getenv("ANDROID_KEY_PASSWORD")
             }
         }
     }

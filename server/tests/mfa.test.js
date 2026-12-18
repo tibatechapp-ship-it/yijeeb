@@ -115,7 +115,7 @@ test("التسجيل ثم إعداد 2FA: سر + رابط otpauth مرمّز", a
   assert.equal(reg.data.user.totp_enabled, false);
   token = reg.data.token;
 
-  const st0 = await api("/api/auth/2fa/setup", { method: "POST", token });
+  const st0 = await api("/api/auth/2fa/setup", { method: "POST", token, body: { password: PW } }); // v4-ع2: التفعيل بكلمة مرور
   assert.equal(st0.status, 200);
   assert.match(st0.data.secret, /^[A-Z2-7]+$/);
   assert.ok(st0.data.otpauth_url.startsWith("otpauth://totp/Yijeeb%3Amfa_user?"), st0.data.otpauth_url);

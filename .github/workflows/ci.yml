@@ -39,6 +39,10 @@ jobs:
         run: find server app scripts e2e -name '*.js' -not -path '*/node_modules/*' -print0 | xargs -0 -n1 node --check
       - name: webxdc registry signature check
         run: node scripts/sign-webxdc.mjs check
+        env:
+          # مراجعة 2026-12 (v4-ط9): بصمة المفتاح العام المثبتة — استبدال المفتاح
+          # وإعادة التوقيع داخل السجل يفشل صراحةً بدل مرور أخضر
+          WEBXDC_PUB_SHA256: "a5b1448469528479a5cf23151ebd55691e278efdd429e7194cf3857c96f8f9da"
       - name: i18n completeness
         run: node scripts/check-i18n.js
       - name: Secret scan
