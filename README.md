@@ -8,7 +8,7 @@
 
 [![CI](https://github.com/tibatechapp-ship-it/yijeeb/actions/workflows/ci.yml/badge.svg)](https://github.com/tibatechapp-ship-it/yijeeb/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/tibatechapp-ship-it/yijeeb/actions/workflows/codeql.yml/badge.svg)](https://github.com/tibatechapp-ship-it/yijeeb/actions/workflows/codeql.yml)
-[![License](https://img.shields.io/badge/license-proprietary-red)](./LICENSE)
+[![License: server proprietary](https://img.shields.io/badge/server-proprietary-red)](./LICENSE) [![License: client AGPL-3.0](https://img.shields.io/badge/client%20(app%2F%2A)-AGPL--3.0-blue)](./LICENSE.AGPL-3.0)
 
 [صفحة الثقة](app/trust.html) · [سياسة الأمن](SECURITY.md) · [التحميل](#التحميل) · English below
 
@@ -60,7 +60,7 @@ cd server && npm ci && npm start    # http://localhost:3000
 ```
 
 ```bash
-# الاختبارات (644 اختبارًا)
+# الاختبارات (688 اختبارًا)
 cd server && npm ci && npm test
 ```
 
@@ -70,7 +70,7 @@ cd server && npm ci && npm test
 
 ```
 app/        واجهة العميل: الوحدات التشفيرية والتاجر والمساعد (Vanilla JS نقية)
-server/     خادم Express + Socket.IO معتم للمحتوى + 66 ملف اختبار
+server/     خادم Express + Socket.IO معتم للمحتوى + 73 ملف اختبار
 android/    حزمة TWA جاهزة لمتجر Google Play
 docs/       قرارات المعمارية (ADR) وأدلة النشر والتدقيق
 e2e/        اختبارات متصفح حقيقية (Playwright)
@@ -82,7 +82,7 @@ e2e/        اختبارات متصفح حقيقية (Playwright)
 
 ## الرخصة
 
-© 2026 Tiba Tech — جميع الحقوق محفوظة. هذا البرنامج مملوك: يُمنع نسخ الكود أو تعديله أو استخدامه تجاريًا أو انتحاله دون إذن كتابي مسبق. النص الكامل في [LICENSE](./LICENSE). لطلبات الإذن: tibatech@tiba.tech
+© 2026 Tiba Tech — جميع الحقوق محفوظة. **الخادم والأصول مملوكة**: يُمنع نسخ كود الخادم أو تعديله أو استخدامه تجاريًا دون إذن كتابي مسبق ([LICENSE](./LICENSE)، لطلبات الإذن: tibatech@tiba.tech). **وحدات العميل النقية (`app/*`)** مرخصة تحت **AGPL-3.0** كما وعدت M1.1 — النص الكامل في [LICENSE.AGPL-3.0](./LICENSE.AGPL-3.0)، والاستثناء الموثق في البند 8 من LICENSE. هذا الاستثناء هو ما يرفع عائق F-Droid عن العميل.
 
 ---
 

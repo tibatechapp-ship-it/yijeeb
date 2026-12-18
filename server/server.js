@@ -34,6 +34,12 @@ const io = new Server(server, {
 });
 
 app.set("trust proxy", (process.env.TRUST_PROXY === "1" || process.env.TRUST_PROXY === "true") ? 1 : 0);
+// مراجعة 2026-12 (تنبيه ذاتي): نشر خلف بروكسي بلا TRUST_PROXY يجعل عدّادات حد المعدل عالمية
+// (كل المستخدمين سلة واحدة — توفر تتنكر أمنًا)، وضبطه بلا بروكسي يسمح بانتحال X-Forwarded-For.
+// المرجع: docs/review-2026-12.md — لا نرفض الإقلاع (التشغيل المباشر مشروع)، نحذّر فقط في الإنتاج.
+if (process.env.NODE_ENV === "production" && !process.env.TRUST_PROXY) {
+  console.warn("[SECURITY-WARN] TRUST_PROXY غير مضبوط في الإنتاج. خلف بروكسي (Render/nginx) اضبط TRUST_PROXY=1 وإلا أصبحت عدادات حد المعدل عالمية؛ تشغيل مباشر بلا بروكسي فلا مشكلة.");
+}
 // المرحلة 3-ت7 (تقييم): معرف طلب + سجل JSON منظّم لمسار /api فقط — بلا محتوى ولا أسرار
 app.use((req, res, next) => {
   req.id = crypto.randomUUID();
@@ -82,6 +88,9 @@ app.use(express.static(path.join(__dirname, "..", "app"), { etag: true, lastModi
     res.setHeader("Cache-Control", "public, max-age=86400");
   }
 } }));
+// مراجعة 2026-12: الخطوط محلية في مجلد fonts/ الجذري — مصدر واحد يخدم الخادم وصفحة الهبوط
+// (Vercel ترفض app/ عبر .vercelignore، لذا الخطوط ليست داخل app/)
+app.use("/fonts", express.static(path.join(__dirname, "..", "fonts"), { etag: true, maxAge: "1d" }));
 
 // Rate limits
 app.use("/api/auth/login", security.authLimiter);
@@ -180,7 +189,7 @@ app.post(
 
     const id = crypto.randomBytes(16).toString("hex");
     // إصلاح N-03 (مراجعة v2.0): كتابة غير متزامنة — كان writeFileSync يجمد حلقة الأحداث حتى 30MB
-    // (الكتابة نفسها مقصودة بالتصميم: تخزين أغلفة مشفرة طرف-لططف — ADR-009)
+    // (الكتابة نفسها مقصودة بالتصميم: تخزين أغلفة مشفرة طرف-لطرف — ADR-009)
     await fs.promises.writeFile(path.join(UPLOAD_DIR, id + ".bin"), raw);
     stmts.insertAttachment.run(id, convId, req.user.id, raw.byteLength, Date.now());
     res.json({ id, size: raw.byteLength });
@@ -1061,7 +1070,7 @@ function broadcastPresence(userId, online) {
   for (const c of convs) io.to("conv:" + c.conversation_id).emit("presence", { userId, online });
 }
 
-// ===== Calls (WebRTC signaling) — الوسائط تُنقل طرف-لططف عبر DTLS-SRTP، الخادم يمرر الإشارات فقط =====
+// ===== Calls (WebRTC signaling) — الوسائط تُنقل طرف-لطرف عبر DTLS-SRTP، الخادم يمرر الإشارات فقط =====
 const activeCalls = new Map(); // userId -> peerUserId
 // المرحلة 3-ت6 (تقييم): عرض المتصل المحفوظ لحل Glare — عرضا الطرفين المتزامنان
 const callOfferByCaller = new Map(); // callerId -> { to, offer, video, sas, name }
