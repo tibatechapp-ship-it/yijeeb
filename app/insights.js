@@ -37,7 +37,9 @@
     const start = dayStartOf(t);
     const out = [];
     for (let i = n - 1; i >= 0; i--) {
-      const s = start - i * 86400000;
+      // v4-د10: تطبيع منتصف الليل المحلي — الطرح الخام 86400000 كان ينحرف الحدود ساعة
+      // بعد انتقال التوقيت الصيفي (مستخدمو en/fr) فيُنسب منتصف الليل لليوم الخطأ
+      const s = dayStartOf(start - i * 86400000);
       out.push({ start: s, end: s + 86400000, key: dayKeyOf(s) });
     }
     return out;

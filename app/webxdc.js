@@ -52,6 +52,11 @@
     if (!m) { m = new Map(); convs.set(convId, m); }
     let r = m.get(inst);
     if (!r) {
+      // v4-د15: سقف المثيلات — سجلات بلا جذر (تحديثات وصلت قبل غلافها أو بعد حذف
+      // الجذر) كانت تبقى في الذاكرة طول الجلسة بلا مسار تنظيف. الأقدم بلا جذر يُزاح.
+      if (m.size >= 40) {
+        for (const [k, v] of m) if (v.rootMsgId == null) { m.delete(k); break; }
+      }
       r = { app, inst, updates: [], serials: new Set(), frames: [], rootMsgId: null };
       m.set(inst, r);
     }

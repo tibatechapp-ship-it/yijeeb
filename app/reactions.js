@@ -94,6 +94,13 @@
     if (rid != null) {
       if (c.seen[rid]) return c.msgs[mid] || null; // إعادة تغذية — إسناد متسامح
       c.seen[rid] = ts;
+      // v4-د11: سقف خريطة seen — كانت تنمو بلا حد في محادثة نشطة لا تُسقط أبدًا
+      // (trimReactions يقصّ msgs ولا يمس seen). الإزاحة بالأقدم قيمةً.
+      const seenKeys = Object.keys(c.seen);
+      if (seenKeys.length > 2 * MSG_CAP) {
+        seenKeys.sort((a, b) => c.seen[a] - c.seen[b]);
+        for (const k of seenKeys.slice(0, seenKeys.length - MSG_CAP)) delete c.seen[k];
+      }
     }
     const rec = c.msgs[mid] || (c.msgs[mid] = { emojis: {}, lastTs: 0 });
     const arr = rec.emojis[ev.emoji] || (rec.emojis[ev.emoji] = []);

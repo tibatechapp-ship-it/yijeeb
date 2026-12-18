@@ -34,7 +34,7 @@ window.YijGoogle = (() => {
     if (typeof onCredential !== "function") return false;
     const wrap = document.getElementById("google-btn-wrap");
     if (wrap) wrap.classList.remove("hidden");
-    try { await injectGsiScript(); } catch { if (wrap) wrap.classList.add("hidden"); return false; }
+    try { await injectGsiScript(); } catch { gsiReady = null; /* v4-د12: فشل مخزن الأبد لا يعلق زر الدخول — إعادة محاولة لاحقة */ if (wrap) wrap.classList.add("hidden"); return false; }
     if (!window.google || !window.google.accounts || !window.google.accounts.id) {
       if (wrap) wrap.classList.add("hidden");
       return false;

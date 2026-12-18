@@ -98,6 +98,7 @@
   }
   function approvalCard(a) {
     const card = el("div", "asst-approval");
+    if (a && a.approval_id) card.dataset.approval = String(a.approval_id); // v4-د7
     card.appendChild(el("div", "asst-who", "🔐 " + T("agtApprovalTitle")));
     const summary = (a && a.action && a.action.summary) || (a && a.action && a.action.tool) || "";
     if (summary) card.appendChild(el("p", null, summary));
@@ -128,7 +129,12 @@
   }
   function renderApprovals(list) {
     if (mode !== "server") return;
-    if (!Array.isArray(list) || !list.length) return;
+    if (!Array.isArray(list)) return;
+    // v4-د7: إزالة البطاقات السابقة أولًا — كانت تتضاعف مع كل حدث agent:execution
+    // (كل حدث يعيد طلب القائمة والإلحاد يكرر البطاقات بلا حد، والنقر على نسخة قديمة
+    // يعيد إرسال agent:decide لنفس approval_id)
+    document.querySelectorAll("#asst-msgs .asst-approval[data-approval]").forEach((c) => c.remove());
+    if (!list.length) return;
     for (const a of list) $("asst-msgs").appendChild(approvalCard(a));
   }
 
@@ -205,13 +211,21 @@
       if (!key) return bubble("server", T("keyNotReady"));
       try {
         const env = { k: "text", x: d.text, r: null };
-        const { ciphertext, iv } = await window.YijCrypto.encrypt(key, JSON.stringify(env));
+        // v4-د8: نفس حجية المساعد — حشو + AAD + طابع مضبب + صندوق صادر (كان emit خامًا:
+        // «أُرسلت» كاذبة عند الانقطاع وتسريب توقيت حقيقي بلا jitter)
+        const kv = conv.type === "dm" ? 1 : await currentGroupVersion(conv);
+        const padded = window.YijCrypto.padToBucket(JSON.stringify(env), window.YijCrypto.PADDING_BUCKETS, 0).container;
+        const aad = conv.token
+          ? "yijeeb-gw|conv:" + conv.id + "|kv:" + kv
+          : "yijeeb-v2|conv:" + conv.id + "|snd:" + (h().user ? h().user.id : "") + "|kv:" + kv + "|t:text";
+        const { ciphertext, iv } = await window.YijCrypto.encrypt(key, padded, aad);
         const s = sock();
-        if (!s) return;
-        s.emit("message", {
-          conversationId: conv.id, ciphertext, iv, type: "text",
-          key_version: conv.type === "dm" ? 1 : await currentGroupVersion(conv),
-        });
+        if (!s || !s.connected) { bubble("server", T("asstErr")); return; }
+        if (typeof emitWithOutbox === "function") {
+          await emitWithOutbox({ localId: newLocalId(), ciphertext, iv, type: "text", ts: window.YijCrypto.obfuscateTs(Date.now()), key_version: kv, conversationId: conv.id });
+        } else {
+          s.emit("message", { conversationId: conv.id, ciphertext, iv, type: "text", key_version: kv });
+        }
         bubble("server", "✓ " + T("asstSent"));
       } catch { bubble("server", T("asstErr")); }
     };
