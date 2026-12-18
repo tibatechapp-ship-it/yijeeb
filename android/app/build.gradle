@@ -14,7 +14,7 @@ android {
 
     defaultConfig {
         applicationId 'app.yijeeb.twa'
-        minSdk 23          // Chrome دعم Trusted Web Activity من API 23
+        minSdk 24          // P0-06: browserhelper 2.8.0 يشترط API 24 (وTWA فعليًا يحتاج Chrome حديث)
         targetSdk 36 // P0-06: Google Play يشترط API 36 للتطبيقات الجديدة والتحديثات
         versionCode 1
         versionName "1.0.0"
