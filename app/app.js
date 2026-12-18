@@ -117,16 +117,7 @@ function clearRefreshToken() {
   if (appScope === "decoy") idbDel("decoyRefresh").catch(() => {});
   else localStorage.removeItem("yijeeb_refresh");
 }
-// YJ-11: صلاحية توكن الوصول من حقل exp نفسه (فك Payload دون تحقق — الرمز صادر من خادمنا عبر TLS)
-// — بهذا يُدار التجديد الاستباقي دون تخزين وقت إصدار جانبي يلغى عند كل استعادة.
-function accessTokenMsLeft() {
-  try {
-    const parts = String(state.token || "").split(".");
-    if (parts.length !== 3) return 0;
-    const payload = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")));
-    return payload && payload.exp ? payload.exp * 1000 - Date.now() : 0;
-  } catch { return 0; }
-}
+// YJ-11 (ADR-008): صلاحية توكن الوصول عبر YijUtil.jwtMsLeft — الحزمة النقية المستخرجة (ADR-010 م2)
 // ===== YJ-11 (ADR-008): التجديد المركزي بsingle-flight =====
 // كل مسارات 401 المتزامنة تنتظر نفس الوعد — لا سباق دوران داخل التبويب.
 // العائد: "ok" = زوج جديد مُخزّن | "dead" = رمز التحديث ميت (أو غائب) ⇒ خروج |
@@ -168,7 +159,7 @@ async function refreshAccessToken() {
 const REFRESH_MARGIN_MS = 5 * 60 * 1000;
 async function ensureFreshToken() {
   if (!state.token) return true;
-  if (accessTokenMsLeft() > REFRESH_MARGIN_MS) return true;
+  if (YijUtil.jwtMsLeft(state.token) > REFRESH_MARGIN_MS) return true;
   const out = await refreshAccessToken();
   return out === "ok" || out === "transient";
 }
@@ -298,28 +289,18 @@ async function api(path, opts = {}) {
 }
 
 // ===== helpers =====
-const AV_COLORS = ["#0D9488", "#0F766E", "#115e59", "#14b8a6", "#0d7490", "#047857", "#0f766e", "#025e56"];
-function avColor(name) {
-  let h = 0;
-  for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return AV_COLORS[h % AV_COLORS.length];
-}
+// الدوال النقية (jwtMsLeft/avColor/fmtSize/fmtDur/formatSafety/urlB64ToUint8Array) انتقلت إلى
+// util-core.js (ADR-010 م2) وتُستهلك هنا عبر YijUtil.* — الدوال المرتبطة بالـDOM تبقى أدناه.
 function makeAvatar(name, sm) {
   const d = document.createElement("div");
   d.className = "avatar" + (sm ? " sm" : "");
-  d.style.background = avColor(name);
+  d.style.background = YijUtil.avColor(name);
   d.textContent = (name || "?").slice(0, 2).toUpperCase();
   return d;
 }
 function fmtTime(ts) {
   return new Date(ts).toLocaleTimeString(state.locale, { hour: "2-digit", minute: "2-digit" });
 }
-function fmtSize(b) {
-  if (b < 1024) return b + " B";
-  if (b < 1024 * 1024) return (b / 1024).toFixed(1) + " KB";
-  return (b / 1024 / 1024).toFixed(1) + " MB";
-}
-function fmtDur(s) { return Math.floor(s / 60) + ":" + String(Math.round(s % 60)).padStart(2, "0"); }
 function mkEl(tag, cls, txt) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -348,15 +329,6 @@ function qrDataUrl(text, size = 200) {
     }
     return canvas.toDataURL("image/png");
   } catch { return ""; }
-}
-function formatSafety(hex) {
-  const s = String(hex || "");
-  return s ? s.slice(0, 40).toUpperCase().match(/.{1,5}/g).join(" ") : "—";
-}
-function urlB64ToUint8Array(b64) {
-  const pad = "=".repeat((4 - (b64.length % 4)) % 4);
-  const base64 = (b64 + pad).replace(/-/g, "+").replace(/_/g, "/");
-  return Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
 }
 function trError(m) {
   const map = {
@@ -1264,7 +1236,7 @@ async function openSafety() {
   const conv = state.activeConv;
   if (!conv || conv.type !== "dm" || !conv.peerPublicKey || !state.myKeys) return alert(t("keyNotReady"));
   const num = await YijCrypto.safetyNumber(state.myKeys.publicKey, conv.peerPublicKey);
-  $("safety-number").textContent = formatSafety(num);
+  $("safety-number").textContent = YijUtil.formatSafety(num);
   // التقنية 3: تمثيل بشري بنفس البصمة — 5 كلمات عربية يقارنها الطرفان بصريًا (YJ-08: 40 بت)
   try {
     const words = await YijCrypto.safetyWords(state.myKeys.publicKey, conv.peerPublicKey);
@@ -1287,7 +1259,7 @@ async function verifyPeerKey(key) {
   const match = num === expected;
   // ن10: المطابقة (بالمسح أو اللصق) توثّق المفتاح لهذه المحادثة محليًا
   if (match) markVerified(state.activeConv.id, state.activeConv.peerPublicKey);
-  $("safety-result").textContent = (match ? t("safetyMatchVerified") : t("safetyMismatch")) + "\n" + formatSafety(num);
+  $("safety-result").textContent = (match ? t("safetyMatchVerified") : t("safetyMismatch")) + "\n" + YijUtil.formatSafety(num);
   updateSafetyState();
 }
 async function scanSafetyQr() {
@@ -2140,7 +2112,7 @@ function renderCalls() {
     const bottom = document.createElement("div"); bottom.className = "conv-bottom";
     const s = document.createElement("small");
     s.textContent = (e.missed ? t("callMissed") : e.dir === "out" ? t("callOut") : t("callIn"))
-      + (e.video ? " · " + t("callVideo") : "") + (e.dur > 0 ? " · " + fmtDur(e.dur) : "");
+      + (e.video ? " · " + t("callVideo") : "") + (e.dur > 0 ? " · " + YijUtil.fmtDur(e.dur) : "");
     bottom.appendChild(s);
     body.append(top, bottom);
     el.append(ico, makeAvatar(name), body);
@@ -3483,7 +3455,7 @@ function appendVoice(m, env, prepend = false) {
     bar.style.height = (5 + (seed % 15)) + "px";
     wave.appendChild(bar);
   }
-  const dur = document.createElement("span"); dur.className = "v-dur"; dur.textContent = fmtDur(env.dur || 0);
+  const dur = document.createElement("span"); dur.className = "v-dur"; dur.textContent = YijUtil.fmtDur(env.dur || 0);
   // N8: زر التفريغ المحلي — الجهاز حصرًا، لا مسار سحابي في الكود إطلاقًا (قاعدة الخطة الثالثة)
   const trBtn = document.createElement("button");
   trBtn.className = "tr-btn";
@@ -3625,7 +3597,7 @@ async function loadAttachment(env, container, onBuf, keyVersion) {
     a.className = "file-card"; a.href = url; a.download = env.filename;
     a.innerHTML = `<span class="f-ico">📄</span><div class="meta"><b></b><small></small></div>`;
     a.querySelector("b").textContent = env.filename;
-    a.querySelector("small").textContent = fmtSize(env.size || 0) + " — " + t("pressToDownload");
+    a.querySelector("small").textContent = YijUtil.fmtSize(env.size || 0) + " — " + t("pressToDownload");
     container.appendChild(a);
   }
 }
@@ -3898,7 +3870,7 @@ $("mic-btn").addEventListener("click", async () => {
     recStart = Date.now();
     $("rec-bar").classList.remove("hidden");
     $("send-form").style.display = "none";
-    recTimer = setInterval(() => ($("rec-time").textContent = fmtDur((Date.now() - recStart) / 1000)), 300);
+    recTimer = setInterval(() => ($("rec-time").textContent = YijUtil.fmtDur((Date.now() - recStart) / 1000)), 300);
   } catch { alert(t("micDenied")); }
 });
 $("rec-cancel").addEventListener("click", () => stopRecording(false));
@@ -4641,7 +4613,7 @@ $("push-btn").addEventListener("click", async () => {
     if (!sub) {
       sub = await reg.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: urlB64ToUint8Array(publicKey),
+        applicationServerKey: YijUtil.urlB64ToUint8Array(publicKey),
       });
     }
     await api("/api/push/subscribe", { method: "POST", body: JSON.stringify({ subscription: sub.toJSON() }) });
@@ -4687,7 +4659,7 @@ function showCallUI(mode, name, statusKey) {
   $("call-name").textContent = name || "";
   $("call-status").textContent = statusKey ? t(statusKey) : "";
   $("call-avatar").textContent = (name || "?").slice(0, 2).toUpperCase();
-  $("call-avatar").style.background = avColor(name || "?");
+  $("call-avatar").style.background = YijUtil.avColor(name || "?");
   $("call-accept").classList.toggle("hidden", mode !== "incoming");
   $("call-cam").classList.toggle("hidden", !call.video || mode === "incoming");
 }
@@ -4910,9 +4882,9 @@ function onCallConnected() {
   showCallUI("active", $("call-name").textContent);
   updateCallSAS(); // ت21: عرض رمز التحقق عند بدء المكالمة الفعلية
   let s = 0;
-  $("call-status").textContent = fmtDur(0);
+  $("call-status").textContent = YijUtil.fmtDur(0);
   clearInterval(call.durT);
-  call.durT = setInterval(() => { s++; $("call-status").textContent = "● " + fmtDur(s); }, 1000);
+  call.durT = setInterval(() => { s++; $("call-status").textContent = "● " + YijUtil.fmtDur(s); }, 1000);
 }
 
 function endCallLocal() { resetCall(); }
