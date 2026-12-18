@@ -9,6 +9,7 @@ const { db, dbPath, stmts, saveMessage, getHistory, getHistoryAfter, stats, ensu
 const { router: authRouter, verifyToken, authRequired, sessionValid, setOnPublicKeyChanged, setOnSessionsRevoked, sessionsRevoked } = require("./auth");
 // G-1: الدخول عبر جوجل + الحفظ السحابي المشفر للمراسلات (server/google.js)
 const { router: googleRouter } = require("./google");
+const aw = require("./aw"); // hardening-r2 م3: كل معالج async يُغلّف — الرفض يذهب إلى errorHandler لا يعلّق الطلب
 const { normalizeAddress, verifyEcdsaP256Raw, isValidP256PublicKey } = require("./address");
 const security = require("./security");
 const mfaGuard = require("./mfa-guard"); // تنظيف دوري لخريطة محاولات 2FA (ث2: clearExpired كان بلا مستدعٍ)
@@ -174,7 +175,7 @@ app.post(
   authRequired,
   attachmentMemberGuard,
   express.raw({ type: "application/octet-stream", limit: MAX_FILE_SIZE }),
-  async (req, res) => {
+  aw(async (req, res) => {
     const convId = req.attachmentConvId;
     // YJ-15 (CodeQL type-confusion ×3): الحمولة Buffer حصرًا من هنا، والقياس بـ
     // byteLength لا length — الطول الأخير هو موضع الالتباس النصي/المصفوفة عنده
@@ -191,7 +192,7 @@ app.post(
     await fs.promises.writeFile(path.join(UPLOAD_DIR, id + ".bin"), raw);
     stmts.insertAttachment.run(id, convId, req.user.id, raw.byteLength, Date.now());
     res.json({ id, size: raw.byteLength });
-  }
+  })
 );
 
 // تحصين H2: معرف المرفق hex-32 حصرًا — يُرفض قبل أي لمس للسجل أو القرص.
@@ -716,7 +717,7 @@ app.post("/api/stories", authRequired, (req, res) => {
 // الحصيلة: صف المستخدم محيّر (بلا اسم/بريد/مفتاح/هُويّة رابطة)، token_version يقفز
 // فيقتل كل الجلسات فورًا، والأجهزة والمفاتيح والنسخ والقصص ورموز التوجيه والعضويات
 // تُمحى له حصرًا. رسائله المعتمة تبقى (sender_id RESTRICT بالتصميم) بلا ربط هُويّة.
-app.delete("/api/account", authRequired, async (req, res) => {
+app.delete("/api/account", authRequired, aw(async (req, res) => {
   const body = req.body || {};
   const u = stmts.findUserCredentialsById.get(req.user.id);
   if (!u) return res.status(404).json({ error: "user not found" });
@@ -758,7 +759,7 @@ app.delete("/api/account", authRequired, async (req, res) => {
   metrics.inc("account_deleted");
   sessionsRevoked(u.id); // v4-ع1: لا مقبس حي بعد حذف الحساب
   res.status(204).end();
-});
+}));
 
 app.get("/api/stories", authRequired, (req, res) => {
   // H-04 الجذري: لا قصة بلا مفتاح مغلق لصاحب الطلب — والمفتاح نفسه فقط لصاحبه

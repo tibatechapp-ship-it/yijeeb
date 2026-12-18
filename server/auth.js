@@ -6,6 +6,7 @@ const { stmts } = require("./db");
 const metrics = require("./metrics");
 const { deriveAddress, isValidP256PublicKey } = require("./address");
 const mfaGuard = require("./mfa-guard"); // جولة 2026-12 (R2-ث3): حصر محاولات 2FA لكل حساب
+const aw = require("./aw"); // hardening-r2 م3: كل معالج async يُغلّف — الرفض يذهب إلى errorHandler لا يعلّق الطلب
 
 const router = express.Router();
 
@@ -253,7 +254,7 @@ function validPassword(p) {
   return p.length >= 8 && Buffer.byteLength(p, "utf8") <= 72;
 }
 
-router.post("/register", async (req, res) => {
+router.post("/register", aw(async (req, res) => {
   const { username, password, publicKey, locale } = req.body || {};
   if (typeof username !== "string" || typeof password !== "string") {
     return res.status(400).json({ error: "invalid payload" });
@@ -284,9 +285,9 @@ router.post("/register", async (req, res) => {
   const deviceId = resolveDevice(user.id, req.body);
   const jti = createSession(user.id, req, deviceId);
   res.json({ ...issueSessionTokens(user, jti, deviceId), user: publicUser(user) });
-});
+}));
 
-router.post("/login", async (req, res) => {
+router.post("/login", aw(async (req, res) => {
   const { username, password, code } = req.body || {};
   if (typeof username !== "string" || typeof password !== "string") {
     return res.status(400).json({ error: "invalid payload" });
@@ -314,14 +315,14 @@ router.post("/login", async (req, res) => {
   const jti = createSession(row.id, req, deviceId);
   // YJ-11: الزوج كاملًا — وصول قصير + تحديث دوّار بنفس جلستِ الـjti
   res.json({ ...issueSessionTokens(user, jti, deviceId), user });
-});
+}));
 
 /* ================== تحديث الجلسة (YJ-11 / ADR-008) ==================
    الرمز الخام يُستخدم مرة واحدة: كل تحديث ناجح يدوّر الرمز (القديم يُعلّم
    used_at وجديد يخرج بنفس العائلة والمهلة المطلقة). عودة رمز مدوّر بعد
    سماحية السباق = إساءة ⇒ إبطال العائلة كلها وجلستها — هذا هو كشف
    إعادة الاستخدام الذي يجعل سرقة رمز تحديث مكشوفة ذاتيًا بدل صامتة. */
-router.post("/refresh", async (req, res) => {
+router.post("/refresh", aw(async (req, res) => {
   const raw = String((req.body || {}).refresh || "");
   if (!REFRESH_RAW_RE.test(raw)) { metrics.inc("refresh_rejects"); return res.status(401).json({ error: "unauthorized" }); }
   const now = Date.now();
@@ -368,7 +369,7 @@ router.post("/refresh", async (req, res) => {
   stmts.touchSession.run(now, row.session_id);
   metrics.inc("refresh_rotations");
   res.json({ token: signToken(user, row.session_id), refresh: fresh, user: publicUser(user) });
-});
+}));
 
 router.get("/me", authRequired, (req, res) => res.json({ user: publicUser(req.user) }));
 
@@ -399,7 +400,7 @@ function sessionsRevoked(userId, opts) {
 let onSessionsRevoked = null;
 function setOnSessionsRevoked(fn) { onSessionsRevoked = fn; }
 
-router.post("/update-public-key", authRequired, async (req, res) => {
+router.post("/update-public-key", authRequired, aw(async (req, res) => {
   const { publicKey, oldPassword } = req.body || {};
   if (typeof publicKey !== "string" || publicKey.length < 80) return res.status(400).json({ error: "invalid" });
   if (!isValidP256PublicKey(publicKey)) return res.status(400).json({ error: "invalid public key" });
@@ -423,9 +424,9 @@ router.post("/update-public-key", authRequired, async (req, res) => {
   stmts.deleteDeviceKeyWrapsForUser.run(req.user.id);
   if (onPublicKeyChanged) onPublicKeyChanged(req.user.id);
   res.json({ ok: true, relogin: true, address });
-});
+}));
 
-router.post("/change-password", authRequired, async (req, res) => {
+router.post("/change-password", authRequired, aw(async (req, res) => {
   const { oldPassword, newPassword } = req.body || {};
   if (typeof oldPassword !== "string" || typeof newPassword !== "string") return res.status(400).json({ error: "invalid" });
   if (!validPassword(newPassword)) return res.status(400).json({ error: "bad password" });
@@ -439,7 +440,7 @@ router.post("/change-password", authRequired, async (req, res) => {
   sessionsRevoked(req.user.id); // v4-ع1: فصل مقابس كل الجلسات المُبطلة فورًا
   // إصلاح H-05: إبطال كل الجلسات القديمة فورًا — يتضمن الرمز الحالي نفسه
   res.json({ ok: true, relogin: true });
-});
+}));
 
 /* ================== إدارة الجلسات (P0-2) ================== */
 router.get("/sessions", authRequired, (req, res) => {
@@ -668,7 +669,7 @@ router.post("/devices/pq-key", authRequired, (req, res) => {
 });
 
 /* ================== 2FA / TOTP (P0-2) ================== */
-router.post("/2fa/setup", authRequired, async (req, res) => {
+router.post("/2fa/setup", authRequired, aw(async (req, res) => {
   const row = stmts.findTotpById.get(req.user.id);
   if (row.totp_enabled) return res.status(400).json({ error: "2FA already enabled" });
   // مراجعة 2026-12 (v4-ع2): تفعيل 2FA يتطلب تأكيد كلمة المرور — سلسلة «رمز وصول مسروق
@@ -683,7 +684,7 @@ router.post("/2fa/setup", authRequired, async (req, res) => {
     secret,
     otpauth_url: `otpauth://totp/${label}?secret=${secret}&issuer=Yijeeb&algorithm=SHA1&digits=6&period=30`,
   });
-});
+}));
 
 router.post("/2fa/verify", authRequired, (req, res) => {
   const { code } = req.body || {};
@@ -703,7 +704,7 @@ router.post("/2fa/verify", authRequired, (req, res) => {
   res.json({ ok: true, relogin: true, recovery_codes: codes });
 });
 
-router.post("/2fa/disable", authRequired, async (req, res) => {
+router.post("/2fa/disable", authRequired, aw(async (req, res) => {
   const { password, code } = req.body || {};
   const row = stmts.findTotpById.get(req.user.id);
   if (!row || !row.totp_enabled) return res.status(400).json({ error: "2FA not enabled" });
@@ -723,7 +724,7 @@ router.post("/2fa/disable", authRequired, async (req, res) => {
   stmts.deleteRefreshTokensForUser.run(row.id); // YJ-11
   sessionsRevoked(row.id); // v4-ع1
   res.json({ ok: true, relogin: true });
-});
+}));
 
 /* ================== Key Backup ================== */
 router.post("/key-backup", authRequired, (req, res) => {
