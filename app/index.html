@@ -15,15 +15,14 @@
   <!-- بطاقة المشاركة الاجتماعية -->
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="يجيب — Yijeeb" />
-  <meta property="og:title" content="يجيب — دردشة مشفرة طرف-لططف بلا بيانات وصفية" />
+  <meta property="og:title" content="يجيب — دردشة مشفرة طرف-لطرف بلا بيانات وصفية" />
   <meta property="og:description" content="يردّ. يجيب. يوصّل. تشفير كامل على جهازك، وخادم أعمى بالتصميم، وتجارة بين الأقران داخل المحادثة." />
   <meta property="og:image" content="/icons/icon-512.png" />
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" href="/icons/icon-192.png" />
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/style.css?v=12" />
+  <!-- الخطوط محلية بالكامل: لا preconnect ولا طلبات لطرف ثالث (مراجعة 2026-12) -->
+  <link rel="stylesheet" href="/fonts/fonts.css" />
+  <link rel="stylesheet" href="/style.css?v=13" />
   <title>يجيب — دردشة</title>
 </head>
 <body>
@@ -78,7 +77,7 @@
 <!-- ===== APP ===== -->
 <main id="chat" class="app hidden">
   <header>
-    <button id="back" class="icon hidden" title="رجوع">→</button>
+    <button aria-label="رجوع" id="back" class="icon hidden" title="رجوع">→</button>
     <div class="avatar hidden" id="room-avatar"></div>
     <div class="header-title">
       <h2 id="room-title">يجيب</h2>
@@ -86,19 +85,19 @@
     </div>
     <div class="header-actions">
       <span id="me" class="me"></span>
-      <button id="call-audio" class="icon hidden" title="📞">📞</button>
-      <button id="call-video" class="icon hidden" title="🎥">🎥</button>
-      <button id="safety-btn" class="icon hidden" title="🛡">🛡</button>
-      <button id="copy-link" class="icon hidden" title="🔗">🔗</button>
-      <button id="room-link-btn" class="icon hidden" title="🏠">🏠</button>
-      <button id="room-rotate-btn" class="icon hidden" title="🔁">🔁</button>
-      <button id="new-chat" class="icon" title="+">+</button>
-      <button id="merchant-btn" class="icon" title="📊">📊</button>
-      <button id="assistant-btn" class="icon asst-btn" title="✦">✦</button>
-      <button id="settings-btn" class="icon" title="⚙">⚙</button>
-      <button id="rotate-key" class="icon hidden" title="🔄">🔄</button>
-      <button id="manage-group" class="icon hidden" title="👥">👥</button>
-      <button id="logout" class="icon" title="⎋">⎋</button>
+      <button aria-label="بدء مكالمة صوتية" id="call-audio" class="icon hidden" title="📞">📞</button>
+      <button aria-label="بدء مكالمة فيديو" id="call-video" class="icon hidden" title="🎥">🎥</button>
+      <button aria-label="أدوات الأمان" id="safety-btn" class="icon hidden" title="🛡">🛡</button>
+      <button aria-label="نسخ رابط الدعوة" id="copy-link" class="icon hidden" title="🔗">🔗</button>
+      <button aria-label="رابط الغرفة" id="room-link-btn" class="icon hidden" title="🏠">🏠</button>
+      <button aria-label="تدوير معرف الغرفة" id="room-rotate-btn" class="icon hidden" title="🔁">🔁</button>
+      <button aria-label="محادثة جديدة" id="new-chat" class="icon" title="+">+</button>
+      <button aria-label="وضع التاجر" id="merchant-btn" class="icon" title="📊">📊</button>
+      <button aria-label="المساعد الذكي" id="assistant-btn" class="icon asst-btn" title="✦">✦</button>
+      <button aria-label="الإعدادات" id="settings-btn" class="icon" title="⚙">⚙</button>
+      <button aria-label="تدوير مفتاح التشفير" id="rotate-key" class="icon hidden" title="🔄">🔄</button>
+      <button aria-label="إدارة المجموعة" id="manage-group" class="icon hidden" title="👥">👥</button>
+      <button aria-label="تسجيل الخروج" id="logout" class="icon" title="⎋">⎋</button>
     </div>
   </header>
 
@@ -148,7 +147,7 @@
         <small id="reply-name"></small>
         <span id="reply-peek"></span>
       </div>
-      <button id="reply-cancel" class="icon">✕</button>
+      <button aria-label="إلغاء الرد" id="reply-cancel" class="icon">✕</button>
     </div>
     <div id="rec-bar" class="rec-bar hidden">
       <span class="rec-dot"></span>
@@ -158,11 +157,11 @@
       <button id="rec-send" class="send" data-i18n="recSend">➤</button>
     </div>
     <form id="send-form" class="composer">
-      <button type="button" id="attach-btn" class="icon round">📎</button>
+      <button aria-label="إرفاق ملف" type="button" id="attach-btn" class="icon round">📎</button>
       <input type="file" id="file-input" hidden />
-      <button type="button" id="app-btn" class="icon round" title="تطبيق مصغّر">🧩</button>
-      <button type="button" id="order-btn" class="icon round" title="طلب">📋</button>
-      <button type="button" id="mic-btn" class="icon round">🎤</button>
+      <button aria-label="تطبيق مصغّر" type="button" id="app-btn" class="icon round" title="تطبيق مصغّر">🧩</button>
+      <button aria-label="طلب" type="button" id="order-btn" class="icon round" title="طلب">📋</button>
+      <button aria-label="تسجيل رسالة صوتية" type="button" id="mic-btn" class="icon round">🎤</button>
       <input id="msg-input" autocomplete="off" data-i18n-ph="writeMsg" placeholder="اكتب رسالة..." />
       <button type="submit" class="send">➤</button>
     </form>
@@ -178,7 +177,7 @@
           <small data-i18n="asstSub">محلي · محاكم · يحترم التشفير</small>
         </div>
       </div>
-      <button id="asst-close" class="icon">✕</button>
+      <button aria-label="إغلاق المساعد" id="asst-close" class="icon">✕</button>
     </div>
     <div class="asst-tabs">
       <button id="asst-tab-local" class="asst-tab active" data-i18n="asstTabLocal">محلي</button>
@@ -488,10 +487,10 @@
     <button id="call-sas-hide" class="icon" title="✕" data-i18n="sasHide">إخفاء</button>
   </div>
   <div class="call-controls">
-    <button id="call-mute" class="ctrl" title="🎤">🎤</button>
-    <button id="call-cam" class="ctrl hidden" title="🎥">🎥</button>
-    <button id="call-accept" class="ctrl accept hidden" title="✓">✓</button>
-    <button id="call-hangup" class="ctrl danger" title="✕">✕</button>
+    <button aria-label="كتم الصوت" id="call-mute" class="ctrl" title="🎤">🎤</button>
+    <button aria-label="تشغيل أو إيقاف الكاميرا" id="call-cam" class="ctrl hidden" title="🎥">🎥</button>
+    <button aria-label="قبول المكالمة" id="call-accept" class="ctrl accept hidden" title="✓">✓</button>
+    <button aria-label="إنهاء المكالمة" id="call-hangup" class="ctrl danger" title="✕">✕</button>
   </div>
 </section>
 

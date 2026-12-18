@@ -12,15 +12,15 @@ const helmetHardening = helmet({
       // إصلاح M-04: بلا 'unsafe-inline' في السكربتات — index.html لا يحتوي أي سكربت مضمن
       // G-1: سكربت GIS الوحيد المسموح خارجيًا عند تفعيل الدخول عبر جوجل
       scriptSrc: GSI_ORIGIN ? ["'self'", GSI_ORIGIN] : ["'self'"],
-      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
-      styleSrcElem: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
-      fontSrc: ["'self'", "https://fonts.gstatic.com"],
+      // مراجعة 2026-12: الخطوط محلية بالكامل (app/fonts) — أُزيلت fonts.googleapis/gstatic
+      // من CSP كلها؛ لم يعد هناك أي طلب خطوط لطرف ثالث (تسريب IP/UA/Referer كان يخالف «صفر بيانات وصفية»)
+      styleSrc: ["'self'", "'unsafe-inline'"],
+      styleSrcElem: ["'self'", "'unsafe-inline'"],
+      fontSrc: ["'self'"],
       imgSrc: ["'self'", "blob:", "data:"],
       mediaSrc: ["'self'", "blob:"],
       // إصلاح N-08 (مراجعة v2.0): قصر connectSrc على الأصل نفسه — كان ws:/wss: لأي مضيف
-      connectSrc: GSI_ORIGIN
-        ? ["'self'", "https://fonts.googleapis.com", "https://fonts.gstatic.com", GSI_ORIGIN]
-        : ["'self'", "https://fonts.googleapis.com", "https://fonts.gstatic.com"],
+      connectSrc: GSI_ORIGIN ? ["'self'", GSI_ORIGIN] : ["'self'"],
       // G-1: إطار اختيار One Tap/Tap لا يُفتح إلا عند التفعيل
       ...(GSI_ORIGIN ? { frameSrc: ["'self'", GSI_ORIGIN] } : {}),
       objectSrc: ["'none'"],

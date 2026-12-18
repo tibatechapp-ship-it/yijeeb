@@ -1,4 +1,4 @@
-const CACHE = "yijeeb-v24"; // جولة التحصين والتوزيع 2026-12-17: تحقق P-256 عند التسجيل + لقطة مفتاح المغلّف + ترتيب القائمة بالمعرف + تحقق SSRF للدفع + iOS/OG للنشر
+const CACHE = "yijeeb-v25"; // جولة التحصين والتوزيع 2026-12-17: تحقق P-256 عند التسجيل + لقطة مفتاح المغلّف + ترتيب القائمة بالمعرف + تحقق SSRF للدفع + iOS/OG للنشر
 // أصول التطبيق تُسبق التخزين عند التثبيت — TYB-7: كانت القائمة ناقصة 8 ملفات (identity،
 // media-e2ee، fanout، webxdc، vault، applock، local-rules، words-ar) وتطبيقات webxdc
 // نفسها، فكان أول تحميل أوفلاين يفشل. الطلبات ذات ?v= تُخزَّن بمفتاحها الكامل.
@@ -12,6 +12,7 @@ const ASSETS = [
   "/listfilters.js", "/reactions.js", "/vsearch.js", // الجولة الثالثة: ن6/ن7/ن8/ن9 — وحدات نقية محلية
   "/conv-labels.js", "/broadcast.js", "/insights.js", // الجولة الرابعة: ن5/ن11/ن12 — وحدات نقية محلية
   "/asr-local.js", "/accessibility.html", // المرحلة 1: M1.3 وحدة التفريغ المحلي النقية + M1.5 صفحة إفصاح الوصول
+  "/fonts/fonts.css", "/fonts/cairo-arabic.woff2", "/fonts/cairo-latin.woff2", "/fonts/cairo-latin--ext.woff2", "/fonts/inter-latin.woff2", "/fonts/inter-latin--ext.woff2", // مراجعة 2026-12: الخطوط محلية — أوفلاين كامل بلا طرف ثالث
   "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png",
   "/webxdc/xdc-bridge.js", "/webxdc/poll/index.html", "/webxdc/poll/app.js",
   "/webxdc/list/index.html", "/webxdc/list/app.js",
