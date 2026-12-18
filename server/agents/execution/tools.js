@@ -59,6 +59,16 @@ const EN_PHRASES = Object.fromEntries(Object.entries(AR_PHRASES).map(([a, e]) =>
 // محلل توقيت عربي للتذكيرات — نفس منطق المساعد العميلي مع تخزين خادمي دائم
 const AR_DIGITS = { "٠": 0, "١": 1, "٢": 2, "٣": 3, "٤": 4, "٥": 5, "٦": 6, "٧": 7, "٨": 8, "٩": 9 };
 function _toNum(s) { return Number(String(s).replace(/[٠-٩]/g, (d) => AR_DIGITS[d])); }
+// مراجعة 2026-12 (v4-و2): سقف زمني أعلى — «بعد 300000000000 دقيقة» كان يعبر فحص
+// «موجب ومستقبلي» ثم يُدرَج في القاعدة ثم يرمي toISOString بنطاق RangeError فيسمّم
+// الصف ويكسر كل قوائم التذكيرات/الجدولات بعده. السقف: 5 سنوات.
+const WHEN_MAX_MS = 5 * 365 * 86400000;
+function validWhen(at) {
+  return Number.isFinite(at) && at > Date.now() && at <= Date.now() + WHEN_MAX_MS;
+}
+function safeIso(ms) {
+  try { const d = new Date(ms); return Number.isFinite(d.getTime()) ? d.toISOString() : null; } catch { return null; }
+}
 function parseWhen(text) {
   const s = String(text || "");
   let m = s.match(/بعد\s*([٠-٩0-9]+)\s*(دقيقة|دقائق|دقيقتين|ساعة|ساعات|ساعتين|يوم|أيام)/);
@@ -244,14 +254,15 @@ class ReminderManageTool extends Tool {
       const text = String(args.text || "").trim().slice(0, 140);
       const at = Number(args.at_ms) > 0 ? Number(args.at_ms) : parseWhen(String(args.raw_text || args.text || ""));
       if (!text) return ToolResult({ success: false, error: "نص التذكير مطلوب" });
-      if (!at || at <= Date.now()) return ToolResult({ success: false, error: "وقت التذكير غير صالح — مثال: «بعد 10 دقائق» أو «الساعة 9 مساءً»" });
+      if (!validWhen(at)) return ToolResult({ success: false, error: "وقت التذكير غير صالح — مثال: «بعد 10 دقائق» أو «الساعة 9 مساءً» (السقف 5 سنوات)" });
       // حد التذكيرات النشطة لكل مستخدم — منع إغراق المخزن والإشعارات
       if (this.ctx.store.listReminders(String(actorId), true, 1000).length >= 200) {
         return ToolResult({ success: false, error: "بلغت حد التذكيرات النشطة (200) — ألغِ بعضها أولًا" });
       }
+      const atIso = safeIso(at); // v4-و2: يُبنى قبل الإدراج — لا أثر جانبي قبل التحقق من قابلية التسلسل
       const r = { id: newId("rem"), user_id: String(actorId), text, remind_at: at, created_at: utcnow() };
       this.ctx.store.insertReminder(r);
-      return ToolResult({ success: true, data: { id: r.id, text: r.text, at: new Date(at).toISOString(), op } });
+      return ToolResult({ success: true, data: { id: r.id, text: r.text, at: atIso, op } });
     }
     if (op === "dismiss") {
       const ok = this.ctx.store.dismissReminder(String(args.reminder_id || ""), String(actorId));
@@ -259,13 +270,15 @@ class ReminderManageTool extends Tool {
         : ToolResult({ success: false, error: "تذكير غير معروف أو مُلغى سابقًا" });
     }
     const rows = this.ctx.store.listReminders(String(actorId), true, 50);
-    return ToolResult({ success: true, data: { op, reminders: rows.map((r) => ({ id: r.id, text: r.text, at: new Date(r.remind_at).toISOString() })) } });
+    // v4-و2: قوائم دفاعية — صف قديم مسموم الزمن لا يكسر القائمة كلها
+    return ToolResult({ success: true, data: { op, reminders: rows.filter((r) => safeIso(r.remind_at)).map((r) => ({ id: r.id, text: r.text, at: safeIso(r.remind_at) })) } });
   }
   probe(action, actorId, result) {
     if (!result.success) return [];
     if (action.args.op === "create") {
       const row = this.ctx.store.getReminder(result.data.id, String(actorId));
-      return [EvidenceArtifact("readback", row ? "التذكير محفوظ في المخزن الدائم ويستحق في " + new Date(row.remind_at).toISOString() : "التذكير غير موجود بعد الكتابة", { found: !!row })];
+      const due = row ? safeIso(row.remind_at) : null;
+      return [EvidenceArtifact("readback", row ? "التذكير محفوظ في المخزن الدائم ويستحق في " + (due || String(row.remind_at)) : "التذكير غير موجود بعد الكتابة", { found: !!row })];
     }
     return [EvidenceArtifact("receipt", "عملية تذكير: " + result.data.op)];
   }
@@ -952,7 +965,7 @@ class ScheduleManageTool extends Tool {
       const text = String(args.text || "").trim().slice(0, 140);
       const at = Number(args.at_ms) > 0 ? Number(args.at_ms) : parseWhen(String(args.raw_text || args.text || ""));
       if (!text) return ToolResult({ success: false, error: "نص الجدولة مطلوب" });
-      if (!at || at <= Date.now()) return ToolResult({ success: false, error: "وقت الجدولة غير صالح — مثال: «بعد 10 دقائق» أو «الساعة 9 مساءً»" });
+      if (!validWhen(at)) return ToolResult({ success: false, error: "وقت الجدولة غير صالح — مثال: «بعد 10 دقائق» أو «الساعة 9 مساءً» (السقف 5 سنوات)" });
       const inner = args.action && typeof args.action === "object" ? args.action : null;
       if (!inner) return ToolResult({ success: false, error: "الإجراء المجدول مطلوب" });
       const toolName = String(inner.tool || "");
@@ -987,7 +1000,7 @@ class ScheduleManageTool extends Tool {
         approval_id: String((action && action.approval_id) || ""),
         created_at: utcnow(),
       });
-      return ToolResult({ success: true, data: { op, schedules: [{ id, text, run_at: new Date(at).toISOString(), action: payload }] } });
+      return ToolResult({ success: true, data: { op, schedules: [{ id, text, run_at: safeIso(at), action: payload }] } });
     }
     if (op === "cancel") {
       const ok = this.ctx.store.cancelSchedule(String(args.schedule_id || ""), String(actorId));
@@ -1000,8 +1013,9 @@ class ScheduleManageTool extends Tool {
       success: true,
       data: {
         op,
-        schedules: rows.map((r) => ({
-          id: r.id, text: r.text, run_at: new Date(r.run_at).toISOString(),
+        // v4-و2: قوائم دفاعية — صف قديم مسموم الزمن لا يكسر «جدولاتي» كلها
+        schedules: rows.filter((r) => safeIso(r.run_at)).map((r) => ({
+          id: r.id, text: r.text, run_at: safeIso(r.run_at),
           action: JSON.parse(r.action_json), status: r.status,
         })),
       },

@@ -46,13 +46,14 @@ class MockPaymentGateway {
         return { status: 409, error: "المفتاح مستخدم لطلب مختلف — لا إعادة استخدام" };
       }
       // إعادة النتيجة نفسها حرفيًا — بلا تسوية جديدة (العنات تعمل)
-      return { status: 200, settled: hit.result.settled, gatewayRef: hit.result.gatewayRef || null, replayed: true };
+      // v4-و5: الحالة الأصلية تُعاد حرفيًا (فشل 402 يبقى 402) — كانت الإعادة 200 دائمًا
+      return { status: hit.status, settled: hit.result.settled, gatewayRef: hit.result.gatewayRef || null, replayed: true };
     }
     const ok = this._successRate >= 1 || crypto.randomInt(100) < this._successRate * 100;
     const result = ok
       ? { settled: true, gatewayRef: "MOCK-" + crypto.randomBytes(8).toString("hex") }
       : { settled: false };
-    this.store.set(idempotencyKey, { result, orderId, amountHalala, at: now });
+    this.store.set(idempotencyKey, { result, status: ok ? 200 : 402, orderId, amountHalala, at: now }); // v4-و5: الحالة محفوظة للإعادة
     // القص بعد الإدراج — الحجم لا يتجاوز السقف أبدًا حتى بعد إضافة جديدة
     while (this.store.size > KEYS_MAX) this.store.delete(this.store.keys().next().value);
     if (ok) this.settled.push({ orderId, amountHalala, gatewayRef: result.gatewayRef });

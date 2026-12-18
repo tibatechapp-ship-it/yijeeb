@@ -5,6 +5,18 @@
    (نفس عقود wakil core/orchestrator.py مع بطاقة إرشاد بلا وكيل محادثة) */
 const { AgentRuntime, AssistantResponse, AssistantMode } = require("./models");
 
+// مراجعة 2026-12 (v4-و1): مفاتيح التنظيف نفسها المعرفة في index.js (SENSITIVE_CLIENT_KEYS) —
+// ملخص الرد يسطّر الكائن نصًا (JSON.stringify) قبل وصوله لأي تنظيف، فتسربت مسارات
+// الخادم (data.document.path / data.export.path) في كل تقرير/مستند/تصدير متحقَّق
+const DISPLAY_HIDDEN_KEYS = new Set(["path", "exports_dir"]);
+function scrubDisplayValue(v) {
+  if (Array.isArray(v)) return v.map(scrubDisplayValue);
+  if (!v || typeof v !== "object") return v;
+  const out = {};
+  for (const [k, x] of Object.entries(v)) if (!DISPLAY_HIDDEN_KEYS.has(k)) out[k] = scrubDisplayValue(x);
+  return out;
+}
+
 class Orchestrator {
   constructor({ agents, engine, router, store, memory, helpText }) {
     this.agents = agents;
@@ -78,7 +90,7 @@ class Orchestrator {
         if (toolDef && rec.tool_result && rec.tool_result.success) {
           for (const key of toolDef.contract.result_display) {
             const val = rec.tool_result.data[key];
-            if (val != null) summaryParts.push("   • " + key + ": " + (typeof val === "object" ? JSON.stringify(val) : val));
+            if (val != null) summaryParts.push("   • " + key + ": " + (typeof val === "object" ? JSON.stringify(scrubDisplayValue(val)) : val)); // v4-و1: تنظيف قبل التسطير
           }
         }
       } else if (rec.status === "rejected") {

@@ -14,6 +14,7 @@ const SENSITIVE_COLS = new Set([
   "text",         // reminders.text / notifications.text
   "payload_json", // ledger_events.payload_json
   "args_json",    // approvals.args_json
+  "action_json",  // schedules.action_json — v4-و4: النص المجدول (إشعار/ملاحظة/مهمة) كان نصًا صريحًا
 ]);
 
 // INSERT INTO <table> (col, ...) VALUES (...) — استخراج قائمة الأعمدة لمواضع المعاملات
