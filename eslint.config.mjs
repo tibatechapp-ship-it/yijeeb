@@ -39,6 +39,8 @@ export default [
         structuredClone: "readonly", FormData: "readonly", Blob: "readonly",
         Response: "readonly", Headers: "readonly", Request: "readonly",
         YijCrypto: "writable", YijRatchet: "writable", YijVault: "writable",
+        YijXdcSign: "writable", // مراجعة 2026-12: تحقق التوقيع وقت التشغيل (v4-د1)
+        emitWithOutbox: "writable", newLocalId: "writable", // وحدات العميل الصغيرة تستهلك مسار الإرسال الرسمي (v4-د8)
         YijFanout: "writable", YijPQ: "writable", YijWebXDC: "writable",
         YijAppLock: "writable", YijWords: "writable", YijASR: "writable",
         YijSign: "writable", YijI18n: "writable", YijMedia: "writable",
