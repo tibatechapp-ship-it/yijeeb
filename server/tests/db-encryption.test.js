@@ -203,7 +203,7 @@ db.close();
   assert.ok(raw1.includes("LEGACY_PLAINTEXT_MSG_55"), "الصف القديم نصي قبل الترحيل");
 
   const mig = runScenario(path.join(SERVER_DIR, "..", "scripts", "migrate-db-encryption.js"), {
-    YIJEEB_DB_PASSWORD: "mixed-pass-9", DATA_DIR: DATA3,
+    YIJEEB_DB_PASSWORD: "mixed-pass-9", YIJEEB_DB_PASSWORD_CONFIRM: "mixed-pass-9", DATA_DIR: DATA3, // v4-ط1: التأكيد المزدوج
   });
   assert.ok(mig.ok, mig.out);
   assert.ok(mig.out.includes("messages: أُعيد تشفير 1"), mig.out);

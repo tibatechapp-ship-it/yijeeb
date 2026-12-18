@@ -106,6 +106,21 @@ if (regIds !== ids.sort().join(",")) {
   console.error("قائمة التطبيقات في السجل لا تطابق app/webxdc.js: " + regIds + " != " + ids.join(","));
   process.exit(1);
 }
+// مراجعة 2026-12 (v4-ط9): تثبيت بصمة المفتاح العام — السجل موثوق ذاتيًا (مفتاحه داخل
+// الملف الموقوع ذاته)، فاستبدال المفتاح وإعادة التوقيع كان يجتاز الفحص. البصمة المثبتة
+// في CI (WEBXDC_PUB_SHA256) تجعل استبدال المفتاح فشلًا صريحًا لا مرورًا أخضر.
+{
+  const PINNED = process.env.WEBXDC_PUB_SHA256 || "";
+  if (PINNED) {
+    const { createHash } = await import("node:crypto");
+    const actual = createHash("sha256").update(reg.pub).digest("hex");
+    if (actual !== PINNED.toLowerCase()) {
+      console.error("مفتاح السجل العام لا يطابق البصمة المثبتة (WEBXDC_PUB_SHA256) — استبدال مفتاح + إعادة توقيع مرفوض");
+      process.exit(1);
+    }
+    console.log("بصمة المفتاح العام مطابقة للمثبَّت ✓");
+  }
+}
 let bad = 0;
 for (const entry of reg.entries) {
   const app = apps[entry.id];

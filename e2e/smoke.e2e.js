@@ -83,11 +83,11 @@ function totp(secret) {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ username: uname + "_peer", password: "secret123", publicKey: peerPk }),
     });
-    await fetch(BASE + "/api/conversations", {
+    const CONVJ = await (await fetch(BASE + "/api/conversations", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: "Bearer " + tokenA },
       body: JSON.stringify({ type: "dm", members: [uname + "_peer"] }),
-    });
+    })).json();
 
     // الجلسات + لوحة الأمان + الأجهزة المرتبطة (WS-3.2)
     await page.click("#settings-btn");
@@ -357,6 +357,11 @@ function totp(secret) {
     await page.click("#security-details summary");
     await page.waitForSelector("#twofa-box button");
     await page.click("#twofa-box button");
+    // مراجعة 2026-12 (v4-ع2): التفعيل الآن خلف تأكيد كلمة المرور — رمز وصول مسروق
+    // (نافذة 15د) لم يعد قادرًا على إقفال الحساب خلف TOTP يملكه المهاجم
+    await page.waitForSelector("#twofa-box input[type=password]");
+    await page.fill("#twofa-box input[type=password]", "secret123");
+    await page.click("#twofa-box button:has-text('تفعيل 2FA')");
     await page.waitForSelector("#twofa-box .recovery-codes");
     const secret = (await page.textContent("#twofa-box .recovery-codes")).trim();
     await page.fill("#twofa-box input", totp(secret));
@@ -396,7 +401,13 @@ function totp(secret) {
     try { await browser.close(); } catch { /* */ }
     process.exitCode = 1;
   } finally {
-    if (child) { try { child.kill("SIGTERM"); } catch { /* */ } }
+    if (child) {
+      try { child.kill("SIGTERM"); } catch { /* */ }
+      // مراجعة 2026-12 (v4-ط15): تصعيد بعد مهلة — إغلاق رشيق قد يعلق انتظارًا للمقابس
+      // فيبقى الخادم ممسكًا المنفذ فيسمّم كل جولات e2e التالية بصمت (خادم يتيم واحد
+      // أفسد قراءات عدة جولات في جولة 2026-12 قبل اكتشافه). SIGKILL بعد ثانية ونصف.
+      setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* */ } }, 1500);
+    }
     await wait(300);
     try { fs.rmSync(TMP, { recursive: true, force: true }); } catch { /* */ }
   }

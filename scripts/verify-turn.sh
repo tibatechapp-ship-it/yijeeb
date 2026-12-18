@@ -56,14 +56,29 @@ fi
 # ---- 2) تطابق توقيع الاعتماديات ----
 if [[ -n "$SECRET" ]]; then
   echo "== 2) الحساب المرجعي للاعتماديات (HMAC-SHA1 بسر TURN) =="
-  env SECRET="$SECRET" USER_ID="$USER_ID" node -e '
+  # مراجعة 2026-12 (v4-ط12): مقارنة فعلية — كان السكربت يعيد الحساب ويطبع ✓ دائمًا
+  # بلا أي مواجهة مع اعتماديات حقيقية أصدرها الخادم، فكسر الصيغة لا يكشفه
+  env SECRET="$SECRET" USER_ID="$USER_ID" CFG="$CFG" node -e '
     const crypto = require("crypto");
     const expiry = Math.floor(Date.now() / 1000) + 3600;
     const username = expiry + ":" + process.env.USER_ID;
     const credential = crypto.createHmac("sha1", process.env.SECRET).update(username).digest("base64");
     console.log("   sample username:", username);
     console.log("   sample credential:", credential);
-    console.log("   ✓ coturn يتحقق بنفس المنطق تمامًا (use-auth-secret)");
+    try {
+      const cfg = JSON.parse(process.env.CFG || "null");
+      const s = cfg && cfg.iceServers && (cfg.iceServers.find((x) => x.username && x.credential) || null);
+      if (s) {
+        const recomputed = crypto.createHmac("sha1", process.env.SECRET).update(s.username).digest("base64");
+        if (recomputed !== s.credential) {
+          console.error("   ✗ اعتماديات الخادم الفعلية لا تطابق الحساب المرجعي — كسر في الصيغة أو التوقيع!");
+          process.exit(1);
+        }
+        console.log("   ✓ اعتماديات الخادم الفعلية تطابق الحساب المرجعي (username=" + s.username + ")");
+      } else {
+        console.log("   (لا اعتماديات خادمية للمقارنة — هل BASE/TOKEN معرفان؟)");
+      }
+    } catch { console.log("   (تعذر تحليل استجابة /api/rtc/config للمقارنة)"); }
   '
 else
   echo "== 2) تخطّي فحص التوقيع (RTC_TURN_SECRET غير معرف) =="

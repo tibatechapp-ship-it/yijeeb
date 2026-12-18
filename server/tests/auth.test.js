@@ -108,7 +108,7 @@ test("دخول مجدد + تفعيل 2FA", async () => {
   const r = await api("/api/auth/login", { body: { username: "alice_2fa", password: "secret123" } });
   assert.equal(r.status, 200);
   token = r.data.token;
-  const setup = await api("/api/auth/2fa/setup", { token });
+  const setup = await api("/api/auth/2fa/setup", { token, body: { password: "secret123" } }); // v4-ع2: التفعيل بكلمة مرور
   assert.equal(setup.status, 200);
   secret = setup.data.secret;
   assert.ok(secret.length >= 16);

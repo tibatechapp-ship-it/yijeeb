@@ -82,6 +82,11 @@ async function verifyGoogleIdToken(idToken, { clientId, fetchJwks = jwksFetcher,
   if (!clientId || payload.aud !== clientId) throw new Error("bad_audience");
   if (typeof payload.exp !== "number" || payload.exp * 1000 <= now - leeway) throw new Error("expired");
   if (typeof payload.iat === "number" && payload.iat * 1000 > now + leeway) throw new Error("future_iat");
+  // مراجعة 2026-12 (v4-و3): حد عمر للرمز — ID Token يُسلَّم لـJS الصفحة ويبقى صالحًا حتى
+  // ساعة؛ تسريبه يكفي لتوليد جلسة كاملة مرارًا داخل تلك الساعة. التفاعل الدخول لحظي،
+  // فلا مبرر لرمز أقدم من 10 دقائق — نافذة إعادة التشغيل تنكمش من ~ساعة إلى ~10د.
+  // الحل الأسمي (تدفق nonce مع GIS) خطوة عميل موثقة للجولة القادمة.
+  if (typeof payload.iat !== "number" || payload.iat * 1000 < now - 10 * 60_000) throw new Error("stale_iat");
   if (payload.email && payload.email_verified !== true) throw new Error("email_unverified");
   if (typeof payload.sub !== "string" || !payload.sub || payload.sub.length > 255) throw new Error("bad_sub");
   return payload;

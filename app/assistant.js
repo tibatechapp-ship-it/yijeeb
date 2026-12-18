@@ -117,7 +117,7 @@
      يعيد فحص ناتج كل أداة بقواعد مستقلة عن التنفيذ نفسه. */
   function verify(tool, args, result) {
     const checks = {
-      search:    () => Array.isArray(result) && result.every((r) => r.convId && r.snippet !== undefined),
+      search:    () => Array.isArray(result) && result.every((r) => r.convId && (r.locked || r.snippet !== undefined)), // v4-د14: صف مقفول بلا snippet سليم
       translate: () => result && typeof result.text === "string" && result.text.length > 0,
       summarize: () => result && typeof result.summary === "string" && result.basis >= 0,
       stats:     () => result && typeof result.total === "number" && result.total >= 0,
@@ -351,7 +351,7 @@
     if (!label) label = T("asstRemDefault");
     const r = { id: now() + Math.floor(Math.random() * 999), text: label.slice(0, 140), at, conv: h().activeConv ? convTitle(h().activeConv) : "", fired: false };
     loadRem().push(r); saveRem();
-    audit("reminder.created", `${label.slice(0, 40)} @${new Date(at).toISOString()}`);
+    audit("reminder.created", "@" + new Date(at).toISOString()); // v4-د4: بلا نص التذكير
     return { ok: true, text: r.text, at };
   }
 
@@ -379,7 +379,7 @@
     for (const r of R) {
       if (!r.fired && r.at <= now()) {
         r.fired = true; dirty = true;
-        audit("reminder.fired", r.text.slice(0, 40));
+        audit("reminder.fired", "fired"); // v4-د4: بلا نص التذكير
         bubble("assistant", `⏰ ${T("asstRemFired")}: ${r.text}`);
         try {
           if (Notification.permission === "granted") new Notification(T("appName"), { body: T("asstRemFired") + ": " + r.text, tag: "yijeeb-rem-" + r.id });
@@ -394,7 +394,7 @@
     const text = input.trim();
     if (!text) return;
     bubble("user", text);
-    await audit("intent", text.slice(0, 80));
+    await audit("intent", String((text || "").length) + "ch"); // v4-د4: طول الطلب لا نصه
 
     const { intent } = classify(text); // needsApproval غير مستخدم الآن (موافقة المستلم تُحترم محليًا)
     if (intent === "deny") {
@@ -604,18 +604,28 @@
       // المفتاح يُشتق محليًا دون تبديل المحادثة المفتوحة — لا نص نثرًا للخادم
       const key = await keyFor(conv);
       if (!key) return bubble("assistant", T("keyNotReady"));
+      // v4-د8: حشو + AAD + طابع مضبب + صندوق صادر — كان emit خامًا بلا أي منها:
+      // «أُرسلت» كاذبة عند الانقطاع، وتوقيت حقيقي بلا jitter، وغلاف بلا ربط سياق
       const env = { k: "text", x: d.text, r: null };
-      const { ciphertext, iv } = await window.YijCrypto.encrypt(key, JSON.stringify(env));
-      h().socket.emit("message", {
-        conversationId: conv.id, ciphertext, iv, type: "text",
-        key_version: conv.type === "dm" ? 1 : await currentGroupVersion(conv),
-      });
-      await audit("send.approved", `${convTitle(conv)} · ${d.text.slice(0, 40)}`);
+      const kv = conv.type === "dm" ? 1 : await currentGroupVersion(conv);
+      const padded = window.YijCrypto.padToBucket(JSON.stringify(env), window.YijCrypto.PADDING_BUCKETS, 0).container;
+      const aad = conv.token
+        ? "yijeeb-gw|conv:" + conv.id + "|kv:" + kv
+        : "yijeeb-v2|conv:" + conv.id + "|snd:" + (h().user ? h().user.id : "") + "|kv:" + kv + "|t:text";
+      const { ciphertext, iv } = await window.YijCrypto.encrypt(key, padded, aad);
+      const s = h().socket;
+      if (!s || !s.connected) { bubble("assistant", T("asstErr")); return; }
+      if (typeof emitWithOutbox === "function") {
+        await emitWithOutbox({ localId: newLocalId(), ciphertext, iv, type: "text", ts: window.YijCrypto.obfuscateTs(Date.now()), key_version: kv, conversationId: conv.id });
+      } else {
+        s.emit("message", { conversationId: conv.id, ciphertext, iv, type: "text", key_version: kv });
+      }
+      await audit("send.approved", convTitle(conv)); // v4-د4: بلا مقتطف نص المسودة
       bubble("assistant", `✓ ${T("asstSent")}`);
     };
     no.onclick = async () => {
       clearApproval();
-      await audit("send.denied", d.text.slice(0, 40));
+      await audit("send.denied", ""); // v4-د4: النص المرفوض لا يُخزن في دفتر التدقيق
       bubble("assistant", T("asstCancelled"));
     };
     row.append(yes, no);

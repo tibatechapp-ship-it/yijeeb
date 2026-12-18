@@ -47,13 +47,13 @@ function ecPublicKeyB64() {
 function makeIdToken({
   iss = "https://accounts.google.com", aud = CLIENT_ID, sub = "g-sub-1",
   email = "g1@example.com", verified = true, expOffset = 3600,
-  kid = "test-kid", alg = "RS256", signKey = KP.privateKey,
+  kid = "test-kid", alg = "RS256", signKey = KP.privateKey, iatOffset = 0,
 } = {}) {
   const b64u = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
   const now = Math.floor(Date.now() / 1000);
   const header = { alg, typ: "JWT" };
   if (kid) header.kid = kid;
-  const payload = { iss, aud, sub, exp: now + expOffset, iat: now, name: "G One" };
+  const payload = { iss, aud, sub, exp: now + expOffset, iat: now + iatOffset, name: "G One" };
   if (email) { payload.email = email; payload.email_verified = verified; }
   const data = b64u(header) + "." + b64u(payload);
   const sig = alg === "none" ? "" : crypto.sign("sha256", Buffer.from(data), signKey).toString("base64url");
@@ -104,6 +104,16 @@ describe("G-1 وحدة: تحقق ID Token (RS256/JWKS)", () => {
     await assert.rejects(
       () => verifyGoogleIdToken(makeIdToken({ expOffset: -60 }), { clientId: CLIENT_ID, fetchJwks: async () => [PUB_JWK] }),
       /expired/
+    );
+  });
+  // مراجعة 2026-12 (v4-و3): حد العمر — الرمز المسرَّب كان صالحًا لإعادة التشغيل حتى ساعة
+  test("رمز أقدم من 10 دقائق يُرفض (stale_iat) والطازج ضمن النافذة يُقبل", async () => {
+    await assert.rejects(
+      () => verifyGoogleIdToken(makeIdToken({ iatOffset: -660 }), { clientId: CLIENT_ID, fetchJwks: async () => [PUB_JWK] }),
+      /stale_iat/
+    );
+    await assert.doesNotReject(
+      () => verifyGoogleIdToken(makeIdToken({ iatOffset: -300 }), { clientId: CLIENT_ID, fetchJwks: async () => [PUB_JWK] })
     );
   });
   test("توقيع بمفتاح آخر يُرفض", async () => {
@@ -194,7 +204,7 @@ describe("G-1 تدفق الخادم: الدخول والتسجيل عبر جوج
     const u = await registerUser("twofag");
     const { db } = require("../db.js");
     db.prepare("UPDATE users SET email = ? WHERE username = ?").run("twofag@example.com", "twofag");
-    const setup = await api("/api/auth/2fa/setup", { method: "POST", token: u.token, body: {} });
+    const setup = await api("/api/auth/2fa/setup", { method: "POST", token: u.token, body: { password: "password-123" } }); // v4-ع2
     assert.equal(setup.status, 200);
     const verify = await api("/api/auth/2fa/verify", { method: "POST", token: u.token, body: { code: generateTotpCode(setup.data.secret) } });
     assert.equal(verify.status, 200);
@@ -211,7 +221,7 @@ describe("G-1 تدفق الخادم: الدخول والتسجيل عبر جوج
     const u = await registerUser("twofalock");
     const { db } = require("../db.js");
     db.prepare("UPDATE users SET email = ? WHERE username = ?").run("twofalock@example.com", "twofalock");
-    const setup = await api("/api/auth/2fa/setup", { method: "POST", token: u.token, body: {} });
+    const setup = await api("/api/auth/2fa/setup", { method: "POST", token: u.token, body: { password: "password-123" } }); // v4-ع2
     const verify = await api("/api/auth/2fa/verify", { method: "POST", token: u.token, body: { code: generateTotpCode(setup.data.secret) } });
     assert.equal(verify.status, 200);
     // بذر أربع محاولات فاشلة مباشرة في الحارس — يثبت أن مسار جوجل يسلك الحارس نفسه

@@ -6,7 +6,7 @@ const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
 const { Server } = require("socket.io");
 const { db, dbPath, stmts, saveMessage, getHistory, getHistoryAfter, stats, ensureRoutingToken } = require("./db");
-const { router: authRouter, verifyToken, authRequired, sessionValid, setOnPublicKeyChanged } = require("./auth");
+const { router: authRouter, verifyToken, authRequired, sessionValid, setOnPublicKeyChanged, setOnSessionsRevoked, sessionsRevoked } = require("./auth");
 // G-1: الدخول عبر جوجل + الحفظ السحابي المشفر للمراسلات (server/google.js)
 const { router: googleRouter } = require("./google");
 const { normalizeAddress, verifyEcdsaP256Raw, isValidP256PublicKey } = require("./address");
@@ -291,14 +291,27 @@ app.post("/api/conversations", authRequired, (req, res) => {
     : [];
 
   const cleanName = typeof name === "string" ? name.trim().slice(0, 80) : null; // جولة 2026-12 (RV-ع10): نوع وسقف
-  const info = stmts.insertConv.run(type, cleanName, req.user.id, Date.now());
-  const cid = info.lastInsertRowid;
-  stmts.addMember.run(cid, req.user.id, "owner", Date.now());
-  for (const entry of memberList) {
-    const u = findMember(entry);
-    if (u) stmts.addMember.run(cid, u.id, "member", Date.now());
+  // v4-ع5: dm = ذاتيّ (بلا أعضاء — محادثة «رسائل للنفس») أو زوجي حصرًا (عضو واحد) —
+  // أكثر من عضو يكسر اشتقاق ECDH الثنائي في العميل (كان الحارس اللاحق يمنع الإضافة
+  // بعد الإنشاء لا الإنشائية) + إزالة تكرار + معاملة واحدة — كان استثناء منتصف الإدراج
+  // (عضو مكرر/قيد PK) يترك محادثة جزئية بلا ROLLBACK
+  if (type === "dm" && memberList.length > 1) return res.status(400).json({ error: "dm takes at most one other member" });
+  const seenIds = new Set([String(req.user.id)]);
+  db.exec("BEGIN");
+  try {
+    const info = stmts.insertConv.run(type, cleanName, req.user.id, Date.now());
+    const cid = info.lastInsertRowid;
+    stmts.addMember.run(cid, req.user.id, "owner", Date.now());
+    for (const entry of memberList) {
+      const u = findMember(entry);
+      if (u && !seenIds.has(String(u.id))) { seenIds.add(String(u.id)); stmts.addMember.run(cid, u.id, "member", Date.now()); }
+    }
+    db.exec("COMMIT");
+    res.json({ id: cid });
+  } catch (e) {
+    db.exec("ROLLBACK");
+    return res.status(500).json({ error: "conversation creation failed" });
   }
-  res.json({ id: cid });
 });
 
 app.get("/api/conversations/:id/messages", authRequired, (req, res) => {
@@ -557,6 +570,21 @@ setOnPublicKeyChanged((userId) => {
   } catch (e) { console.error("[peer-key]", e.message); }
 });
 
+// مراجعة 2026-12 (v4-ع1): إبطال الجلسة/الجهاز/الإصدار يفصل مقابس WebSocket الحية فورًا —
+// كان التحقق عند المصافحة حصرًا، فمقبس مُسرَق كان يبقى في غرف user:/conv: يستقبل ويرسل
+// بعد «تسجيل الخروج» ما دام العميل يرد على ping. jti = الجلسة، deviceId = الجهاز،
+// بلا خيارَيْن = كل مقابس المستخدم (تغيير كلمة المرور/رفع الإصدار/حذف الحساب).
+setOnSessionsRevoked((userId, { jti, deviceId } = {}) => {
+  try {
+    for (const [, s] of io.sockets.sockets) {
+      if (!s.user || s.user.id !== userId) continue;
+      if (jti && s.data.jti !== jti) continue;
+      if (deviceId && s.data.deviceId !== deviceId) continue;
+      s.disconnect(true);
+    }
+  } catch (e) { console.error("[ws-revoke]", e.message); }
+});
+
 // ===== F4-ت15: النسخ الاحتياطي المشفر (تصدير/استيراد بيانات المستخدم) =====
 // الخادم يرجع سجل المستخدم (نصوص معتمة E2EE كما هي)؛ العميل يشفر الملف بعبارة
 // PBKDF2-SHA256 600k + AES-GCM قبل حفظه — لا يرى الخادم العبارة ولا الملف المشفر.
@@ -564,8 +592,14 @@ setOnPublicKeyChanged((userId) => {
 app.get("/api/backup/export", authRequired, (req, res) => {
   const convs = stmts.convList.all(req.user.id, req.user.id, req.user.id, req.user.id, req.user.id);
   const out = [];
+  // v4-ع4: سقف إجمالي على التصدير — 50×5000 بلا سقف كان يجلب 250k صفًا متزامنًا
+  // ويبنيها في الذاكرة (جليد حلقة أحداث/نفاد ذاكرة بتكرار النداء). مطابق لسقف الاستيراد.
+  const EXPORT_TOTAL_CAP = 5000;
+  let exported = 0;
   for (const c of convs.slice(0, 50)) {
-    const hist = getHistory(c.id, 5000, null);
+    if (exported >= EXPORT_TOTAL_CAP) break;
+    const hist = getHistory(c.id, Math.min(5000, EXPORT_TOTAL_CAP - exported), null);
+    exported += hist.messages.length;
     out.push({
       type: c.type, name: c.name, keyVersion: c.keyVersion,
       messages: hist.messages.map((m) => ({
@@ -724,6 +758,7 @@ app.delete("/api/account", authRequired, async (req, res) => {
     return res.status(500).json({ error: "account deletion failed" });
   }
   metrics.inc("account_deleted");
+  sessionsRevoked(u.id); // v4-ع1: لا مقبس حي بعد حذف الحساب
   res.status(204).end();
 });
 
@@ -1021,6 +1056,9 @@ io.use((socket, next) => {
   try {
     const sess = p.jti ? stmts.getSession.get(p.jti) : null;
     if (sess && sess.device_id) stmts.touchDeviceSeen.run(Date.now(), sess.device_id, user.id);
+    // v4-ع1: ختم هوية الجلسة/الجهاز على المقبس ليعرفها خطاف الإبطال الفوري
+    socket.data.jti = p.jti || null;
+    socket.data.deviceId = (sess && sess.device_id) || null;
   } catch { /* تحسين — فشله لا يمنع الاتصال */ }
   socket.user = user;
   // إصلاح M-01: عدّادان منفصلان — عاصفة مرشحات ICE أثناء مكالمة لا تستهلك حد الرسائل
@@ -1150,6 +1188,8 @@ io.on("connection", (socket) => {
 
   socket.on("join", ({ conversationId }) => {
     if (!checkSoftRate(socket)) return;
+    // v4-ع3: تحقق النوع — undefined/مصفوفة كانت تصل node:sqlite وترمي استثناء متزامنًا
+    if (!Number.isInteger(conversationId)) return;
     if (stmts.isMember.get(conversationId, uid)) socket.join("conv:" + conversationId);
   });
 
@@ -1207,7 +1247,8 @@ io.on("connection", (socket) => {
     const saved = saveMessage({
       conversationId, userId: uid, type: type || "text",
       ciphertext, iv, ephemeralTtl: (Number.isInteger(ephemeral_ttl) && ephemeral_ttl > 0) ? Math.min(ephemeral_ttl, MAX_EPHEMERAL_TTL_S) : 0,
-      time, keyVersion: key_version || 1, attachmentId, localId: cleanLocalId,
+      time, keyVersion: (Number.isInteger(key_version) && key_version > 0) ? key_version : 1, // v4-ع3: لا قيم خام تُربط بـSQLite
+      attachmentId, localId: cleanLocalId,
     });
     metrics.inc("messages");
     // F4-ت4 + درس المراجعة 2026-12-16 (انتحال المرسل): senderId مُصادَقًا من جلسة
@@ -1291,6 +1332,8 @@ io.on("connection", (socket) => {
 
   socket.on("typing", ({ conversationId, isTyping }) => {
     if (!checkSoftRate(socket)) return;
+    // v4-ع3: تحقق النوع قبل أي ربط SQLite (نفس صنف RV-ع1)
+    if (!Number.isInteger(conversationId)) return;
     // إصلاح N-01 (مراجعة v2.0): فحص العضوية — كان البث إلى الغرفة ممكنًا بلا انتساب
     if (!stmts.isMember.get(conversationId, uid)) return;
     socket.to("conv:" + conversationId).emit("typing", {
@@ -1300,6 +1343,8 @@ io.on("connection", (socket) => {
 
   socket.on("read", ({ conversationId, messageId }) => {
     if (!checkSoftRate(socket)) return;
+    // v4-ع3: تحقق النوع قبل أي ربط SQLite (نفس صنف RV-ع1)
+    if (!Number.isInteger(conversationId)) return;
     // إصلاح N-01 (مراجعة v2.0): فحص العضوية — لا أحداث قراءة في غرف أجنبية
     if (!stmts.isMember.get(conversationId, uid)) return;
     // إصلاح: لا يقبل معرّف رسالة اعتباطيًا — كان يمكن رفع last_read_id إلى رقم خيالي
@@ -1355,6 +1400,10 @@ io.on("connection", (socket) => {
     if (!checkCallRate(socket)) return;
     if (activeCalls.get(uid) !== to) return;
     if (!candidate || typeof candidate !== "object" || typeof candidate.candidate !== "string") return;
+    // v4-ع6: سقف طول مرشح ICE — كان بلا حد فيمرر ~1MB لكل نداء إلى الضحية أثناء المكالمة
+    if (candidate.candidate.length > 2048) return;
+    if (candidate.sdpMid != null && (typeof candidate.sdpMid !== "string" || candidate.sdpMid.length > 100)) return;
+    if (candidate.sdpMLineIndex != null && (!Number.isInteger(candidate.sdpMLineIndex) || candidate.sdpMLineIndex < 0 || candidate.sdpMLineIndex > 999)) return;
     emitToUser(to, "call:ice", { from: uid, candidate });
   });
 

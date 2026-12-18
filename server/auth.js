@@ -150,6 +150,7 @@ function evictOldestDeviceIfFull(userId, now) {
     stmts.deleteSessionsForDevice.run(userId, oldest.id);
     stmts.deleteRefreshTokensForDevice.run(userId, oldest.id); // YJ-11: الإزاحة تلغي عائلات الجهاز المُزاح
     stmts.deleteDeviceKeyWrap.run(userId, oldest.id);
+    sessionsRevoked(userId, { deviceId: oldest.id }); // v4-ع1: فصل مقابس الجهاز المُزاح الحية
     logDeviceEvent(userId, oldest.id, "revoked"); // إزاحة تلقائية بحد السقف
     metrics.inc("device_revocations");
   } catch { /* السقف تحسين سلامة — فشله لا يمنع التسجيل */ }
@@ -341,7 +342,7 @@ router.post("/refresh", async (req, res) => {
       // كشف إعادة الاستخدام: رمز مدوّر قديم عاد للتداول بعد السماحية
       metrics.inc("refresh_reuse_detected");
       stmts.revokeRefreshFamily.run(now, row.family_id, row.user_id);
-      if (row.session_id) stmts.revokeSessionById.run(now, row.session_id);
+      if (row.session_id) { stmts.revokeSessionById.run(now, row.session_id); sessionsRevoked(row.user_id, { jti: row.session_id }); } // v4-ع1
       return res.status(401).json({ error: "unauthorized" });
     }
   }
@@ -389,6 +390,15 @@ router.get("/users/by-address/:address", authRequired, (req, res) => {
 let onPublicKeyChanged = null;
 function setOnPublicKeyChanged(fn) { onPublicKeyChanged = fn; }
 
+// مراجعة 2026-12 (v4-ع1): خطاف إبطال الجلسات — يفصل مقابس WebSocket الحية فورًا.
+// كان التحقق (token_version + jti) عند المصافحة حصرًا، فيبقى مقبس مُسرَق حيًا بعد
+// تسجيل الخروج/تغيير كلمة المرور/فصل الجهاز: يستقبل الرسائل ويرسل كما لو أن شيئًا لم يكن.
+function sessionsRevoked(userId, opts) {
+  try { if (onSessionsRevoked) onSessionsRevoked(userId, opts || {}); } catch { /* الإشعار لا يمنع الاستجابة */ }
+}
+let onSessionsRevoked = null;
+function setOnSessionsRevoked(fn) { onSessionsRevoked = fn; }
+
 router.post("/update-public-key", authRequired, async (req, res) => {
   const { publicKey, oldPassword } = req.body || {};
   if (typeof publicKey !== "string" || publicKey.length < 80) return res.status(400).json({ error: "invalid" });
@@ -407,6 +417,7 @@ router.post("/update-public-key", authRequired, async (req, res) => {
   stmts.bumpTokenVersion.run(req.user.id);
   stmts.deleteSessionsForUser.run(req.user.id);
   stmts.deleteRefreshTokensForUser.run(req.user.id); // YJ-11: عائلات التحديث تموت مع الإصدار
+  sessionsRevoked(req.user.id); // v4-ع1: كل مقابس المستخدم تموت مع الإصدار
   // WS-3.2b: هوية جديدة = كل تغليفات الأجهزة القديمة تغلّف مفتاحًا ملغى — تُحذف
   // وسيعيد كل جهاز يملك الهوية الجديدة تغليفها عند أول مزامنة
   stmts.deleteDeviceKeyWrapsForUser.run(req.user.id);
@@ -425,6 +436,7 @@ router.post("/change-password", authRequired, async (req, res) => {
   stmts.bumpTokenVersion.run(req.user.id);
   stmts.deleteSessionsForUser.run(req.user.id);
   stmts.deleteRefreshTokensForUser.run(req.user.id); // YJ-11: عائلات التحديث تموت مع الإصدار
+  sessionsRevoked(req.user.id); // v4-ع1: فصل مقابس كل الجلسات المُبطلة فورًا
   // إصلاح H-05: إبطال كل الجلسات القديمة فورًا — يتضمن الرمز الحالي نفسه
   res.json({ ok: true, relogin: true });
 });
@@ -448,6 +460,7 @@ router.delete("/sessions/:id", authRequired, (req, res) => {
   const r = stmts.revokeSession.run(Date.now(), id, req.user.id);
   if (!r.changes) return res.status(404).json({ error: "session not found" });
   stmts.deleteRefreshTokensForSession.run(id); // YJ-11: عائلة الجلسة المُبطلة تموت معها
+  sessionsRevoked(req.user.id, { jti: id }); // v4-ع1: مقبس الجلسة المُبطلة يموت فورًا لا عند المصافحة التالية
   res.json({ ok: true, relogin: req.auth.jti === id });
 });
 
@@ -472,6 +485,7 @@ router.delete("/devices/:id", authRequired, (req, res) => {
   stmts.deleteSessionsForDevice.run(req.user.id, id);
   stmts.deleteRefreshTokensForDevice.run(req.user.id, id); // YJ-11: عائلات الجهاز الفصل تموت معه
   stmts.deleteDeviceKeyWrap.run(req.user.id, id);
+  sessionsRevoked(req.user.id, { deviceId: id }); // v4-ع1: مقابس الجهاز المفصول تموت فورًا
   logDeviceEvent(req.user.id, id, "revoked"); // F5-ت24
   metrics.inc("device_revocations");
   res.json({ ok: true, relogin: isCurrentDevice });
@@ -654,9 +668,14 @@ router.post("/devices/pq-key", authRequired, (req, res) => {
 });
 
 /* ================== 2FA / TOTP (P0-2) ================== */
-router.post("/2fa/setup", authRequired, (req, res) => {
+router.post("/2fa/setup", authRequired, async (req, res) => {
   const row = stmts.findTotpById.get(req.user.id);
   if (row.totp_enabled) return res.status(400).json({ error: "2FA already enabled" });
+  // مراجعة 2026-12 (v4-ع2): تفعيل 2FA يتطلب تأكيد كلمة المرور — سلسلة «رمز وصول مسروق
+  // (نافذة 15د) → setup → verify» كانت تقفل الحساب خلف TOTP يملكه المهاجم حصرًا
+  // (والتعطيل نفسه يتطلب رمزًا لا يملكه المالك). نفس حجية update-public-key/change-password.
+  const ok = await bcrypt.compare(String((req.body || {}).password || ""), row.password_hash);
+  if (!ok) return res.status(401).json({ error: "wrong password" });
   const secret = base32Encode(crypto.randomBytes(20));
   stmts.setTotpSecret.run(secret, req.user.id);
   const label = encodeURIComponent("Yijeeb:" + row.username);
@@ -680,6 +699,7 @@ router.post("/2fa/verify", authRequired, (req, res) => {
   stmts.bumpTokenVersion.run(row.id);
   stmts.deleteSessionsForUser.run(row.id);
   stmts.deleteRefreshTokensForUser.run(row.id); // YJ-11
+  sessionsRevoked(row.id); // v4-ع1
   res.json({ ok: true, relogin: true, recovery_codes: codes });
 });
 
@@ -701,6 +721,7 @@ router.post("/2fa/disable", authRequired, async (req, res) => {
   stmts.bumpTokenVersion.run(row.id);
   stmts.deleteSessionsForUser.run(row.id);
   stmts.deleteRefreshTokensForUser.run(row.id); // YJ-11
+  sessionsRevoked(row.id); // v4-ع1
   res.json({ ok: true, relogin: true });
 });
 
@@ -728,6 +749,7 @@ router.delete("/key-backup", authRequired, (req, res) => {
 
 module.exports = {
   router, verifyToken, JWT_SECRET, authRequired, sessionValid, generateTotpCode, resolveDevice, setOnPublicKeyChanged,
+  setOnSessionsRevoked, sessionsRevoked,
   // G-1: مساعدات مسار جوجل (server/google.js) — نفس دلالات الدخول والجلسات
   createSession, signToken, publicUser, verifySecondFactor, USERNAME_RE,
   // YJ-11 (ADR-008): إصدار الزوج كاملًا لكل مواقع الدخول

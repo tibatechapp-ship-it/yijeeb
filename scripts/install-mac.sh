@@ -42,7 +42,11 @@ command -v git >/dev/null 2>&1 || { echo "✗ ثبّت Git أولًا: brew inst
 if [ -d "$APP_DIR/.git" ]; then
   git -C "$APP_DIR" pull --ff-only 2>/dev/null && echo "  محدَّث لأحدث نسخة ✓" || echo "  (بقيت النسخة الحالية)"
 else
-  [ -d "$APP_DIR" ] && rm -rf "$APP_DIR"
+  # مراجعة 2026-12 (v4-ط10): لا حذف صامت لمجلد ليس نسخة يجيب
+  if [ -d "$APP_DIR" ]; then
+    echo "✗ المجلد $APP_DIR موجود وليس نسخة يجيب (بلا .git) — انقله أو اختر مسارًا آخر" >&2
+    exit 1
+  fi
   git clone --depth 1 "$REPO_URL" "$APP_DIR"
   echo "  نُزِّلت إلى $APP_DIR ✓"
 fi

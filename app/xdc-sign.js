@@ -59,10 +59,11 @@ const YijXdcSign = (() => {
     if (!Array.isArray(app.permissions) || app.permissions.some((p) => !KNOWN_PERMISSIONS.includes(p))) {
       return { ok: false, reason: "أذونات غير معلنة" };
     }
-    if (typeof currentSourceText === "string") {
-      const current = await sha256B64(currentSourceText);
-      if (current !== app.srcHash) return { ok: false, reason: "المصدر الحالي يخالف الموقّع" };
-    }
+    // v4-د2: الفحص fail-closed — تمرير مصدر غير متاح كان يتخطى فحص البصمة كليًا
+    // (التوقيع يغطي srcHash المُسجَّل قديمًا لا المصدر الحالي) فيمر تامبرُ مصدره تغيّر
+    if (typeof currentSourceText !== "string") return { ok: false, reason: "المصدر غير متاح — فحص البصمة إلزامي" };
+    const current = await sha256B64(currentSourceText);
+    if (current !== app.srcHash) return { ok: false, reason: "المصدر الحالي يخالف الموقّع" };
     const key = await importPub(registryPubB64);
     const ok = await crypto.subtle.verify(
       { name: "ECDSA", hash: "SHA-256" }, key, unb64(app.sig), enc.encode(signingPayload(app))

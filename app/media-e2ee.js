@@ -155,7 +155,8 @@ const YijMedia = (() => {
         if (typeof ep.createEncodedStreams !== "function") continue;
         try {
           const { readable, writable } = ep.createEncodedStreams();
-          readable.pipeThrough(mk()).pipeTo(writable);
+          // v4-د9م: pipeTo بلا معالجة = unhandled rejection عند إغلاق/إبطال المجرى
+          readable.pipeThrough(mk()).pipeTo(writable).catch(() => {});
           wired++;
         } catch { /* نقطة واحدة فاشلة لا تُسقط البقية */ }
       }
