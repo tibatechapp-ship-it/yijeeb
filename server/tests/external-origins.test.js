@@ -30,7 +30,7 @@ test("app/index.html بلا أي عنوان خارجي إطلاقًا (قبول 
 });
 
 test("وسوم تحميل الموارد في كل app/*.html أصلها الأصل نفسه حصرًا", () => {
-  const RESOURCE = /<(script|link|img|source|iframe)\b([^>]*)>/g;
+  const RESOURCE = /<(script|link|img|source|iframe)\b([^>]*)>/gi; // i: وسوم HTML غير حساسة لحالة الأحرف (CodeQL: bad filtering regexp)
   const ATTR_URL = /(?:\bsrc|\bhref)\s*=\s*"([^"]+)"/;
   const EXTERNAL_OK = []; // قائمة بيضاء فارغة عمدًا: لا مورد خارجي ساكن في أي صفحة
   for (const f of listHtml()) {

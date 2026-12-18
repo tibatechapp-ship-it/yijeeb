@@ -28,8 +28,10 @@ for (const f of files) {
   const BTN = /<button\b([^>]*)>([\s\S]*?)<\/button>/g;
   while ((m = BTN.exec(src))) {
     const attrs = m[1];
-    const text = m[2].replace(/<[^>]*>/g, "").trim();
-    const named = text.length > 0 ||
+    // نصوص العقدة البينية بتقسيم على الوسوم لا بتعقيم استبدالي
+    // (نمط replace() الواعي بأنه «إزالة وسوم» يرفضه CodeQL — والتقسيم كافٍ لفحص الاسم النصي)
+    const hasText = m[2].split(/<[^>]*>/).some((seg) => seg.trim().length > 0);
+    const named = hasText ||
       /aria-label="[^"]+"/.test(attrs) || /aria-labelledby="[^"]+"/.test(attrs);
     if (!named) {
       badButtons++;
