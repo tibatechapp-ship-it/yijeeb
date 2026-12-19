@@ -96,6 +96,32 @@ describe("F4-ت15: النسخة الاحتياطية المشفرة", () => {
     await assert.rejects(() => C.restoreFromBackup("عبارة-خاطئة", encrypted));
   });
 
+  test("حدود PBKDF2: iterations خارج النطاق ⇒ رَمي — لا DoS ولا إضعاف KDF من حمولة مصنوعة", async () => {
+    const raw = (await api("/api/backup/export", { token: A.token })).data;
+    const encrypted = await C.createKeyBackup("عبارة-قوية-123!", raw);
+    const mk = (iterations) => ({ ...encrypted, iterations });
+    // تحت الحد الأدنى: إضعاف KDF (حتى حلقة واحدة) مرفوض صراحة
+    await assert.rejects(() => C.restoreFromBackup("عبارة-قوية-123!", mk(1)), /خارج النطاق/, "دورة واحدة ⇒ رَمي");
+    await assert.rejects(() => C.restoreFromBackup("عبارة-قوية-123!", mk(99999)), /خارج النطاق/, "تحت 100000 ⇒ رَمي");
+    // فوق الحد الأعلى: DoS بمليارات الدورات مرفوض قبل الاشتقاق
+    await assert.rejects(() => C.restoreFromBackup("عبارة-قوية-123!", mk(4000001)), /خارج النطاق/, "فوق 4000000 ⇒ رَمي");
+    await assert.rejects(() => C.restoreFromBackup("عبارة-قوية-123!", mk(1e12)), /خارج النطاق/, "قيمة فلكية ⇒ رَمي");
+    // غير صحيح الرقم: نص/عشري/NaN — كلها رفض قبل أي اشتقاق
+    await assert.rejects(() => C.restoreFromBackup("عبارة-قوية-123!", mk("600000")), /خارج النطاق/, "نص ⇒ رَمي");
+    await assert.rejects(() => C.restoreFromBackup("عبارة-قوية-123!", mk(600000.5)), /خارج النطاق/, "عشري ⇒ رَمي");
+    // القيمة المنشأة نفسها تعمل (الحاجز لا يكسر النسخ المشروعة)
+    const ok = await C.restoreFromBackup("عبارة-قوية-123!", mk(600000));
+    assert.deepEqual(ok, raw, "600000 مشروعة تمر");
+  });
+
+  test("حدا PBKDF2 مقبولان: deriveBackupKey يحسم مفتاحًا عند 100000 و4000000 — بلا رَمي", async () => {
+    const salt = Buffer.from("0123456789abcdef").toString("base64");
+    const floor = await C.deriveBackupKey("عبارة-قوية-123!", salt, 100000);
+    assert.ok(floor, "الحد الأدنى نفسه مقبول — الاستعادة الشرعية لا تنكسر");
+    const ceil = await C.deriveBackupKey("عبارة-قوية-123!", salt, 4000000);
+    assert.ok(ceil, "الحد الأعلى نفسه مقبول — مسار التشديد المستقبلي مفتوح");
+  });
+
   test("الاستيراد: محادثة أرشيفية جديدة يملكها المستورد برسائلها وزمنها", async () => {
     const raw = (await api("/api/backup/export", { token: A.token })).data;
     const r = await api("/api/backup/import", { method: "POST", token: A.token, body: { conversations: raw.conversations } });
