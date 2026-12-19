@@ -17,6 +17,7 @@ const state = {
   x3dhPending: {}, // ADR-006: رأس تأسيس X3DH لكل محادثة — يُرفق بكل رسائل الخيط بإبقاء مقصود (محوه مبكرًا قد يفقد الطرف المتأخر فرصة التأسيس في سباق التأسيس المتبادل)؛ المستلم يتجاهله بعد التأسيس
   keyTransferDone: false, // WS-3.2b: هذا الجهاز استلم مفاتيح الحساب من جهاز آخر
   ratchetReady: false, // WS-3.4: خيط الرتشة للمحادثة الحالية جاهز للإرسال
+  ratchetEstablishFailed: {}, // P0 مراجعة 2026-12: فشل تأسيس الرتشة {convId: reason} — sealEnvelope يمنع الإرسال بدل الخفض الصامت
 };
 // F5-ت9-ب: كياش تغليفات الأجهزة — أجهزتي (لكل جلسة) وأجهزة الطرف (لكل DM)
 state.ownDevKeys = null;
@@ -455,11 +456,13 @@ async function ensureSignedPreKeys() {
     }) });
   } catch (e) { console.warn("prekeys upload failed:", e && e.message); }
 }
+// P0 مراجعة 2026-12: العقد ثلاثي — الردّ `{exists:false}` وحده «لا bundle» موثق
+// من الخادم (عميل قديم بلا prekeys) ويعاد null بشكل مشروع. فشل النقل/المصادقة
+// يُرمى كما هو: تحويله إلى null كان يفتح خفض التشفير بحجب نقطة النهاية.
 async function fetchPeerBundle(pkB64) {
-  try {
-    const r = await api("/api/prekeys/bundle?pk=" + encodeURIComponent(pkB64));
-    return r && r.exists ? r : null;
-  } catch { return null; }
+  const r = await api("/api/prekeys/bundle?pk=" + encodeURIComponent(pkB64));
+  if (r && r.exists === false) return null;
+  return r;
 }
 // خصوصية مفتاح بالجهاز الحالي — إن غابت محليًا (الجهاز لا يملك الدفعة) يجلب الغلاف
 // الملفوف لجهازه من الخادم ويفتحه بمفتاح جهازه (ECDH جهاز-هوية)
@@ -480,23 +483,25 @@ async function obtainPrekeyPriv(kind, kid) {
     return rec;
   } catch { return null; }
 }
-// تأسيس البادئ — bundle سليم فقط؛ أي فشل يعيد null (المسار القديم)
+// تأسيس البادئ — عقد P0 مراجعة 2026-12 (لا خفض صامت):
+//  - null فقط عند «لا bundle» موثق (لا دعم لدى الطرف) ⇒ المسار القديم مشروع في ensureRatchetThreads
+//  - رَمي عند bundle حاضر ناقص/بصيغة خاطئة/بتوقيع غير صالح، أو أي فشل شبكة/تشفيري ⇒
+//    فشل مغلق: العلم في state.ratchetEstablishFailed يمنع الإرسال، لا إرسال بهوية ثابتة
 async function tryEstablishX3DH(conv) {
-  try {
-    const b = await fetchPeerBundle(conv.peerPublicKey);
-    if (!b || !b.spk || !b.signing_pubkey) return null;
-    if (!YijCrypto.isValidP256Raw(b.spk.spki)) return null;
-    if (!await YijCrypto.verifyEcdsaRaw(b.signing_pubkey, b.spk.sig, YijCrypto.unb64(b.spk.spki))) return null;
-    const ek = await YijCrypto.genKeypair();
-    const sk = await YijRatchet.x3dhInitiator({
-      ikPriv: state.myKeys.privateKey, ikPeerPub: conv.peerPublicKey,
-      ekPriv: ek.privateKey, spkPeerPub: b.spk.spki,
-      opkPeerPub: b.opk ? b.opk.spki : null,
-    });
-    const st0 = await YijRatchet.initInitiator(sk, b.spk.spki); // DHr = SPK_B حسب المواصفة
-    const header = { v: 1, ek: ek.publicKey, spk: b.spk.kid, opk: b.opk ? b.opk.kid : null };
-    return { state: st0, header };
-  } catch { return null; }
+  const b = await fetchPeerBundle(conv.peerPublicKey);
+  if (!b) return null;
+  if (!b.spk || !b.signing_pubkey) throw new Error("x3dh: bundle ناقص الحقول");
+  if (!YijCrypto.isValidP256Raw(b.spk.spki)) throw new Error("x3dh: SPK خارج المنحنى");
+  if (!await YijCrypto.verifyEcdsaRaw(b.signing_pubkey, b.spk.sig, YijCrypto.unb64(b.spk.spki))) throw new Error("x3dh: توقيع SPK غير صالح");
+  const ek = await YijCrypto.genKeypair();
+  const sk = await YijRatchet.x3dhInitiator({
+    ikPriv: state.myKeys.privateKey, ikPeerPub: conv.peerPublicKey,
+    ekPriv: ek.privateKey, spkPeerPub: b.spk.spki,
+    opkPeerPub: b.opk ? b.opk.spki : null,
+  });
+  const st0 = await YijRatchet.initInitiator(sk, b.spk.spki); // DHr = SPK_B حسب المواصفة
+  const header = { v: 1, ek: ek.publicKey, spk: b.spk.kid, opk: b.opk ? b.opk.kid : null };
+  return { state: st0, header };
 }
 // تأسيس المستجيب برأس أول رسالة — الخصوصية المستهلكة (OPK) تُحذف فورًا:
 // استخدام ثانٍ = رفض صارم (لا مسار قديم صامت فوق رأس تأسيس حاضر)
@@ -523,10 +528,14 @@ async function establishX3DHResponder(conv, hdr) {
 // يبني خيط الجهاز المحلي عند فتح DM — يُنشأ مرة واحدة ويُخزّن محليًا فقط
 async function ensureRatchetThreads(conv) {
   if (!conv || conv.type !== "dm" || !conv.peerPublicKey || !state.myKeys || typeof YijRatchet === "undefined") return false;
+  // P0 مراجعة 2026-12: علم الفشل يُمسح عند كل محاولة فتح — آخر محاولة هي الفيصل
+  if (state.ratchetEstablishFailed) delete state.ratchetEstablishFailed[conv.id];
   try {
     let mine = await YijRatchet.loadState(conv.id, myThreadId());
     if (!mine) {
-      // X3DH أولًا (ADR-006) إن زوّد الطرف bundle موقعة سليمة — وإلا المسار القديم ECDH(هوية،هوية)
+      // X3DH أولًا (ADR-006) — null هنا يعني فقط «لا bundle موثق» (لا دعم لدى الطرف)
+      // فالمسار القديم ECDH(هوية،هوية) مشروع؛ أما رَمي tryEstablishX3DH (شبكة/توقيع/
+      // شكل/حفظ) فيسقط للـcatch أدناه: فشل مغلق، لا خيط قديم صامت.
       const est = await tryEstablishX3DH(conv);
       if (est) {
         mine = est.state;
@@ -539,7 +548,19 @@ async function ensureRatchetThreads(conv) {
     }
     await YijRatchet.trimThreads(conv.id, [myThreadId()]);
     return true;
-  } catch (e) { console.error("ratchet init:", e); return false; }
+  } catch (e) {
+    // P0 مراجعة 2026-12: فشل التأسيس ليس «لا دعم» — علم يمنع الإرسال عبر sealEnvelope
+    // بدل الخفض الصامت إلى تشفير الهوية الثابت. إعادة فتح المحادثة تعيد المحاولة.
+    const reason = String((e && e.message) || "establishment failed");
+    state.ratchetEstablishFailed = state.ratchetEstablishFailed || {};
+    state.ratchetEstablishFailed[conv.id] = reason;
+    console.error("ratchet establishment failed; send blocked:", reason);
+    try {
+      showSecWarn("تعذّر تأسيس التشفير الآمن لهذه المحادثة. لن تُرسل الرسائل حتى إعادة الفتح بنجاح. التفصيل: " + reason);
+      self.dispatchEvent(new CustomEvent("yijeeb:x3dh-establishment-failed", { detail: { convId: conv.id, reason } }));
+    } catch { /* التنبيه لا يغيّر قرار منع الإرسال */ }
+    return false;
+  }
 }
 
 async function sealRatchet(conv, obj) {
@@ -711,6 +732,17 @@ function legacyAad(m) {
 
 async function sealEnvelope(obj, type = "text") {
   const conv = state.activeConv;
+  // P0 مراجعة 2026-12: فشل تأسيس الرتشة (شبكة/توقيع/حفظ) ليس «لا دعم» —
+  // منع الإرسال بدل الخفض الصامت إلى تشفير الهوية الثابت (نفس حاجز فشل الختم).
+  if (conv && conv.type === "dm" && conv.peerPublicKey && state.ratchetEstablishFailed && state.ratchetEstablishFailed[conv.id]) {
+    const reason = String(state.ratchetEstablishFailed[conv.id] || "");
+    console.error("ratchet establishment failed; message blocked:", reason);
+    try {
+      showSecWarn("تعذّر تأسيس التشفير الآمن (فشل شبكة أو مفتاح موقّع غير سليم). لم تُرسل الرسالة. أعد فتح المحادثة وحاول مجددًا.");
+      self.dispatchEvent(new CustomEvent("yijeeb:x3dh-establishment-failed", { detail: { convId: conv.id, reason } }));
+    } catch { /* التنبيه لا يغيّر قرار منع الإرسال */ }
+    throw new Error("x3dh establishment failed; refusing legacy fallback");
+  }
   // F4-ت3/ت7: الحشو على النص الصريح قبل التشفير — دلو حسب النوع (نص 512B، وسائط 16K)
   const kindIdx = (obj && (obj.k === "voice" || obj.k === "file")) ? YijCrypto.PADDING_BUCKETS.length - 1 : 0;
   const padded = YijCrypto.padToBucket(JSON.stringify(obj), YijCrypto.PADDING_BUCKETS, kindIdx).container;
