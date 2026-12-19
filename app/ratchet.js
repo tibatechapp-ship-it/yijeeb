@@ -264,8 +264,15 @@
   // المستجيب الخامد (CKr=null, DHr=null) يمر بخطوة DH هنا فتنشأ سلسلة استلامه.
   // المعامل out (اختياري) يُملأ بـ mk عند النجاح — لسجل الاستلام المحلي في التطبيق.
   async function ratchetDecrypt(st, threadId, rh, ctB64, ivB64, aadStr, out) {
-    if (!rh || typeof rh.dh !== "string" || !Number.isInteger(rh.n) || !Number.isInteger(rh.pn))
+    // تدقيق التقرير الخارجي (P2): كان الفحص يقبل أعداد سلاسل سالبة وقيم dh بأي شكل
+    // — نرفض السالب، ونضع سقفاً معقولاً، ونتحقق من شكل المفتاح العام (P-256 خام:
+    // 65 بايت تبدأ بـ0x04) قبل أي عملية ECDH.
+    if (!rh || typeof rh.dh !== "string" || !Number.isInteger(rh.n) || !Number.isInteger(rh.pn) ||
+        rh.n < 0 || rh.pn < 0 || rh.n > 4294967295 || rh.pn > 4294967295)
       throw new Error("bad ratchet header");
+    let dhRaw = null;
+    try { dhRaw = Uint8Array.from(atob(rh.dh), (c) => c.charCodeAt(0)); } catch { dhRaw = null; }
+    if (!dhRaw || dhRaw.length !== 65 || dhRaw[0] !== 0x04) throw new Error("bad ratchet header");
     const aad = String(aadStr);
     // P0 (مراجعة 2026-12-20): العمل على نسخة معزولة — skipMessageKeys وdhRatchet كانا
     // يعدلان st قبل التحقق من وسم الفك رغم تعهد التعليق، فرسالة مزوّرة واحدة تدمّر
@@ -316,14 +323,19 @@
     return st;
   }
   async function saveState(convId, threadId, st) {
+    // تدقيق التقرير الخارجي (P1): كان الفشل يُبلغ حدثاً فقط ثم تُبتلع — لا يستطيع
+    // المستدعي الاعتماد على نجاح الحفظ، فتُرسل رسالة بحالة لم تُدّخر (إعادة استخدام
+    // مفتاح بعد إعادة التحميل). العقد الجديد: الفشل مرئي (حدث + console) ويُرمي
+    // للمستدعي — مسار الإرسال يجب أن يمنع الإرسال، ومسار الاستلام يلتقطه صراحةً.
     try {
       if (stAd) await stAd.set(keyOf(convId, threadId), st);
       else localStorage.setItem(keyOf(convId, threadId), JSON.stringify(st));
     }
     catch (e) {
       notifyStorageError("حفظ", e);
-      throw e; // لا يجوز اعتبار حالة الرتشة محفوظة بعد فشل التخزين
-    }
+      e && typeof e === "object" && (e.code = "YJ_RATCHET_PERSIST_FAILED");
+      throw e;
+    } // TYB-9 + تدقيق التقرير: لا ابتلاع صامت — الفشل مرئي وواصل للمستدعي
   }
   async function loadState(convId, threadId) {
     try {

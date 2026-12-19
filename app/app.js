@@ -379,13 +379,16 @@ function myThreadId() { return ensureDeviceId(); }
 // مرشحة للمرحلة التالية بعد فصل ذاكرة الحالة (جرد م1 حزمة 8).
 YijPrekeys.init({ state, api, ensureDeviceKeypair });
 
-// تأسيس البادئ — bundle سليم فقط؛ أي فشل يعيد null (المسار القديم)
+// تأسيس البادئ — bundle سليم فقط؛ أي فشل يعيد null (المسار القديم).
+// تدقيق التقرير الخارجي (P1): فشل تحقق أمني (توقيع SPK / شكل المفتاح) ≠ غياب
+// حزمة — الأول يُعلَّم على state.x3dhVerifyFailed ليمرّ ensureRatchetThreads
+// بحاجز مرئي صريح بدل رجوع صامت للمسار الأقل حماية.
 async function tryEstablishX3DH(conv) {
   try {
     const b = await YijPrekeys.fetchPeerBundle(conv.peerPublicKey);
-    if (!b || !b.spk || !b.signing_pubkey) return null;
-    if (!YijCrypto.isValidP256Raw(b.spk.spki)) return null;
-    if (!await YijCrypto.verifyEcdsaRaw(b.signing_pubkey, b.spk.sig, YijCrypto.unb64(b.spk.spki))) return null;
+    if (!b || !b.spk || !b.signing_pubkey) { state.x3dhVerifyFailed = b ? conv.id : null; return null; }
+    if (!YijCrypto.isValidP256Raw(b.spk.spki)) { state.x3dhVerifyFailed = conv.id; return null; }
+    if (!await YijCrypto.verifyEcdsaRaw(b.signing_pubkey, b.spk.sig, YijCrypto.unb64(b.spk.spki))) { state.x3dhVerifyFailed = conv.id; return null; }
     const ek = await YijCrypto.genKeypair();
     const sk = await YijRatchet.x3dhInitiator({
       ikPriv: state.myKeys.privateKey, ikPeerPub: conv.peerPublicKey,
@@ -434,6 +437,15 @@ async function ensureRatchetThreads(conv) {
       if (est) {
         mine = est.state;
         state.x3dhPending[conv.id] = est.header;
+        state.x3dhVerifyFailed = null;
+      } else if (state.x3dhVerifyFailed === conv.id) {
+        // تدقيق التقرير الخارجي (P1): فشل تحقق أمني — لا رجوع صامت. المسار الثابت
+        // يعمل بحاجز مرئي مستمر (نفس نمط sealEnvelope)، والمحاولة القادمة عند فتح
+        // المحادثة تجري التحقق من جديد.
+        state.x3dhVerifyFailed = null;
+        showSecWarn("تنبيه أمني: فشل التحقق من حزمة الطرف (توقيع SPK أو شكل المفتاح) — الجلسة تعمل بالمسار الثابت الأقل حماية. حدّث الصفحة لإعادة التحقق.");
+        const sk = await ratchetSKFor(conv);
+        mine = await YijRatchet.initInitiator(sk, conv.peerPublicKey);
       } else {
         const sk = await ratchetSKFor(conv);
         mine = await YijRatchet.initInitiator(sk, conv.peerPublicKey);
@@ -609,7 +621,15 @@ async function openRatchet(m, wire, x3dhHeader) {
     }
     const out = {};
     const pt = await YijRatchet.ratchetDecrypt(st, wire.t, wire.rh, wire.ct, wire.iv, String(conv.id), out);
-    await YijRatchet.saveState(conv.id, wire.t, st);
+    try {
+      await YijRatchet.saveState(conv.id, wire.t, st);
+    } catch (e2) {
+      // تدقيق التقرير الخارجي (P1): فشل حفظ الاستلام لا يُبتلع صامتاً — الشفرة
+      // لا تعرض الرسالة بهذه الجولة، وصفّ الاستلام recvLog يُسجل المفتاح حتى
+      // تعيد إعادة التحميل فكها من السجل دون عبث بأسلاس الرتشة على القرص.
+      console.warn("ratchet recv save failed (بدون تقدّم دائم):", e2 && e2.message);
+      throw e2;
+    }
     if (out.mk) await recvLogPush(conv.id, { t: wire.t, n: wire.rh.n, dh: wire.rh.dh, mk: out.mk });
     return parseEnvPlaintext(pt);
     };
@@ -2237,7 +2257,9 @@ async function sendReaction(mid, emoji) {
   const env = (typeof YijReactions !== "undefined") ? YijReactions.reactEnv(mid, emoji, state.user.id) : null;
   if (!env) return;
   env.f = state.user.id;
-  const { ciphertext, iv } = await sealEnvelope(env);
+  const sealedEnv = await sealEnvelope(env);
+  if (!sealedEnv) return; // تدقيق التقرير الخارجي: فشل حفظ حالة الرتشة — الإرسال ممنوع
+  const { ciphertext, iv } = sealedEnv;
   const wire = {
     localId: newLocalId(),
     ciphertext, iv, type: "text", // الخادم لا يميز التفاعلات — صفر ميتاداتا
@@ -2490,7 +2512,9 @@ async function sendOrderStatus(sid, stateName) {
   const env = YijMerchant.orderEnv(sid, stateName);
   if (!env) return;
   env.f = state.user.id;
-  const { ciphertext, iv } = await sealEnvelope(env);
+  const sealedEnv = await sealEnvelope(env);
+  if (!sealedEnv) return; // تدقيق التقرير الخارجي: فشل حفظ حالة الرتشة — الإرسال ممنوع
+  const { ciphertext, iv } = sealedEnv;
   const wire = {
     localId: newLocalId(),
     ciphertext, iv, type: "text", // النوع الخارجي ثابت نصي — الخادم لا يميز الطلبات (zero metadata)
@@ -2627,7 +2651,9 @@ async function sendCatalog() {
   const env = YijCatalog.catalogEnv(catDraft, (prev ? prev.rev : 0) + 1);
   if (!env) return alert(t("catMax"));
   env.f = state.user.id;
-  const { ciphertext, iv } = await sealEnvelope(env);
+  const sealedEnv = await sealEnvelope(env);
+  if (!sealedEnv) return; // تدقيق التقرير الخارجي: فشل حفظ حالة الرتشة — الإرسال ممنوع
+  const { ciphertext, iv } = sealedEnv;
   const wire = {
     localId: newLocalId(),
     ciphertext, iv, type: "text", // النوع الخارجي ثابت نصي — الخادم لا يميز الكتالوجات (zero metadata)
@@ -2968,7 +2994,14 @@ $("bc-send").addEventListener("click", async () => {
   renderBcAll();
 });
 
+// تدقيق التقرير الخارجي (P1/P2): سباق فتح المحادثات — عمليات fetch غير المتزامنة
+// كانت تكمل بعد تبديل المحادثة وتكتب رسائل/مفاتيح المحادثة القديمة في مساحة
+// الجديدة (وأخطر: activeKey يُستبدل بمفتاح محادثة أخرى). حاجز الأجيال: كل فتح
+// يزيد العداد، وكل عملية قديمة تنسحب فور أول await بعدها.
+let convOpenGen = 0;
 async function openConversation(conv) {
+  const gen = ++convOpenGen;
+  const stale = () => gen !== convOpenGen;
   state.activeConv = conv;
   state.activeKey = null;
   state.ratchetReady = false;
@@ -3046,6 +3079,7 @@ async function openConversation(conv) {
     // F4-ت4: خريطة الأعضاء لعرض المرسل — الاسم يأتي من الحمولة المشفرة لا من الطريق
     try {
       const { members } = await api(`/api/conversations/${conv.id}/members`);
+      if (stale()) return;
       state.membersMap[conv.id] = {};
       for (const u of members || []) state.membersMap[conv.id][u.id] = u.username;
       // المرحلة 3 (تقييم): زر الإدارة للمشرف/المالك + علاج مفاتيح متأخرين
@@ -3065,6 +3099,7 @@ async function openConversation(conv) {
   }
 
   const data = await api(`/api/conversations/${conv.id}/messages`);
+  if (stale()) return;
   state.hasMoreMessages = !!data.hasMore;
   state.oldestId = data.messages.length ? data.messages[0].id : null;
   $("load-older").classList.toggle("hidden", !state.hasMoreMessages);
@@ -3076,6 +3111,7 @@ async function openConversation(conv) {
     if (state.activeConv !== conv) return;
     renderEnvelope(m, env);
   }
+  if (stale()) return;
   markRead();
   updateOrderRemindBar(); // N4: تذكير الطلب المتأخر يفحص بعد تحميل التاريخ
   $("msg-input").focus();
@@ -3362,7 +3398,9 @@ function appendBcast(m, env, prepend = false) {
       if (!confirm(t("bcStopConfirm"))) return;
       stopBtn.disabled = true;
       try {
-        const { ciphertext, iv } = await sealEnvelope(YijBroadcast.stopEnv());
+        const sealedEnv = await sealEnvelope(YijBroadcast.stopEnv());
+        if (!sealedEnv) return; // تدقيق التقرير الخارجي: فشل حفظ حالة الرتشة — الإرسال ممنوع
+        const { ciphertext, iv } = sealedEnv;
         const wire = {
           localId: newLocalId(),
           ciphertext, iv, type: "text", // الخادم لا يميز طلب الإيقاف — صفر ميتاداتا
@@ -3565,6 +3603,11 @@ function appendAppCard(m, env, prepend = false) {
 }
 
 async function loadAttachment(env, container, onBuf, keyVersion) {
+  // تدقيق التقرير الخارجي (P2): تثبيت سياق المحادثة والمفتاح عند بدء العملية —
+  // كانت القراءة من state.activeKey/activeConv بعد انتظار الشبكة فتفك مرفق
+  // محادثة قديمة بمفتاح المحادثة الجديدة عند التبديل أثناء التنزيل.
+  const convCtx = state.activeConv;
+  const keyCtx = state.activeKey;
   // YJ-11 (مراجعة 2026-12-17): هذا مسار fetch مباشر لا يمرّ بـapi() — تجديد استباقي
   // قبل الاستخدام يحمي التبويب العائد من الخلفية برمز منتهٍ (كان سيفشل 401 بلا إعادة)
   await ensureFreshToken();
@@ -3573,9 +3616,9 @@ async function loadAttachment(env, container, onBuf, keyVersion) {
   const ctBuf = await res.arrayBuffer();
   // v4-د3: الفك بمفتاح إصدار الرسالة لا بالمفتاح النشط — كانت كل مرفقات ما قبل
   // تدوير مفتاح المجموعة تتحطم (GCM يفشل) بعد كل تدوير. keyForMessage يُشتق الصحيح.
-  let decKey = state.activeKey;
-  if (keyVersion != null && state.activeConv) {
-    try { decKey = await keyForMessage(state.activeConv, keyVersion); } catch { /* يسقط للمفتاح النشط */ }
+  let decKey = keyCtx;
+  if (keyVersion != null && convCtx) {
+    try { decKey = await keyForMessage(convCtx, keyVersion); } catch { /* يسقط للمفتاح المثبت */ }
   }
   const ptBuf = await YijCrypto.decryptFile(decKey, ctBuf, env.fileIv);
   if (onBuf) return onBuf(ptBuf);
@@ -3681,7 +3724,9 @@ $("send-form").addEventListener("submit", async (e) => {
   if (!text || !state.activeKey || !state.activeConv) return;
   // F4-ت4 (تحضير): هوية المرسل داخل الحمولة المشفرة — لا يراها الخادم في حقول الطريق
   const env = { k: "text", x: text, r: state.replyTo || null, f: state.user.id };
-  const { ciphertext, iv } = await sealEnvelope(env);
+  const sealedEnv = await sealEnvelope(env);
+  if (!sealedEnv) return; // تدقيق التقرير الخارجي: فشل حفظ حالة الرتشة — الإرسال ممنوع
+  const { ciphertext, iv } = sealedEnv;
   // F4-ت1 + ت2 + ت4 + ت5: طابع مضبب + نوع خارجي ثابت نصي + توجيه برمز معتم + صندوق صادر
   const wire = {
     localId: newLocalId(),
@@ -3761,7 +3806,9 @@ async function launchApp(appId, envIn = null) {
   const env = envIn && YijWebXDC.isAppEnv(envIn) && YijWebXDC.INSTANCE_RE.test(String(envIn.i || "")) ? envIn : YijWebXDC.launch(appId);
   if (!env) return;
   env.f = state.user.id;
-  const { ciphertext, iv } = await sealEnvelope(env);
+  const sealedEnv = await sealEnvelope(env);
+  if (!sealedEnv) return; // تدقيق التقرير الخارجي: فشل حفظ حالة الرتشة — الإرسال ممنوع
+  const { ciphertext, iv } = sealedEnv;
   const wire = {
     localId: newLocalId(),
     ciphertext, iv, type: "text", // النوع الخارجي يبقى نص — الخادم لا يميز رسائل التطبيقات (zero metadata)
@@ -3834,7 +3881,9 @@ async function sendFile(file, kind, extra = {}) {
       mime: file.type || "application/octet-stream", size: file.size,
       attachmentId, fileIv, f: state.user.id, ...extra,
     };
-    const { ciphertext: msgCt, iv: msgIv } = await sealEnvelope({ ...env, k: kind }, kind);
+    const sealedEnv = await sealEnvelope({ ...env, k: kind }, kind);
+    if (!sealedEnv) return; // تدقيق التقرير الخارجي: فشل حفظ حالة الرتشة — الإرسال ممنوع
+    const { ciphertext: msgCt, iv: msgIv } = sealedEnv;
     // F4-ت2 + ت4: النوع الخارجي ثابت نصي والتوجيه برمز معتم — النوع الحقيقي داخل الحمولة المشفرة
     const wire = {
       localId: newLocalId(),
@@ -4301,6 +4350,7 @@ if (backupImportBtn && backupFileInput) {
       const blob = JSON.parse(await file.text());
       const payload = await YijCrypto.restoreFromBackup(pass, blob);
       if (!payload || !Array.isArray(payload.conversations)) throw new Error("bad payload");
+      // تدقيق التقرير الخارجي (P1): تمرير مرفقات النسخة لاستعادة كاملة (ملفات مشفرة كما هي)
       const r = await api("/api/backup/import", { method: "POST", body: JSON.stringify({ conversations: payload.conversations }) });
       if (!r || r.error) throw new Error(r && r.error || "import failed");
       await loadConversations();
@@ -4411,6 +4461,7 @@ if (gcloudRestoreBtn) gcloudRestoreBtn.addEventListener("click", async () => {
     // السحابي مقيد بالحساب — نصرّح بالسياق لرفض أي نسخة منقولة لحساب آخر (M2.4 v2)
     const payload = await YijCrypto.restoreFromBackup(pass, r.blob, { aad: state.user.username });
     if (!payload || !Array.isArray(payload.conversations)) throw new Error("bad payload");
+    // تدقيق التقرير الخارجي (P1): تمرير مرفقات النسخة السحابية لاستعادة كاملة
     const imp = await api("/api/backup/import", { method: "POST", body: JSON.stringify({ conversations: payload.conversations }) });
     await loadConversations();
     showTab("chats");

@@ -597,6 +597,7 @@ app.post("/api/conversations/:id/group-key/bulk", authRequired, (req, res) => {
       // درس المراجعة 2026-12-16 (مفاتيح المجموعات): الإصدار append-only — لقطة ملفوف
       // المغلِّف وقت اللف تبقى حية حتى بعد التدويرات اللاحقة (لا upsert يطمسها)
       stmts.insertKeyVersion.run(req.params.id, e.userId, req.user.id, e.wrapped_key, e.iv, req.user.public_key, version, now);
+      wrappedMembers.add(Number(e.userId)); // تدقيق التقرير الخارجي: تتبع التغطية الفعلية للترقية المرحلية
       updated++;
     }
     // A3 (مراجعة 2026-12-18): حارس الترقية الفارغة — لا يتقدم current_key_version
@@ -661,8 +662,13 @@ app.post("/api/conversations/:id/group-key/for-member", authRequired, (req, res)
   // درس المراجعة 2026-12-16 (مفاتيح المجموعات): العلاج الحي يُسجل أيضًا إصدارًا
   // append-only لصاحبه — لقطة ملفوف المغلِّف وقت اللف تنجو من التدويرات اللاحقة
   stmts.insertKeyVersion.run(req.params.id, userId, req.user.id, wrapped_key, iv, req.user.public_key, current, Date.now());
+  // تدقيق التقرير الخارجي (P1): إكمال التغطية يمسح علم التدوير بلا رفع إصدار —
+  // نقطة تقارن تمنع سباق الإصدارات حين تبقى التغطية جزئية بعد bulk.
+  const covered = db.prepare("SELECT COUNT(DISTINCT g.user_id) AS n FROM group_keys g JOIN conversation_members m ON m.conversation_id = g.conversation_id AND m.user_id = g.user_id WHERE g.conversation_id = ? AND g.key_version = ?").get(req.params.id, current).n;
+  const total = stmts.membersOf.all(req.params.id).length;
+  if (covered >= total) stmts.setKeyRotationPending.run(0, req.params.id);
   emitToUser(userId, "group-key:updated", { by: req.user.id, key_version: current, conversationId: Number(req.params.id), forYou: true });
-  res.json({ ok: true, key_version: current });
+  res.json({ ok: true, key_version: current, coverage: covered >= total ? "full" : "partial" });
 });
 
 // درس المراجعة 2026-12-16 (مفاتيح المجموعات): جلب الإصدارات الملولفة لي أنا فقط منذ
@@ -787,29 +793,63 @@ app.get("/api/backup/export", authRequired, (req, res) => {
   // KWAEN-4 (BK-006): سقف العدّ رسائل لا بايتات — كل رسالة حتى WIRE_CIPHER_MAX=600KB
   // كان يعني استجابة حتى ~3GB تُبنى كسلسلة واحدة في الذاكرة (OOM بتكرار النداء).
   const EXPORT_BYTE_CAP = 24 * 1024 * 1024;
+  // تدقيق التقرير الخارجي (P1): النسخة الاحتياطية كانت تحفظ رسالة المرفق بلا الملف
+  // نفسه — استعادة غير مكتملة لأي محادثة بمرفقات. الملفات المشفرة طرف-لطرف تُنسخ
+  // معتمة كما هي (الخادم لا يفكها أبدًا — ADR-009) بسقف إجمالي قابل للضبط، وما
+  // يتجاوز السقف يُدرج في attachments_skipped بشفافية كاملة.
+  const BACKUP_ATTACH_CAP_BYTES = Math.max(0, Number(process.env.BACKUP_ATTACH_CAP_MB || 3)) * 1024 * 1024;
   let exported = 0;
   let approxBytes = 0;
   let truncated = false;
+  let attachBytes = 0;
+  let skippedTotal = 0;
   for (const c of convs.slice(0, 50)) {
     if (exported >= EXPORT_TOTAL_CAP || truncated) break;
     const hist = getHistory(c.id, Math.min(5000, EXPORT_TOTAL_CAP - exported), null);
     const msgs = hist.messages.map((m) => ({
       type: m.type, ciphertext: m.ciphertext, iv: m.iv, time: m.time, key_version: m.key_version,
+      attachment_id: m.attachmentId || null, // تدقيق التقرير الخارجي (P1): ربط الرسالة بمرفقها في النسخة
     }));
     const convBytes = msgs.reduce((n, m) => n + String(m.ciphertext || "").length + String(m.iv || "").length + 64, 0);
     if (approxBytes > 0 && approxBytes + convBytes > EXPORT_BYTE_CAP) { truncated = true; break; }
     approxBytes += convBytes;
     exported += msgs.length;
-    out.push({ type: c.type, name: c.name, keyVersion: c.keyVersion, messages: msgs });
+    const attachments = [];
+    const skipped = [];
+    const seen = new Set();
+    for (const m of hist.messages) {
+      const aid = m.attachmentId;
+      if (aid && ATTACH_ID_RE.test(String(aid)) && !seen.has(aid)) {
+        seen.add(aid);
+        const row = stmts.getAttachment.get(aid);
+        if (!row || row.conversation_id !== c.id) continue;
+        const fPath = path.join(UPLOAD_DIR, aid + ".bin");
+        let buf = null;
+        try { buf = fs.readFileSync(fPath); } catch { buf = null; }
+        if (!buf || buf.byteLength !== row.size_bytes) { skipped.push(aid); continue; }
+        if (attachBytes + buf.byteLength > BACKUP_ATTACH_CAP_BYTES) { skipped.push(aid); continue; }
+        attachBytes += buf.byteLength;
+        attachments.push({ id: aid, size: buf.byteLength, data: buf.toString("base64") });
+      }
+    }
+    skippedTotal += skipped.length;
+    out.push({
+      type: c.type, name: c.name, keyVersion: c.keyVersion,
+      messages: msgs,
+      attachments,
+      ...(skipped.length ? { attachments_skipped: skipped } : {}),
+    });
   }
   res.json({
     v: 1, exportedAt: Date.now(), truncated,
+    attachments_total_bytes: attachBytes,
+    ...(skippedTotal ? { attachments_skipped_total: skippedTotal } : {}),
     user: { username: req.user.username, public_key: req.user.public_key, address: req.user.address },
     conversations: out,
   });
 });
 
-app.post("/api/backup/import", authRequired, (req, res) => {
+app.post("/api/backup/import", authRequired, aw(async (req, res) => {
   const { conversations } = req.body || {};
   if (!Array.isArray(conversations) || !conversations.length) return res.status(400).json({ error: "conversations required" });
   if (conversations.length > 50) return res.status(400).json({ error: "too many conversations (max 50)" });
@@ -817,6 +857,11 @@ app.post("/api/backup/import", authRequired, (req, res) => {
   for (const c of conversations) total += Array.isArray(c && c.messages) ? c.messages.length : 0;
   if (total > 5000) return res.status(400).json({ error: "too many messages (max 5000)" });
 
+  // تدقيق التقرير الخارجي (P1): استعادة المرفقات — ملفات مشفرة طرف-لطرف تُعيد
+  // إنشاء صفوفها وملفاتها بمعرفات جديدة مع إعادة ربط الرسائل، داخل المعاملة نفسها؛
+  // فشل كتابة أي ملف = تراجع ذري (الصفوف)، وملفات مكتوبة قبل الفشل تكنسها مهلة
+  // المرفقات اليتيمة القائمة (ORPHAN_GRACE_MS).
+  const BACKUP_ATTACH_CAP_BYTES = Math.max(0, Number(process.env.BACKUP_ATTACH_CAP_MB || 3)) * 1024 * 1024;
   const created = [];
   db.exec("BEGIN");
   try {
@@ -826,16 +871,40 @@ app.post("/api/backup/import", authRequired, (req, res) => {
       const info = stmts.insertConv.run(type, name, req.user.id, Date.now());
       const cid = info.lastInsertRowid;
       stmts.addMember.run(cid, req.user.id, "owner", Date.now());
+      // استعادة مرفقات هذه المحادثة (اختياري — النسخ القديمة بلا attachments سليمة)
+      const idMap = new Map(); // معرف النسخة → المعرف الجديد
+      let attBytes = 0;
+      const atts = Array.isArray(c.attachments) ? c.attachments.slice(0, 500) : [];
+      for (const a of atts) {
+        const aid = a && typeof a.id === "string" ? a.id : "";
+        if (!ATTACH_ID_RE.test(aid)) continue;
+        if (!Number.isInteger(a.size) || a.size <= 0 || a.size > MAX_FILE_SIZE) continue;
+        if (typeof a.data !== "string" || !a.data) continue;
+        let buf = null;
+        try { buf = Buffer.from(a.data, "base64"); } catch { buf = null; }
+        if (!buf || buf.byteLength !== a.size) continue;
+        if (attBytes + buf.byteLength > BACKUP_ATTACH_CAP_BYTES) continue;
+        const used = stmts.userUsage.get(req.user.id).used;
+        if (used + buf.byteLength > STORAGE_QUOTA_BYTES) continue;
+        const newId = db.prepare("SELECT 1 FROM attachments WHERE id = ?").get(aid)
+          ? crypto.randomBytes(16).toString("hex") : aid; // تصادم نظري → معرف جديد وإعادة ربط
+        stmts.insertAttachment.run(newId, cid, req.user.id, buf.byteLength, Date.now());
+        await fs.promises.writeFile(path.join(UPLOAD_DIR, newId + ".bin"), buf);
+        attBytes += buf.byteLength;
+        idMap.set(aid, newId);
+      }
       const msgs = Array.isArray(c.messages) ? c.messages : [];
       let n = 0;
       for (const m of msgs) {
         if (!m || typeof m.ciphertext !== "string" || !m.ciphertext || typeof m.iv !== "string" || !m.iv) continue;
         const time = Number.isInteger(m.time) && m.time > 0 ? m.time : Date.now();
         const mtype = ["text", "file", "voice"].includes(m.type) ? m.type : "text";
-        stmts.insertMessage.run(cid, req.user.id, mtype, m.ciphertext.slice(0, 100000), m.iv.slice(0, 1000), 0, time, Number.isInteger(m.key_version) ? m.key_version : 1, null, null);
+        const mAtt = typeof m.attachment_id === "string" && ATTACH_ID_RE.test(m.attachment_id)
+          ? (idMap.get(m.attachment_id) || null) : null;
+        stmts.insertMessage.run(cid, req.user.id, mtype, m.ciphertext.slice(0, 100000), m.iv.slice(0, 1000), 0, time, Number.isInteger(m.key_version) ? m.key_version : 1, mAtt, null);
         n++;
       }
-      created.push({ id: cid, type, name, messages: n });
+      created.push({ id: cid, type, name, messages: n, attachments: idMap.size });
     }
     db.exec("COMMIT");
   } catch (e) {
@@ -843,19 +912,30 @@ app.post("/api/backup/import", authRequired, (req, res) => {
     return res.status(500).json({ error: "import failed" });
   }
   res.json({ ok: true, created: created.length, conversations: created });
-});
+}));
 
 // ===== G-1: الحفظ السحابي المشفر عبر جوجل — نسخة واحدة معتمة لكل مستخدم =====
 // العميل يشفر سجله ومفاتيحه بعبارة (PBKDF2 + AES-GCM) ثم يرفع الملف؛ الخادم
 // يخزنه معتمًا ولا يفكه أبدًا (نفس نمط key-backup F4-ت15). الرفع/الاستعادة
 // لمربوطي جوجل فقط — وظيفة الدخول عبر جوجل: «لمن يريد أن يحفظ دردشته أو مراسلاته».
 const CLOUD_BACKUP_MAX = 6 * 1024 * 1024;
+// تدقيق التقرير الخارجي (P2): سقف أعلى لدورات PBKDF2 — كان الحد الأدنى فقط،
+// ونسخة سحابية بقيمة دورات مرتفعة جدًا تجعل الاستعادة غير عملية على جهاز صاحبها.
+// النطاق: 100k (الحد الأدنى القائم) ← 5M (سخي للاستخدام المشروع، يمنع القيم الشاذة).
+const CLOUD_PBKDF2_MAX_ITERATIONS = 5_000_000;
 function validCloudBlob(b) {
   if (!b || typeof b !== "object") return false;
-  if (b.format !== "yijeeb-backup" || b.v !== 1) return false;
+  if (b.format !== "yijeeb-backup" || (b.v !== 1 && b.v !== 2)) return false;
   const fields = ["salt", "iv", "ciphertext"];
-  return fields.every((k) => typeof b[k] === "string" && b[k].length > 0)
-    && Number.isInteger(b.iterations) && b.iterations >= 100000;
+  if (!fields.every((k) => typeof b[k] === "string" && b[k].length > 0)) return false;
+  if (!Number.isInteger(b.iterations) || b.iterations < 100000 || b.iterations > CLOUD_PBKDF2_MAX_ITERATIONS) return false;
+  // تحقق أطوال العناصر المشفرة فعليًا (قبل base64): ملح 8←64 بايت، IV-GCM = 12 بايت حصرًا
+  try {
+    const saltLen = Buffer.from(b.salt, "base64").length;
+    const ivLen = Buffer.from(b.iv, "base64").length;
+    if (saltLen < 8 || saltLen > 64 || ivLen !== 12) return false;
+  } catch { return false; }
+  return true;
 }
 app.post("/api/backup/cloud", authRequired, (req, res) => {
   if (!req.user.google_sub) return res.status(403).json({ error: "cloud_backup_requires_google" });
@@ -1659,7 +1739,9 @@ io.on("connection", (socket) => {
   socket.on("call:answer", ({ to, answer, sas, mn }) => {
     if (!checkCallRate(socket)) return;
     if (activeCalls.get(uid) !== to) return;
-    if (!answer || answer.type !== "answer" || typeof answer.sdp !== "string") return;
+    // تدقيق التقرير الخارجي (P2): توحيد سقف SDP مع call:offer/call:renegotiate
+    // — كانت الإجابة تقبل حمولة من أي طول في مسار حساس للموارد.
+    if (!answer || answer.type !== "answer" || typeof answer.sdp !== "string" || answer.sdp.length > 65536) return;
     callOfferByCaller.delete(to); // المرحلة 3-ت6: عرض المتصل لم يعد لاحقًا بعد القبول
     emitToUser(to, "call:answered", { from: uid, answer, sas: validSas(sas), mn: validMn(mn) });
     // مزامنة بقية نوافذ نفس المستخدم (قبلت من نافذة — أغلق الرنين في الأخرى)

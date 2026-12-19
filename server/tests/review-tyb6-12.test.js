@@ -80,15 +80,17 @@ describe("TYB-8: Node 24 موحّد وفحص القدرة في pq.js", () => {
 
 /* ============ TYB-9: فشل حفظ الرتشة مرئي ============ */
 describe("TYB-9: فشل حفظ حالة الرتشة مرئي لا صامت", () => {
-  test("امتلاء الحصة يبث الحدث ويرفض الحفظ — عقد fail-closed (PR #39)", async () => {
+  test("امتلاء الحصة يبث yijeeb:ratchet-storage-error ويرمي للمستدعي (عقد الإرسال الممنوع)", async () => {
+    // تدقيق التقرير الخارجي (P1): العقد الجديد — الفشل مرئي (حدث) وواصل للمستدعي
+    // (رمي بكود YJ_RATCHET_PERSIST_FAILED) حتى يمنع مسار الإرسال إرسال الرسالة.
     const events = [];
     const listener = (e) => events.push(e.detail);
     self.addEventListener("yijeeb:ratchet-storage-error", listener);
     const origSet = localStorage.setItem;
     localStorage.setItem = () => { const err = new Error("quota exceeded"); err.name = "QuotaExceededError"; throw err; };
-    let caught = null;
+    let thrown = null;
     try { await R.saveState("conv-x", "t1", { v: 1, RK: "k" }); }
-    catch (e) { caught = e; }
+    catch (e) { thrown = e; }
     finally {
       localStorage.setItem = origSet;
       self.removeEventListener("yijeeb:ratchet-storage-error", listener);
@@ -99,6 +101,8 @@ describe("TYB-9: فشل حفظ حالة الرتشة مرئي لا صامت", ()
     assert.equal(events.length, 1);
     assert.equal(events[0].op, "حفظ");
     assert.match(events[0].message, /quota/);
+    assert.ok(thrown, "فشل الحفظ يصل المستدعي — لا ابتلاع");
+    assert.equal(thrown.code, "YJ_RATCHET_PERSIST_FAILED");
   });
   test("الحفظ السليم يعمل — العقد محفوظ (roundtrip/drop/null)", async () => {
     const st = { v: 1, RK: "rk", DHs: { pub: "p", priv: "q" }, MKSKIPPED: {} };

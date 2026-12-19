@@ -242,8 +242,11 @@ class AgentStore {
     }
     return this.db.prepare("SELECT * FROM memories WHERE owner_id = ? ORDER BY created_at DESC LIMIT ?").all(ownerId, limit);
   }
-  getMemory(id) {
-    return this.db.prepare("SELECT * FROM memories WHERE id = ?").get(id) || null;
+  getMemory(id, ownerId = null) {
+    // تدقيق التقرير الخارجي (P2): المالك جزء من واجهة التخزين نفسها — القراءة
+    // بلا مالك تبقى متاحة للاستخدام الداخلي المقصود فقط (null صريح).
+    if (ownerId == null) return this.db.prepare("SELECT * FROM memories WHERE id = ?").get(id) || null;
+    return this.db.prepare("SELECT * FROM memories WHERE id = ? AND owner_id = ?").get(id, String(ownerId)) || null;
   }
   deleteMemory(id, ownerId) {
     return this.db.prepare("DELETE FROM memories WHERE id = ? AND owner_id = ?").run(id, ownerId).changes > 0;
@@ -297,8 +300,10 @@ class AgentStore {
   markNotificationRead(id, userId) {
     return this.db.prepare("UPDATE notifications SET status = 'read' WHERE id = ? AND to_user_id = ?").run(id, userId).changes > 0;
   }
-  getNotification(id) {
-    return this.db.prepare("SELECT * FROM notifications WHERE id = ?").get(String(id)) || null;
+  getNotification(id, ownerId = null) {
+    // تدقيق التقرير الخارجي (P2): فلتر المالك في الاستعلام نفسه (notifications.to_user_id)
+    if (ownerId == null) return this.db.prepare("SELECT * FROM notifications WHERE id = ?").get(String(id)) || null;
+    return this.db.prepare("SELECT * FROM notifications WHERE id = ? AND to_user_id = ?").get(String(id), String(ownerId)) || null;
   }
 
   /* ---------------- الموافقات ---------------- */

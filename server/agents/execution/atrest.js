@@ -15,6 +15,11 @@ const SENSITIVE_COLS = new Set([
   "payload_json", // ledger_events.payload_json
   "args_json",    // approvals.args_json
   "action_json",  // schedules.action_json — v4-و4: النص المجدول (إشعار/ملاحظة/مهمة) كان نصًا صريحًا
+  // تدقيق التقرير الخارجي (P1→P2): فجوات تغطية كان تركها صريحة خارج الغلاف:
+  "title",        // tasks.title / docs.title
+  "description",  // tasks.description
+  "name",         // archives.name
+  "reason",       // archives.reason
 ]);
 
 // INSERT INTO <table> (col, ...) VALUES (...) و UPDATE <table> SET col = ? —

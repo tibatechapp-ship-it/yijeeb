@@ -832,7 +832,14 @@ router.post("/2fa/verify", authRequired, (req, res) => {
   const row = stmts.findTotpById.get(req.user.id);
   if (!row || !row.totp_secret) return res.status(400).json({ error: "run setup first" });
   if (row.totp_enabled) return res.status(400).json({ error: "2FA already enabled" });
-  if (!verifyTotp(row.totp_secret, code)) return res.status(401).json({ error: "invalid 2fa code" });
+  // تدقيق التقرير الخارجي (P0): تفعيل 2FA مسار تخمين أيضًا — كان بلا حارس
+  // محاولات بينما login و/2fa/disable يحرسانهما؛ نفس نمط R2-ث3 لكل حساب.
+  if (!mfaGuard.allowed(row.id)) return res.status(429).json({ error: "too many 2fa attempts" });
+  if (!verifyTotp(row.totp_secret, code)) {
+    mfaGuard.recordFail(row.id);
+    return res.status(401).json({ error: "invalid 2fa code" });
+  }
+  mfaGuard.reset(row.id);
   stmts.enableTotp.run(row.id);
   stmts.clearRecoveryCodes.run(row.id);
   clearRefreshCookie(res); // W3: تفعيل 2FA يُبطل الكوكي مع بقية الجلسات

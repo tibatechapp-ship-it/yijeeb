@@ -151,6 +151,53 @@ describe("F4-ت15: النسخة الاحتياطية المشفرة", () => {
     assert.equal(r.status, 401);
   });
 
+  /* ---------- تدقيق التقرير الخارجي (P1): استعادة المرفقات كاملة ---------- */
+  test("المرفقات: رفع مرفق + رسالة مرتبطة → تصدير يشمل الملف المعتم → استيراد يعيد الملف والربط", async () => {
+    const orig = Buffer.from("ATTACH-SECRET-BYTES-" + crypto.randomBytes(8).toString("hex"), "utf8");
+    // رفع مرفق مشفر «طرف-لطرف» (الخادم ينقل بايتات معتمة)
+    const up = await fetch(BASE + `/api/attachments?conversationId=${A.convId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream", Authorization: "Bearer " + A.token },
+      body: orig,
+    });
+    const upData = await up.json();
+    assert.equal(up.status, 200, JSON.stringify(upData));
+    const attId = upData.id;
+    assert.match(attId, /^[a-f0-9]{32}$/);
+    // رسالة مرتبطة بالمرفق (النوع الخارجي نص — صفر ميتاداتا)
+    let acked = false;
+    const ack = new Promise((res) => A.socket.on("message:ack", () => { acked = true; res(); }));
+    A.socket.emit("message", { conversationId: A.convId, ciphertext: "YXR0YWNoLWNpcGhlcnRleHQ=", iv: "aXYz", type: "text", attachmentId: attId, ts: Date.now(), localId: "bk-l3-" + crypto.randomBytes(3).toString("hex"), key_version: 1 });
+    await Promise.race([ack, new Promise((res) => setTimeout(res, 4000))]);
+    assert.ok(acked, "الرسالة بالمرفق قُبلت");
+    await new Promise((r) => setTimeout(r, 200));
+
+    // التصدير يشمل: attachment_id في الرسالة + الملف المعتم base64 في attachments
+    const raw = (await api("/api/backup/export", { token: A.token })).data;
+    const mine = raw.conversations.find((c) => c.name === "أرشيفي");
+    assert.ok(mine, "المحادثة موجودة في التصدير");
+    const msgWithAtt = mine.messages.find((m) => m.attachment_id === attId);
+    assert.ok(msgWithAtt, "الرسالة تحمل attachment_id");
+    const attRec = (mine.attachments || []).find((a) => a.id === attId);
+    assert.ok(attRec, "المرفق مصدَّر ضمن قائمة attachments");
+    assert.deepEqual(Buffer.from(attRec.data, "base64"), orig, "بايتات الملف المعتم مطابقة حرفيًا");
+
+    // الاستيراد: يعيد إنشاء المرفق وملفه وربط الرسالة
+    const imp = await api("/api/backup/import", { method: "POST", token: A.token, body: { conversations: raw.conversations } });
+    assert.equal(imp.status, 200);
+    const arch = imp.data.conversations.find((c) => c.name === "أرشيفي");
+    assert.equal(arch.attachments, 1, "مرفق واحد أعيد إنشاؤه");
+    const hist = await api(`/api/conversations/${arch.id}/messages`, { token: A.token });
+    const restoredMsg = hist.data.messages.find((m) => m.attachmentId);
+    assert.ok(restoredMsg, "الرسالة المستعادة مرتبطة بمرفق");
+    assert.notEqual(restoredMsg.attachmentId, attId, "معرف جديد لا إعادة استخدام المعرف القديم في محادثة أخرى");
+
+    // الملف الفعلي على القرص + التنزيل يعيد البايتات نفسها
+    const dl = await fetch(`${BASE}/api/attachments/${restoredMsg.attachmentId}`, { headers: { Authorization: "Bearer " + A.token } });
+    assert.equal(dl.status, 200);
+    assert.deepEqual(Buffer.from(await dl.arrayBuffer()), orig, "التنزيل يعيد الملف الأصلي بايتًا بايتًا");
+  });
+
   test("إيقاف الخادم", async () => {
     try { A.socket.disconnect(); } catch { /* */ }
     if (child) { child.kill(); await new Promise((r) => { child.on("exit", r); setTimeout(r, 1500); }); }

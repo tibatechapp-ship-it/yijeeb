@@ -313,3 +313,49 @@ describe("Double Ratchet — تنظيف الخيوط والمخازن", () => {
     store.delete("yijeeb-dr:conv-bad:t9");
   });
 });
+
+/* ============ تدقيق التقرير الخارجي (P2): تحقق الترويسة الصارم ============ */
+describe("ترويسة الرتشة: رفض السالب والحدود الشاذة وشكل المفتاح السيئ", () => {
+  test("n وpn سالبان يرفضان قبل أي ECDH", async () => {
+    const A = await mkPair(), B = await mkPair();
+    const sk = await sharedBits(A.privateKey, B.publicKey);
+    const alice = await R.initInitiator(sk, B.publicKey);
+    const bob = await R.initResponder(sk, B);
+    const m = await R.ratchetEncrypt(alice, idA, "مرحبا", AAD);
+    for (const [n, pn] of [[-1, 0], [0, -1], [-5, -5]]) {
+      await assert.rejects(
+        () => R.ratchetDecrypt(bob, idA, { ...m.rh, n, pn }, m.ct, m.iv, AAD),
+        /bad ratchet header/
+      );
+    }
+  });
+  test("حدود شاذة فوق 32-بت ترفض", async () => {
+    const A = await mkPair(), B = await mkPair();
+    const sk = await sharedBits(A.privateKey, B.publicKey);
+    const alice = await R.initInitiator(sk, B.publicKey);
+    const bob = await R.initResponder(sk, B);
+    const m = await R.ratchetEncrypt(alice, idA, "مرحبا", AAD);
+    await assert.rejects(
+      () => R.ratchetDecrypt(bob, idA, { ...m.rh, n: 4294967296 }, m.ct, m.iv, AAD),
+      /bad ratchet header/
+    );
+  });
+  test("dh بم shape غير P-256 الخام (65 بايت تبدأ بـ0x04) يرفض", async () => {
+    const A = await mkPair(), B = await mkPair();
+    const sk = await sharedBits(A.privateKey, B.publicKey);
+    const alice = await R.initInitiator(sk, B.publicKey);
+    const bob = await R.initResponder(sk, B);
+    const m = await R.ratchetEncrypt(alice, idA, "مرحبا", AAD);
+    const short = btoa("x".repeat(31)); // 31 بايت
+    const wrongPrefix = btoa("\x03" + "y".repeat(64)); // بادئة غير 0x04
+    for (const dh of [short, wrongPrefix, "not-base64!!"]) {
+      await assert.rejects(
+        () => R.ratchetDecrypt(bob, idA, { ...m.rh, dh }, m.ct, m.iv, AAD),
+        /bad ratchet header/
+      );
+    }
+    // الرمز السليم نفسه يفك — الفحص لا يكسر المسار الصحيح
+    const pt = await R.ratchetDecrypt(bob, idA, m.rh, m.ct, m.iv, AAD);
+    assert.equal(pt, "مرحبا");
+  });
+});

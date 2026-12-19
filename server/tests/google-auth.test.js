@@ -238,7 +238,14 @@ describe("G-1 تدفق الخادم: الدخول والتسجيل عبر جوج
 });
 
 describe("G-1 الحفظ السحابي المشفر", () => {
-  const blobOf = (over = {}) => ({ format: "yijeeb-backup", v: 1, salt: "c2FsdA==", iv: "aXY=", iterations: 600000, ciphertext: "Y0lQSEVS", ...over });
+  // تدقيق التقرير الخارجي (P2): أطوال واقعية — ملح 16 بايت وIV-GCM 12 بايت حصرًا
+  // (القيادة القديمة كانت ملح 4 بايت وIV بايتين — كانت تعبر مصادفةً قبل تحقق الأطوال)
+  const blobOf = (over = {}) => ({
+    format: "yijeeb-backup", v: 1,
+    salt: Buffer.from("0123456789abcdef").toString("base64"),
+    iv: Buffer.from("0123456789ab").toString("base64"),
+    iterations: 600000, ciphertext: "Y0lQSEVS", ...over,
+  });
   let gToken = null, pToken = null;
   before(async () => {
     const g = await api("/api/auth/google", {
@@ -273,6 +280,21 @@ describe("G-1 الحفظ السحابي المشفر", () => {
     assert.equal(r1.status, 400);
     const r2 = await api("/api/backup/cloud", { method: "POST", token: gToken, body: blobOf({ iterations: 1000 }) });
     assert.equal(r2.status, 400);
+  });
+  test("سقف دورات PBKDF2 وأطوال الملح/IV (تدقيق التقرير الخارجي) → 400", async () => {
+    // سقف أعلى للدورات — كانت قيمة شاذة جدًا تُقبل فتجعل الاستعادة غير عملية
+    const rBig = await api("/api/backup/cloud", { method: "POST", token: gToken, body: blobOf({ iterations: 5000001 }) });
+    assert.equal(rBig.status, 400);
+    // ملح أقصر من 8 بايت
+    const rSalt = await api("/api/backup/cloud", { method: "POST", token: gToken, body: blobOf({ salt: Buffer.from("sal").toString("base64") }) });
+    assert.equal(rSalt.status, 400);
+    // IV غير 12 بايت
+    const rIv = await api("/api/backup/cloud", { method: "POST", token: gToken, body: blobOf({ iv: Buffer.from("0123456789").toString("base64") }) });
+    assert.equal(rIv.status, 400);
+    // غلاف v2 (عميل السحابة الفعلي يرسل v2 مع aad) يُقبل — إصلاح جانبي اكتشفه التدقيق
+    const rV2 = await api("/api/backup/cloud", { method: "POST", token: gToken, body: blobOf({ v: 2, aad: "user" }) });
+    assert.equal(rV2.status, 200);
+    await api("/api/backup/cloud", { method: "DELETE", token: gToken }); // تنظيف قبل اختبارات لاحقة
   });
   test("تجاوز السقف → 413", async () => {
     const big = "x".repeat(6 * 1024 * 1024 + 64);
