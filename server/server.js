@@ -20,6 +20,7 @@ const metrics = require("./metrics");
 const rtc = require("./rtc");
 const twa = require("./twa");
 const alerts = require("./alerts");
+const scaling = require("./scaling"); // ADR-010 ت1/ت2: التوسع الأفقي الاختياري خلف REDIS_URL
 
 // TYB-11: فهرس مركب لترحيل الجلب التزايدي (WHERE conversation_id = ? AND id > ?)
 // — يخدم getHistoryAfter في الباكفيل ت9-ج بدل مسح كامل للمحادثة
@@ -1819,6 +1820,7 @@ function gracefulShutdown(sig) {
     try { db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); } catch { /* ليس حرجًا — WAL آمن */ }
     process.exit(0);
   });
+  scaling.shutdown(); // ADR-010 ت1: إغلاق عملاء Redis — بلا عملاء يُحسم فورًا
   setTimeout(() => process.exit(0), 5000).unref();
 }
 process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));

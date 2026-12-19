@@ -49,6 +49,10 @@ services:
       #   ANDROID_PACKAGE_NAME: "${ANDROID_PACKAGE_NAME:-app.yijeeb.twa}"
       #   ANDROID_CERT_FINGERPRINTS: "${ANDROID_CERT_FINGERPRINTS:-}"
       #   METRICS_KEY: ""
+      # ADR-010 ت1/ت2 (اختياري — قرار المشغل): REDIS_URL يفعّل مشاركة الحضور والغرف
+      # وعدّادات حد المعدل عبر نسخ متعددة؛ بغيابه تبقى نسخة واحدة بالسلوك الحالي،
+      # وبعد التفعيل يكون فشل Redis فشلًا مغلقًا مقصودًا في حدود المعدل.
+      #   REDIS_URL: "redis://redis:6379"  # مع إضافة خدمة redis إلى هذا الملف
 
   # ===== TURN ذاتي (نشر فعلي — WS-3.3) =====
   # يمرر وسائط المكالمات فقط عند فشل الاتصال المباشر؛ الوسائط نفسها مشفرة
