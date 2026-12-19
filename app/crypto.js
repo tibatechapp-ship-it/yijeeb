@@ -230,7 +230,17 @@
     return crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(ivB64) }, key, ctBuf);
   }
 
+  // درس المراجعة 2026-12-19: iterations من حمولة خارجية بلا حدود ⇒ DoS (مليارات
+  // الدورات تُجمّد الاستعادة دقائق) أو إضعاف KDF (دورة واحدة تجعل كسر رمز
+  // الاستعادة رخيصًا لو سُرّبت النسخة). الحدود: 100000 حدًا أدنى حقيقيًا،
+  // و4000000 حدًا أعلى يمكّن تشديدًا مستقبليًا مشروعًا ويُبقي الاستعادة
+  // محدودة الزمن (~ثوانٍ). خارج النطاق ⇒ رَمي، لا صمت. القيمة المنشأة 600000.
+  const PBKDF2_MIN_ITERATIONS = 100000;
+  const PBKDF2_MAX_ITERATIONS = 4000000;
   async function deriveBackupKey(recoveryCode, saltB64, iterations) {
+    if (!Number.isInteger(iterations) || iterations < PBKDF2_MIN_ITERATIONS || iterations > PBKDF2_MAX_ITERATIONS) {
+      throw new Error("عدد دورات PBKDF2 خارج النطاق المسموح (" + PBKDF2_MIN_ITERATIONS + "–" + PBKDF2_MAX_ITERATIONS + ") — رفض نسخة احتياطية مشكوك فيها");
+    }
     const base = await crypto.subtle.importKey("raw", enc.encode(recoveryCode), "PBKDF2", false, ["deriveKey"]);
     return crypto.subtle.deriveKey(
       { name: "PBKDF2", salt: unb64(saltB64), iterations, hash: "SHA-256" },
