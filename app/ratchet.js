@@ -309,7 +309,10 @@
       if (stAd) await stAd.set(keyOf(convId, threadId), st);
       else localStorage.setItem(keyOf(convId, threadId), JSON.stringify(st));
     }
-    catch (e) { notifyStorageError("حفظ", e); } // TYB-9: لا ابتلاع صامت — الفشل مرئي
+    catch (e) {
+      notifyStorageError("حفظ", e);
+      throw e; // لا يجوز اعتبار حالة الرتشة محفوظة بعد فشل التخزين
+    }
   }
   async function loadState(convId, threadId) {
     try {
