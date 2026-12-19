@@ -204,7 +204,12 @@ app.get("/api/attachments/:id", authRequired, aw(async (req, res) => {
   const row = stmts.getAttachment.get(req.params.id);
   if (!row) return res.status(404).json({ error: "not found" });
   if (!stmts.isMember.get(row.conversation_id, req.user.id)) return res.status(403).json({ error: "forbidden" });
-  const p = path.join(UPLOAD_DIR, req.params.id + ".bin");
+  const p = path.resolve(UPLOAD_DIR, req.params.id + ".bin");
+  // حاجز الاحتواء (تنبيه CodeQL js/path-injection على هذه الموجة، بوابة أخضر): التعبير
+  // النظامي وحده لا يُعتمد حاجزًا في نموذج CodeQL — التطبيع ثم التحقق أن المسار داخل
+  // جذر الرفع حصرًا يمنع أي اجتياز حتى لو تغيّر UPLOAD_DIR أو فسد المعرّف مستقبلًا.
+  const root = path.resolve(UPLOAD_DIR) + path.sep;
+  if (!p.startsWith(root)) return res.status(404).json({ error: "not found" });
   // A4 (مراجعة 2026-12-18): قراءة غير متزامنة بدل existsSync/statSync المتزامنتين —
   // كانتا توقفان حلقة الأحداث لكل مرفق على العقدة الواحدة، والفتح أولًا ثم قياس
   // الحجم على المقبض المقروء نفسه يغلق نافذة TOCTOU بين القياس والقراءة.
