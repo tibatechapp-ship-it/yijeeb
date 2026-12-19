@@ -3,7 +3,7 @@
    اختبارات إصلاحات المراجعة TYB-6..TYB-12:
    TYB-8 — pq.js يُحمّل بأمان في أي إصدار ويكشف قدرته، وDocker/render
            موحّدان على Node 24 (تحقق مصدر حرفي).
-   TYB-9 — فشل حفظ حالة الرتشة يُبَثُّ حدثًا مرئيًا بدل الابتلاع الصامت،
+   TYB-9 — فشل حفظ حالة الرتشة يُبَثُّ حدثًا مرئيًا ويُرفض للمستدعي (عقد fail-closed، PR #39)،
            والعقد المحلي (localStorage) محفوظ لتدفق الخزنة F5-ت13.
    TYB-10 — تنظيف المرفقات اليتيمة: آخر مرجع زال → الصف والملف يُحذفان،
            المرجع المشترك يحمي، والمعرف خارج hex-32 يُتجاهل (H2).
@@ -80,17 +80,22 @@ describe("TYB-8: Node 24 موحّد وفحص القدرة في pq.js", () => {
 
 /* ============ TYB-9: فشل حفظ الرتشة مرئي ============ */
 describe("TYB-9: فشل حفظ حالة الرتشة مرئي لا صامت", () => {
-  test("امتلاء الحصة يبث yijeeb:ratchet-storage-error", async () => {
+  test("امتلاء الحصة يبث الحدث ويرفض الحفظ — عقد fail-closed (PR #39)", async () => {
     const events = [];
     const listener = (e) => events.push(e.detail);
     self.addEventListener("yijeeb:ratchet-storage-error", listener);
     const origSet = localStorage.setItem;
     localStorage.setItem = () => { const err = new Error("quota exceeded"); err.name = "QuotaExceededError"; throw err; };
+    let caught = null;
     try { await R.saveState("conv-x", "t1", { v: 1, RK: "k" }); }
+    catch (e) { caught = e; }
     finally {
       localStorage.setItem = origSet;
       self.removeEventListener("yijeeb:ratchet-storage-error", listener);
     }
+    // العقد الجديد (PR #39): الفشل مرئي عبر الحدث ولا يبدو نجاحًا للمستدعي
+    assert.ok(caught, "saveState يجب أن يرفض عند فشل التخزين");
+    assert.equal(caught.name, "QuotaExceededError");
     assert.equal(events.length, 1);
     assert.equal(events[0].op, "حفظ");
     assert.match(events[0].message, /quota/);
