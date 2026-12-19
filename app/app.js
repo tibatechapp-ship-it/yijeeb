@@ -718,13 +718,15 @@ async function sealEnvelope(obj, type = "text") {
     try {
       const sealed = await sealRatchet(conv, padded);
       if (sealed) return sealed;
+      throw new Error("ratchet unavailable; refusing legacy fallback");
     } catch (e) {
-      // فشل الرتشة يُسقط للمسار الثابت — لكنه ليس صامتًا بعد الآن: حاجز مرئي مستمر
-      console.warn("ratchet seal failed, legacy fallback:", e && e.message);
+      // عند إعلان جاهزية الرتشة، أي فشل يعني إيقاف الإرسال؛ لا خفض صامتًا إلى تشفير الهوية الثابت.
+      console.error("ratchet seal failed; message blocked:", e && e.message);
       try {
-        showSecWarn("تنبيه أمني: تعذّر تشفير هذه الرسالة بالمزلاج المزدوج — سترسل الآن بمسار الاحتياط الثابت بلا سرية أمامية. حدِّث الصفحة أو أعد فتح المحادثة ثم أرسل من جديد.");
-        self.dispatchEvent(new CustomEvent("yijeeb:e2ee-fallback", { detail: { message: String((e && e.message) || "") } }));
-      } catch { /* الحاجز لا يمنع الإرسال */ }
+        showSecWarn("تعذّر حفظ أو تشفير حالة المحادثة الآمنة. لم تُرسل الرسالة. أعد فتح المحادثة وحاول مجددًا.");
+        self.dispatchEvent(new CustomEvent("yijeeb:ratchet-send-blocked", { detail: { message: String((e && e.message) || "") } }));
+      } catch { /* التنبيه لا يغيّر قرار منع الإرسال */ }
+      throw e;
     }
   }
   // F4-ت4: محادثة برمز توجيه → مظروف الهدية: AAD بلا معرف المرسل ولا النوع
