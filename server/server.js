@@ -199,21 +199,42 @@ app.post(
 // التخفيف القديم غير مباشر (السجل لن يوجد لمسار عدواني)، وهذا يحصن المستقبل
 // ضد أي مسار مستقبلي يُنشئ سجلات بمعرفات خارج التوليد الخادمي (اجتياز مسار)
 const ATTACH_ID_RE = /^[a-f0-9]{32}$/;
-app.get("/api/attachments/:id", authRequired, (req, res) => {
+app.get("/api/attachments/:id", authRequired, aw(async (req, res) => {
   if (!ATTACH_ID_RE.test(String(req.params.id || ""))) return res.status(404).json({ error: "not found" });
   const row = stmts.getAttachment.get(req.params.id);
   if (!row) return res.status(404).json({ error: "not found" });
   if (!stmts.isMember.get(row.conversation_id, req.user.id)) return res.status(403).json({ error: "forbidden" });
-  const p = path.join(UPLOAD_DIR, req.params.id + ".bin");
-  if (!fs.existsSync(p)) return res.status(410).json({ error: "gone" });
-  // إصلاح N-06 (مراجعة v2.0): الطول الفعلي من القرص لا من السجل — رفض عدم التطابق
-  const st = fs.statSync(p);
-  if (st.size !== row.size_bytes) return res.status(409).json({ error: "size mismatch" });
-  res.setHeader("Content-Type", "application/octet-stream");
-  res.setHeader("Content-Length", st.size);
-  res.setHeader("Cache-Control", "private, max-age=86400");
-  fs.createReadStream(p).pipe(res);
-});
+  const p = path.resolve(UPLOAD_DIR, req.params.id + ".bin");
+  // حاجز الاحتواء (تنبيه CodeQL js/path-injection على هذه الموجة، بوابة أخضر): التعبير
+  // النظامي وحده لا يُعتمد حاجزًا في نموذج CodeQL — التطبيع ثم التحقق أن المسار داخل
+  // جذر الرفع حصرًا يمنع أي اجتياز حتى لو تغيّر UPLOAD_DIR أو فسد المعرّف مستقبلًا.
+  const root = path.resolve(UPLOAD_DIR) + path.sep;
+  if (!p.startsWith(root)) return res.status(404).json({ error: "not found" });
+  // A4 (مراجعة 2026-12-18): قراءة غير متزامنة بدل existsSync/statSync المتزامنتين —
+  // كانتا توقفان حلقة الأحداث لكل مرفق على العقدة الواحدة، والفتح أولًا ثم قياس
+  // الحجم على المقبض المقروء نفسه يغلق نافذة TOCTOU بين القياس والقراءة.
+  let fh;
+  try { fh = await fs.promises.open(p, "r"); }
+  catch { return res.status(410).json({ error: "gone" }); }
+  try {
+    // إصلاح N-06 (مراجعة v2.0): الطول الفعلي من القرص لا من السجل — رفض عدم التطابق
+    const st = await fh.stat();
+    if (st.size !== row.size_bytes) return res.status(409).json({ error: "size mismatch" });
+    res.setHeader("Content-Type", "application/octet-stream");
+    res.setHeader("Content-Length", st.size);
+    res.setHeader("Cache-Control", "private, max-age=86400");
+    await new Promise((resolve, reject) => {
+      // القراءة من مقبض الملف المفتوح — autoClose:false والإغلاق في finally حصريًا
+      const stream = fs.createReadStream("", { fd: fh.fd, autoClose: false });
+      stream.on("error", reject);
+      res.on("error", reject);
+      stream.pipe(res);
+      res.on("finish", resolve);
+    });
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}));
 
 // ===== إطار الوكلاء الخادمي (server/agents) — بوابات: سياسة حتمية ← موافقة ← تنفيذ ← تحقق مستقل ← سجل تدقيق
 // يُفعّل افتراضيًا؛ AGENTS_ENABLED=0 لتعطيله كليًا
@@ -438,6 +459,12 @@ app.post("/api/conversations/:id/group-key/bulk", authRequired, (req, res) => {
       stmts.insertKeyVersion.run(req.params.id, e.userId, req.user.id, e.wrapped_key, e.iv, req.user.public_key, version, now);
       updated++;
     }
+    // A3 (مراجعة 2026-12-18): حارس الترقية الفارغة — لا يتقدم current_key_version
+    // ولا يُمسح key_rotation_pending ما لم يُلف مفتاح واحد صالح على الأقل؛ إصدار
+    // بلا أي ملفوف لعضو يترك كل الأعضاء على إصدارهم القديم بلا مطابقة، ومسار
+    // الإصلاح for-member لا يُفعَّل إذ لا شيء يفرضه. الفشل ذري: الحالة قبل الطلب
+    // كما كانت، والعميل يعيد التجميع بجولة for-member.
+    if (!updated) { db.exec("ROLLBACK"); return res.status(400).json({ error: "no valid entries" }); }
     stmts.setKeyVersion.run(version, req.params.id);
     db.exec("COMMIT");
   } catch (e) {

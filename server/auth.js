@@ -40,6 +40,25 @@ if (!process.env.JWT_SECRET) {
   console.error("⚠ تحذير أمني: JWT_SECRET غير مضبوط — يعمل الخادم بسر تطوير ثابت معروف. ممنوع في أي نشر عام!");
 }
 
+// ADR-012: تدوير سر التوقيع بلا مطاردة الجلسات — نمط السرّين (dual-secret).
+// عند التدوير: JWT_SECRET يصير السر الجديد وتنقل القديمة إلى JWT_SECRET_PREVIOUS؛
+// الرموز الموقعة بالسابق تُقبل خلال نافذة سماح (JWT_PREVIOUS_TTL، افتراضي 72 ساعة
+// من إقلاع الخادم، سقف 30 يومًا) ثم تُرفض، فيُحذف المتغير السابق في النشر التالي.
+// kid مشتق SHA-256 من السر ذاته (8 محارف base64url) — الترويسة لا تكشف أي سر،
+// والرموز القديمة بلا kid (ما قبل التدوير) تُجرَّب بالسرين بالترتيب.
+const JWT_SECRET_PREVIOUS = String(process.env.JWT_SECRET_PREVIOUS || "");
+const JWT_PREVIOUS_TTL_MS = (() => {
+  const m = /^(\d+)(s|m|h|d)$/.exec(String(process.env.JWT_PREVIOUS_TTL || "72h").trim());
+  const mult = m ? { s: 1e3, m: 6e4, h: 36e5, d: 864e5 }[m[2]] : 0;
+  return Math.min(mult ? Number(m[1]) * mult : 72 * 36e5, 30 * 864e5);
+})();
+const kidOf = (s) => crypto.createHash("sha256").update(String(s)).digest("base64url").slice(0, 8);
+const KID_CURRENT = kidOf(JWT_SECRET);
+const KID_PREVIOUS = JWT_SECRET_PREVIOUS && JWT_SECRET_PREVIOUS !== JWT_SECRET ? kidOf(JWT_SECRET_PREVIOUS) : null;
+const PREVIOUS_UNTIL = Date.now() + JWT_PREVIOUS_TTL_MS;
+const previousActive = () => Boolean(KID_PREVIOUS) && Date.now() < PREVIOUS_UNTIL;
+if (KID_PREVIOUS) console.log(`[auth] نافذة تدوير سر التوقيع نشطة حتى ${new Date(PREVIOUS_UNTIL).toISOString()} (kid=${KID_PREVIOUS})`);
+
 const USERNAME_RE = /^[a-zA-Z0-9_]{3,24}$/;
 
 // TYB-12: مقارنة وهمية عند غياب الحساب — توحيد زمن الاستجابة بين «مستخدم غير موجود»
@@ -183,16 +202,35 @@ function signToken(user, jti = null) {
   // إضافة jti (P0-2): كل دخول جلسة قابلة للإبطال على حدة
   const payload = { sub: user.id, username: user.username, tv: user.token_version || 0 };
   if (jti) payload.jti = jti;
-  return jwt.sign(payload, JWT_SECRET, { expiresIn: ACCESS_TOKEN_TTL });
+  // ADR-012: الترويسة تحمل kid للسّر الحالي — يوجه التحقق ويجعل التدوير حتميًا
+  return jwt.sign(payload, JWT_SECRET, { expiresIn: ACCESS_TOKEN_TTL, keyid: KID_CURRENT });
+}
+function verifyWithRotation(token) {
+  // ADR-012: kid في الترويسة يحدد السر المرشح — الحالي، أو السابق خلال نافذته؛
+  // الرموز بلا kid تُجرَّب بالسرين بالترتيب، وkid سابق منتهي النافذة يبقي مرشحًا
+  // وحيدًا (الحالي) يفشل تحققه فيُرفض الرمز القديم فورًا. قائمة الخوارزميات
+  // صريحة دائمًا (R2-ث2 / RFC 8725 §3.1) — لا تغيير على العقد الأمني القائم.
+  let kid = null;
+  try {
+    const d = jwt.decode(token, { complete: true });
+    kid = (d && d.header && d.header.kid) || null;
+  } catch { kid = null; }
+  const candidates = [];
+  if (kid === KID_CURRENT) candidates.push(JWT_SECRET);
+  else if (kid != null && kid === KID_PREVIOUS) { if (previousActive()) candidates.push(JWT_SECRET_PREVIOUS); }
+  else { candidates.push(JWT_SECRET); if (previousActive()) candidates.push(JWT_SECRET_PREVIOUS); }
+  let last;
+  for (const s of candidates) { try { return jwt.verify(token, s, { algorithms: ["HS256"] }); } catch (e) { last = e; } }
+  throw last || new Error("no verification candidates");
 }
 function verifyToken(token) {
   // جولة 2026-12 (R2-ث2): قائمة خوارزميات صريحة (RFC 8725 §3.1) — توقيعنا HS256 دائمًا،
   // فلا تُقبل رموز بـ alg=none أو RS256 مزيّفة حتى لو ألفت المكتبة بأمانة
-  try { return jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] }); } catch { return null; }
+  try { return verifyWithRotation(token); } catch { return null; }
 }
 // YJ-11: تمييز «انتهى الصلاحية» من «مرفوض» — العميل يُجدد بصمت على الأول فقط
 function verifyAccessToken(token) {
-  try { return { p: jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] }) }; }
+  try { return { p: verifyWithRotation(token) }; }
   catch (e) { return { p: null, expired: !!(e && e.name === "TokenExpiredError") }; }
 }
 
