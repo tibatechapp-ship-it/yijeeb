@@ -174,17 +174,29 @@ test("الاتجاه العكسي داخل المكالمة يعمل (b2a) — �
   assert.deepEqual(new Uint8Array(decL.data), payload, "بلا nonces = سلوك v1 القديم");
 });
 
-test("nonce شاذ (قصير/غير سدس-عشري) يعامل كغياب — ووعد المفاتيح يحسم عند أول إطار", async () => {
+test("nonce حاضر لكنه فاسد ⇒ رمي (fail-closed) — والغياب وحده هو التوافق القديم المشروع", async () => {
   const nC = HEX(32), nE = HEX(32);
-  // nonce فاسد كليًا → ملح فارغ → يطابق المسار القديم
-  const bad1 = await YijMedia.deriveKeys(globalThis.__shared, { callerNonce: "zz-not-hex", calleeNonce: nE });
-  const bad2 = await YijMedia.deriveKeys(globalThis.__shared);
-  const b1 = YijMedia.createMediaE2EE({ role: "caller", keys: bad1 });
-  const b2 = YijMedia.createMediaE2EE({ role: "callee", keys: bad2 });
+  // درس المراجعة 2026-12-19: القيمة المشوهة لا مرسل مشروعًا لها — العميل الجديد يرسل
+  // hex-64 دائمًا (newMediaNonce) والقديم لا يرسل شيئًا؛ فالعبث/الخلل كان يخفض الملح
+  // صامتًا إلى فارغ = مفاتيح v1 ثابتة عبر المكالمات. العقد الجديد: رمي.
+  await assert.rejects(
+    () => YijMedia.deriveKeys(globalThis.__shared, { callerNonce: "zz-not-hex", calleeNonce: nE }),
+    /رفض الخفض الصامت/, "nonce فاسد حاضر ⇒ رمي لا خفض صامت إلى v1"
+  );
+  await assert.rejects(
+    () => YijMedia.deriveKeys(globalThis.__shared, { callerNonce: nC, calleeNonce: "abc" }),
+    "nonce قصير فاسد ⇒ رمي كذلك"
+  );
+  // الغياب (null/undefined) وحده = توافق قديم: مفاتيح v1 حرفيًا على الجانبين
+  const legacy1 = await YijMedia.deriveKeys(globalThis.__shared, { callerNonce: null, calleeNonce: null });
+  const legacy2 = await YijMedia.deriveKeys(globalThis.__shared);
+  const l1 = YijMedia.createMediaE2EE({ role: "caller", keys: legacy1 });
+  const l2 = YijMedia.createMediaE2EE({ role: "callee", keys: legacy2 });
   const payload = crypto.getRandomValues(new Uint8Array(40));
-  const encB = await b1.encryptFrame({ data: payload.slice().buffer, timestamp: 5 });
-  const decB = await b2.decryptFrame(encB);
-  assert.deepEqual(new Uint8Array(decB.data), payload, "nonce الفاسد = غياب = سلوك قديم");
+  const encL = await l1.encryptFrame({ data: payload.slice().buffer, timestamp: 5 });
+  const decL = await l2.decryptFrame(encL);
+  assert.deepEqual(new Uint8Array(decL.data), payload, "غياب الاثنين = سلوك v1 القديم");
+  assert.equal(legacy1.perCallKeys, false, "علم perCallKeys=false صادق في المسار القديم");
   // مفاتيح كوعد (مسار المكالمة الحي) — أول إطار ينتظر الحسم ويُفك عند القرين
   const keysP = Promise.resolve(await YijMedia.deriveKeys(globalThis.__shared, { callerNonce: nC, calleeNonce: nE }));
   const pCaller = YijMedia.createMediaE2EE({ role: "caller", keys: keysP });
@@ -192,6 +204,30 @@ test("nonce شاذ (قصير/غير سدس-عشري) يعامل كغياب — �
   const encP = await pCaller.encryptFrame({ data: payload.slice().buffer, timestamp: 6 });
   const decP = await pCallee.decryptFrame(encP);
   assert.deepEqual(new Uint8Array(decP.data), payload, "وعد المفاتيح يحسم قبل أول إطار");
+});
+
+test("nonce واحد صالح والآخر غائب = توافق قديم متفق عليه من الطرفين (v1) — بلا رمي", async () => {
+  // متصل جديد × مستقبل قديم (قبل 2026-12-16): كل جانب يرى nonce صالحًا واحدًا وقرينه
+  // غائبًا ⇒ ملح فارغ على الجانبين ⇒ مفاتيح v1 متطابقة — التوافق الموثق لا ينكسر.
+  const nC = HEX(32);
+  const kCaller = await YijMedia.deriveKeys(globalThis.__shared, { callerNonce: nC, calleeNonce: null });
+  const kCallee = await YijMedia.deriveKeys(globalThis.__shared, { callerNonce: null, calleeNonce: nC });
+  assert.equal(kCaller.perCallKeys, false, "الحالة المختلطة ليست مفاتيح لكل مكالمة");
+  assert.equal(kCallee.perCallKeys, false);
+  const c = YijMedia.createMediaE2EE({ role: "caller", keys: kCaller });
+  const e = YijMedia.createMediaE2EE({ role: "callee", keys: kCallee });
+  const payload = crypto.getRandomValues(new Uint8Array(48));
+  const enc = await c.encryptFrame({ data: payload.slice().buffer, timestamp: 7 });
+  const dec = await e.decryptFrame(enc);
+  assert.deepEqual(new Uint8Array(dec.data), payload, "الطرفان يتفقان على v1 في الحالة المختلطة");
+});
+
+test("علم perCallKeys معلن: صادق حصرًا عند حضور nonces صالحة من الطرفين", async () => {
+  const nC = HEX(32), nE = HEX(32);
+  const perCall = await YijMedia.deriveKeys(globalThis.__shared, { callerNonce: nC, calleeNonce: nE });
+  assert.equal(perCall.perCallKeys, true, "الطرفان حاضران صالحان ⇒ مفاتيح لكل مكالمة");
+  const legacy = await YijMedia.deriveKeys(globalThis.__shared);
+  assert.equal(legacy.perCallKeys, false, "بلا nonces ⇒ v1 معلنًا");
 });
 
 /* ============ درس المراجعة 2026-12-17: شارة صادقة — supported/attach ============ */

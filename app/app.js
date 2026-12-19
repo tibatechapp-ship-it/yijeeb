@@ -4672,7 +4672,7 @@ async function getIceServers() {
 }
 const call = { pc: null, role: null, peerId: 0, video: false, local: null, pendingOffer: null,
   ringT: null, audioCtx: null, durT: null, timeout: null, accepted: false, connected: false, remoteSASfp: null, restarted: false,
-  e2eeAttempted: false };
+  e2eeAttempted: false, mediaMv: null }; // mediaMv: null = إشارة الطرف لم تصل، 0 = قديم، ≥2 = مفاتيح لكل مكالمة
 // F4-ت28: إبقاء الشاشة مضاءة أثناء المكالمة (Screen Wake Lock API)
 let wakeLockSentinel = null;
 async function acquireWakeLock() {
@@ -4805,12 +4805,23 @@ async function attachMediaE2EE(pc) {
     // مفاتيح لكل مكالمة كوعد: تُحسم عند وصول nonce الطرف (مع الإجابة/القبول).
     // الإطارات لا تجري قبل اكتمال ICE أصلًا، فالانتظار لا يؤخر أي إطار حقيقي.
     const keysP = (async () => {
-      for (let i = 0; i < 120 && !call.remoteNonce; i++) await new Promise((r) => setTimeout(r, 50)); // ≤6 ثوانٍ
+      // انتظار إشارة الطرف (العرض/الإجابة تحمل mv وmn معًا) — لا مؤقّت أعمى:
+      // كان انتظار 6 ثوانٍ يخفض مفاتيح المتصل إلى v1 إذا قبِل المستقبل بعد 6 ثوانٍ
+      // (رنين بشري عادي) ⇒ ملح فارغ لدى المتصل ومفاتيح لكل مكالمة لدى المستقبل
+      // ⇒ تعارض مفاتيح ومكالمة صامتة ميتة. الإطارات لا تجري قبل اكتمال الإشارات أصلًا.
+      for (let i = 0; i < 900 && call.mediaMv === null; i++) await new Promise((r) => setTimeout(r, 50)); // ≤45 ثانية (سقف الرنين)
+      // عقد fail-closed: طلب mv:2 مع غياب/فساد nonce مستحيل من مرسل مشروع
+      // (العميل الجديد يرسل hex-64 دائمًا، والقديم لا يرسل شيئًا) — رمي لا خفض.
+      if (call.mediaMv >= 2 && !call.remoteNonce) {
+        throw new Error("طرف أعلن mv:2 دون nonce صالح — رفض الخفض الصامت لمفاتيح الوسائط");
+      }
       return YijMedia.deriveKeys(raw, {
         callerNonce: call.role === "caller" ? call.mediaNonce : call.remoteNonce,
         calleeNonce: call.role === "caller" ? call.remoteNonce : call.mediaNonce,
       });
     })();
+    // فشل تفاوض المفاتيح لا يُبتلع: تُسقط كل الإطارات فعلًا — إنهاء المكالمة بلطف بدل تعليق صامت
+    keysP.catch(() => { try { flashStatus("فشل تفاوض مفاتيح الوسائط — إنهاء المكالمة"); endCall(true); } catch { /* لا شيء إضافي */ } });
     mediaE2EE = YijMedia.createMediaE2EE({ role: call.role, keys: keysP });
     const wired = YijMedia.attach(pc, mediaE2EE);
     // لا شارة نجاح بلا نقطة مربوطة فعلًا — attach يعيد عدد المسارات المربوطة
@@ -4832,24 +4843,27 @@ async function startCall(video) {
   const iceServers = await getIceServers();
   const pc = newPC(iceServers); call.pc = pc;
   call.local.getTracks().forEach((tr) => pc.addTrack(tr, call.local));
-  call.mediaNonce = newMediaNonce(); call.remoteNonce = null; // مفاتيح لكل مكالمة
+  call.mediaNonce = newMediaNonce(); call.remoteNonce = null; call.mediaMv = null; // مفاتيح لكل مكالمة — إشارة الطرف (mv) لم تصل بعد
   attachMediaE2EE(pc); // التقنية 4
   try {
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    state.socket.emit("call:offer", { to: call.peerId, offer: pc.localDescription, video: call.video, sas: mediaSAS && mediaSAS.fp, mn: call.mediaNonce });
+    state.socket.emit("call:offer", { to: call.peerId, offer: pc.localDescription, video: call.video, sas: mediaSAS && mediaSAS.fp, mn: call.mediaNonce, mv: 2 }); // mv:2 = إعلان مفاتيح لكل مكالمة
   } catch { endCallLocal(); return flashStatus(t("callFailed")); }
   clearTimeout(call.timeout);
   call.timeout = setTimeout(() => endCall(true), 45000);
 }
 
-function onIncomingCall({ from, name, offer, video, sas, mn }) {
+function onIncomingCall({ from, name, offer, video, sas, mn, mv }) {
   if (call.pc) return;
   call.role = "callee"; call.peerId = from; call.video = !!video;
   call._log = { peer: from, name: name || "—", dir: "in", video: !!video, at: Date.now() }; // G-3
   call._connectedAt = null;
   call.pendingOffer = offer; call.accepted = false; call.connected = false;
-  call.remoteNonce = (typeof mn === "string" && mn) || null; // nonce المتصل — لمفاتيح المكالمة
+  // إصدار مفاتيح الوسائط من الطرف المتصل + nonce صارم: hex-64 حصرًا — القيمة
+  // المشوهة تُنزَّل إلى null (لا تُقبل كنص أعمى) والتحقق mv:2 في المفاتيح يرفض المزيج المستحيل
+  call.mediaMv = (typeof mv === "number" && mv >= 2) ? mv : 0;
+  call.remoteNonce = (typeof mn === "string" && /^[0-9a-fA-F]{64}$/.test(mn)) ? mn : null; // nonce المتصل — لمفاتيح المكالمة
   call.mediaNonce = null;
   call.remoteSASfp = sas || null; // ت21: بصمة الطرف المتصل للتحقق الآلي عند الاتصال
   showCallUI("incoming", name || "", call.video ? "incomingVideo" : "incomingAudio");
@@ -4875,16 +4889,17 @@ async function acceptCall() {
     await pc.setRemoteDescription(call.pendingOffer);
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
-    state.socket.emit("call:answer", { to: call.peerId, answer: pc.localDescription, sas: mediaSAS && mediaSAS.fp, mn: call.mediaNonce });
+    state.socket.emit("call:answer", { to: call.peerId, answer: pc.localDescription, sas: mediaSAS && mediaSAS.fp, mn: call.mediaNonce, mv: 2 }); // mv:2 = إعلان مفاتيح لكل مكالمة
   } catch { endCall(true); return flashStatus(t("callFailed")); }
   showLocalPip();
 }
 
-async function onCallAnswered({ from, answer, sas, mn }) {
+async function onCallAnswered({ from, answer, sas, mn, mv }) {
   if (call.role !== "caller" || call.peerId !== from || !call.pc) return;
   if (call.pc.signalingState === "stable") return;
   if (sas) call.remoteSASfp = sas; // ت21: بصمة المستقبل
-  if (typeof mn === "string" && mn) call.remoteNonce = mn; // nonce المستقبل — تُحسم مفاتيح المكالمة
+  call.mediaMv = (typeof mv === "number" && mv >= 2) ? mv : 0; // إصدار المستقبل — يفك انتظار الإشارة في المفاتيح
+  call.remoteNonce = (typeof mn === "string" && /^[0-9a-fA-F]{64}$/.test(mn)) ? mn : null; // nonce المستقبل — تُحسم مفاتيح المكالمة
   clearTimeout(call.timeout);
   stopRing();
   try { await call.pc.setRemoteDescription(answer); }
@@ -4973,6 +4988,7 @@ function resetCall() {
   call.pc = null; call.role = null; call.peerId = 0; call.video = false;
   call.local = null; call.pendingOffer = null; call.accepted = false; call.connected = false; call.restarted = false;
   call.e2eeAttempted = false; // علم الشارة يُصفّر مع كل مكالمة — لا تسرّب شارة مكالمة سابقة
+  call.remoteNonce = null; call.mediaMv = null; // مفاتيح الوسائط: nonce الطرف وإصداره يُصفّران مع كل مكالمة
   mediaE2EE = null; // التقنية 4: تفريغ مفاتيح الوسائط عند الإنهاء
   mediaSAS = null; call.remoteSASfp = null; // ت21: تفريغ رمز التحقق وبصمة الطرف
   $("call-sas").classList.add("hidden");
