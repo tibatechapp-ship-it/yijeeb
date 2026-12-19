@@ -283,6 +283,28 @@ describe("Double Ratchet — تنظيف الخيوط والمخازن", () => {
     assert.ok(left.length <= R.MAX_THREADS_PER_CONV + 2, `العدد داخل السقف + المحلي: ${left.length}`);
   });
 
+  test("saveState يرفض فشل التخزين ولا يبلغ المستدعي بالنجاح", async () => {
+    const failure = new Error("simulated storage failure");
+    R.setStorageAdapter({
+      async set() { throw failure; },
+      async get() { return null; },
+      async del() {},
+      async keys() { return []; },
+    });
+    try {
+      await assert.rejects(
+        () => R.saveState("conv-storage-failure", "thread-a", {
+          v: 1, RK: "rk", DHs: { pub: "pub", priv: "priv" },
+          DHr: null, CKs: "cks", CKr: null, Ns: 1, Nr: 0, PN: 0,
+          MKSKIPPED: {}, used: Date.now(),
+        }),
+        (err) => err === failure
+      );
+    } finally {
+      R.setStorageAdapter(null);
+    }
+  });
+
   test("loadState يرفض حالة تالفة أو بإصدار مختلف", async () => {
     store.set("yijeeb-dr:conv-bad:t9", "not-json{{");
     assert.equal(await R.loadState("conv-bad", "t9"), null);
