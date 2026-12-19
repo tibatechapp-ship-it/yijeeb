@@ -20,7 +20,11 @@ const YijMedia = (() => {
    * احتمال تكرار IV فعلي عبر المكالمات في GCM. العلاج بنمط ZRTP: nonce من الطرفين
    * (32 بايت لكل طرف تعبر الإشارات معتمة) يدخل ملح HKDF — مفاتيح لكل مكالمة
    * حتى مع السر نفسه. بلا nonces → السلوك القديم حرفيًا (توافق كامل).
-   * nonce سدس-عشري 64 حرفًا حصرًا — غير صالح يعامل كغياب (توافق مع عميل قديم). */
+   * درس المراجعة 2026-12-19 (fail-closed): nonce حاضر لكنه غير صالح له لا مرسل
+   * مشروعًا — العميل الجديد يرسل hex-64 دائمًا (newMediaNonce)، والعميل القديم
+   * لا يرسل شيئًا؛ فالقيمة المشوهة = عبث أو خلل ⇒ رمي، لا تعامل كغياب (كان
+   * يخفض الملح صامتًا إلى فارغ = مفاتيح v1 ثابتة عبر المكالمات).
+   * الغياب (undefined) وحده هو التوافق القديم المشروع. */
   function nonceBytes(n) {
     if (typeof n !== "string" || !/^[0-9a-fA-F]{64}$/.test(n)) return null;
     const out = new Uint8Array(32);
@@ -28,12 +32,23 @@ const YijMedia = (() => {
     return out;
   }
 
+  /** التمييز بين «حاضر غير صالح» (رمي) و«غائب» (توافق قديم) */
+  function noncePresence(n) {
+    if (n === undefined || n === null || n === "") return "absent";
+    return nonceBytes(n) ? "valid" : "invalid";
+  }
+
   async function deriveKeys(rawSharedB64, opts = {}) {
     if (!rawSharedB64) throw new Error("السر المشترك مطلوب لمفاتيح الوسائط");
+    const pA = noncePresence(opts.callerNonce);
+    const pB = noncePresence(opts.calleeNonce);
+    if (pA === "invalid" || pB === "invalid") {
+      throw new Error("nonce الوسائط حاضر لكنه غير صالح — رفض الخفض الصامت إلى مفاتيح v1");
+    }
     const nA = nonceBytes(opts.callerNonce);
     const nB = nonceBytes(opts.calleeNonce);
     // الملح: nonce المتصل ثم nonce المستقبل بترتيب قياسي متفق عليه — الطرفان يحسبان
-    // نفس الملح مهما كان دورهما؛ الغياب (عميل قديم) = ملح فارغ = مفاتيح v1 نفسها
+    // نفس الملح مهما كان دورهما؛ الغياب معًا (عميل قديم) = ملح فارغ = مفاتيح v1 نفسها
     const salt = nA && nB ? new Uint8Array(64) : new Uint8Array(0);
     if (nA && nB) { salt.set(nA, 0); salt.set(nB, 32); }
     const base = await crypto.subtle.importKey("raw", unb64(rawSharedB64), "HKDF", false, ["deriveKey"]);
@@ -41,7 +56,10 @@ const YijMedia = (() => {
       { name: "HKDF", hash: "SHA-256", salt, info: enc.encode(info) },
       base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]
     );
-    return { a2b: await mk("yijeeb-media-v1/caller-to-callee"), b2a: await mk("yijeeb-media-v1/callee-to-caller") };
+    const keys = { a2b: await mk("yijeeb-media-v1/caller-to-callee"), b2a: await mk("yijeeb-media-v1/callee-to-caller") };
+    // مفتاح لكل مكالمة؟ علم معلن — لا يخفي الطبقة خفضها المحتمل عن مستدعيها
+    keys.perCallKeys = !!(nA && nB);
+    return keys;
   }
 
   /** ت21: رمز التحقق القصير (SAS بنمط ZRTP في baresip) — يُشتق محليًا من سر ECDH

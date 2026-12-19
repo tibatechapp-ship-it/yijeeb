@@ -60,7 +60,7 @@ cd server && npm ci && npm start    # http://localhost:3000
 ```
 
 ```bash
-# الاختبارات (749 اختبارًا)
+# الاختبارات (759 اختبارًا)
 cd server && npm ci && npm test
 ```
 
@@ -70,7 +70,7 @@ cd server && npm ci && npm test
 
 ```
 app/        واجهة العميل: الوحدات التشفيرية والتاجر والمساعد (Vanilla JS نقية)
-server/     خادم Express + Socket.IO معتم للمحتوى + 75 ملف اختبار
+server/     خادم Express + Socket.IO معتم للمحتوى + 76 ملف اختبار
 android/    حزمة TWA جاهزة لمتجر Google Play
 docs/       قرارات المعمارية (ADR) وأدلة النشر والتدقيق
 e2e/        اختبارات متصفح حقيقية (Playwright)
