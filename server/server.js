@@ -34,6 +34,21 @@ const io = new Server(server, {
   pingTimeout: 30000,
 });
 
+// W3 (مراجعة Gemini + OP-005): بوابة TLS إلزامية اختيارية — YIJEEB_FORCE_TLS=1 يعيد
+// توجيه كل http إلى https (مدرك لـx-forwarded-proto خلف الوكيل العكسي الموثق بـTRUST_PROXY)
+// ويضيف HSTS على إجابات https. الإنهاء نفسه يبقى على الوكيل (nginx/caddy) — البوابة
+// تضمن ألا يقبل التطبيق نفسه حركة http إطلاقًا عند تفعيلها.
+app.use((req, res, next) => {
+  if (process.env.YIJEEB_FORCE_TLS === "1") {
+    const proto = String(req.headers["x-forwarded-proto"] || (req.secure ? "https" : "http")).split(",")[0].trim();
+    if (proto === "http") {
+      return res.redirect(308, "https://" + String(req.headers.host || "") + req.originalUrl);
+    }
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  next();
+});
+
 // P0-03: التحليل الصارم لـTRUST_PROXY (أعداد 0..5 وtrue بمعنى 1) — قيمة شاذة تفشل
 // في الإنتاج وتُحذَّر في التطوير، والقيمة الناقصة تحذير إنتاجي واحد، وترويسات
 // X-Forwarded-* بلا ثقة تُهمل وتُعدّ في /metrics (xff_untrusted). المنطق كله في
@@ -175,34 +190,115 @@ function attachmentMemberGuard(req, res, next) {
   next();
 }
 
+// W3 (مراجعة Gemini + P1): رفع streaming على القرص — كانت express.raw تضع حتى 30MB
+// في RAM لكل طلب متزامن (DoS ذاكرة برفع متوازٍ)، وفحص الحصة كان لحظة واحدة قبل
+// الكتابة (سباق TOCTOU بالرفع المتوازي). الحل: بايتات الرفع الجاري محجوزة حيًا
+// لكل مستخدم (خريطة إضافية تُحرر في finally)، الكتابة إلى .tmp مؤقت بصلاحية 0600
+// من اللحظة الأولى ثم rename ذري، والإدراج بعد الكتابة النهائية — فشل في أي مرحلة
+// يمسح كل ما أنتج (لا صف بلا ملف ولا ملف بلا صف ولا RAM مكشوفة).
+const inFlightUploadBytes = new Map(); // userId -> بايتات قيد الرفع الآن
+
 app.post(
   "/api/attachments",
   authRequired,
   attachmentMemberGuard,
-  express.raw({ type: "application/octet-stream", limit: MAX_FILE_SIZE }),
   aw(async (req, res) => {
     const convId = req.attachmentConvId;
-    // YJ-15 (CodeQL type-confusion ×3): الحمولة Buffer حصرًا من هنا، والقياس بـ
-    // byteLength لا length — الطول الأخير هو موضع الالتباس النصي/المصفوفة عنده
-    // (byteLength === length على Buffer تمامًا، بلا أي غموض نمطي)
-    const raw = Buffer.isBuffer(req.body) ? req.body : null;
-    if (!raw || raw.byteLength === 0) return res.status(400).json({ error: "empty body" });
-    // المرحلة 2 (تقييم): حصة لكل مستخدم — كان نمو القرص بلا سقف
-    const used = stmts.userUsage.get(req.user.id).used;
-    if (used + raw.byteLength > STORAGE_QUOTA_BYTES) return res.status(413).json({ error: "quota exceeded", used, quota: STORAGE_QUOTA_BYTES });
+    const uid = req.user.id;
+    const contentType = String(req.headers["content-type"] || "");
+    if (!contentType.startsWith("application/octet-stream")) {
+      return res.status(415).json({ error: "unsupported media type" });
+    }
+    // طول مُعلن شاذ = رفض فوري قبل استهلاك أي دفعة
+    const declaredLen = req.headers["content-length"] ? Number(req.headers["content-length"]) : null;
+    if (declaredLen !== null && (!Number.isFinite(declaredLen) || declaredLen < 0 || declaredLen > MAX_FILE_SIZE)) {
+      return res.status(declaredLen > MAX_FILE_SIZE ? 413 : 400).json({ error: "bad content-length" });
+    }
+    const usedNow = stmts.userUsage.get(uid).used;
+    const reservedBefore = inFlightUploadBytes.get(uid) || 0;
+    if (usedNow + reservedBefore >= STORAGE_QUOTA_BYTES ||
+        (declaredLen !== null && usedNow + reservedBefore + declaredLen > STORAGE_QUOTA_BYTES)) {
+      return res.status(413).json({ error: "quota exceeded", used: usedNow, quota: STORAGE_QUOTA_BYTES });
+    }
 
     const id = crypto.randomBytes(16).toString("hex");
-    // KWAEN-4 (BK-005): الإدراج قبل الكتابة يغلق نافذة TOCTOU بين فحص الحصة والإدراج —
-    // بلا await بينهما فلا تداخل في Node أحادي الخيط؛ فشل الكتابة يمحو الصف فورًا
-    // KWAEN-4 (DB-007): صلاحية 0600 من اللحظة الأولى — كل أصل حساس آخر يحصل عليها صراحةً
-    stmts.insertAttachment.run(id, convId, req.user.id, raw.byteLength, Date.now());
+    const tmpPath = path.join(UPLOAD_DIR, `.tmp-${id}`);
+    const finalPath = path.join(UPLOAD_DIR, id + ".bin");
+    const out = fs.createWriteStream(tmpPath, { flags: "wx", mode: 0o600 });
+
+    let bytes = 0;
+    let reserved = 0;
+    let failureStatus = 0;
+    let failureError = "";
+    const cleanupTmp = () => fs.promises.unlink(tmpPath).catch(() => {});
+    const releaseReservation = () => {
+      if (!reserved) return;
+      const left = Math.max(0, (inFlightUploadBytes.get(uid) || 0) - reserved);
+      if (left === 0) inFlightUploadBytes.delete(uid);
+      else inFlightUploadBytes.set(uid, left);
+      reserved = 0;
+    };
+
     try {
-      await fs.promises.writeFile(path.join(UPLOAD_DIR, id + ".bin"), raw, { mode: 0o600 });
-    } catch (e) {
-      try { db.prepare("DELETE FROM attachments WHERE id = ?").run(id); } catch { /* لا نطغى على الخطأ الأصلي */ }
-      throw e; // aw يمرره إلى errorHandler
+      await new Promise((resolve, reject) => {
+        req.on("data", (chunk) => {
+          bytes += chunk.byteLength;
+          if (bytes > MAX_FILE_SIZE) {
+            failureStatus = 413;
+            failureError = "file too large";
+            out.destroy();
+            req.unpipe(out);
+            req.resume();
+            return reject(new Error(failureError));
+          }
+          // حصة ذرية: الحجز يضم الدفعة الجديدة قبل قبولها — الرفع المتوازي لا يتجاوز السقف
+          const nextReserved = (inFlightUploadBytes.get(uid) || 0) + chunk.byteLength;
+          if (usedNow + nextReserved > STORAGE_QUOTA_BYTES) {
+            failureStatus = 413;
+            failureError = "quota exceeded";
+            out.destroy();
+            req.unpipe(out);
+            req.resume();
+            return reject(new Error(failureError));
+          }
+          inFlightUploadBytes.set(uid, nextReserved);
+          reserved += chunk.byteLength;
+        });
+        req.on("aborted", () => {
+          failureStatus = 499;
+          failureError = "upload aborted";
+          out.destroy();
+          reject(new Error(failureError));
+        });
+        req.on("error", reject);
+        out.on("error", reject);
+        out.on("finish", resolve);
+        req.pipe(out);
+      });
+
+      if (bytes === 0) {
+        await cleanupTmp();
+        return res.status(400).json({ error: "empty body" });
+      }
+      await fs.promises.rename(tmpPath, finalPath);
+      try {
+        stmts.insertAttachment.run(id, convId, uid, bytes, Date.now());
+      } catch (dbErr) {
+        await fs.promises.unlink(finalPath).catch(() => {});
+        throw dbErr;
+      }
+      res.json({ id, size: bytes });
+    } catch (err) {
+      await cleanupTmp();
+      if (res.headersSent) return;
+      if (failureStatus === 413) {
+        return res.status(413).json({ error: failureError, used: usedNow, quota: STORAGE_QUOTA_BYTES });
+      }
+      if (failureStatus === 499) return;
+      throw err;
+    } finally {
+      releaseReservation();
     }
-    res.json({ id, size: raw.byteLength });
   })
 );
 

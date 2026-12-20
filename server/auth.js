@@ -31,6 +31,41 @@ const REFRESH_GRACE_MS = (() => {
 })();
 const REFRESH_RAW_RE = /^[A-Za-z0-9_-]{20,200}$/;
 
+// W3 (مراجعة Gemini + FE-002): رمز التحديث للجلسة الحقيقية في كوكي HttpOnly —
+// سكربت الصفحة لا يقرأه أبدًا، فأثر أي XSS ينحصر برمز وصول قصير العمر (15 دقيقة).
+// الجلسة المخادعة (ADR-008) ترسل رأس X-Yijeeb-Scope: decoy فلا تلمس الكوكي إطلاقًا
+// (لا تصادم بين الجلستين على نفس الأصل)، والخادم يفضل رمز الجسم عند وجوده.
+const REFRESH_COOKIE = "yijeeb_r";
+function isSecureReq(req) {
+  return !!req.secure || String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim() === "https";
+}
+function setRefreshCookie(req, res, token) {
+  if (String(req.headers["x-yijeeb-scope"] || "").toLowerCase() === "decoy") return;
+  res.cookie(REFRESH_COOKIE, String(token), {
+    httpOnly: true,
+    secure: isSecureReq(req),
+    sameSite: "strict",
+    path: "/api/auth",
+    maxAge: REFRESH_TTL_MS,
+  });
+}
+function clearRefreshCookie(res) {
+  // هوية الكوكي (الاسم+المسار) تكفي للحذف — آمن فوق http وhttps معًا
+  res.clearCookie(REFRESH_COOKIE, { httpOnly: true, sameSite: "strict", path: "/api/auth" });
+}
+function readCookie(req, name) {
+  const h = req.headers.cookie;
+  if (!h) return null;
+  for (const part of String(h).split(";")) {
+    const i = part.indexOf("=");
+    if (i < 0) continue;
+    if (part.slice(0, i).trim() === name) {
+      try { return decodeURIComponent(part.slice(i + 1).trim()); } catch { return null; }
+    }
+  }
+  return null;
+}
+
 if (!process.env.JWT_SECRET) {
   if (process.env.NODE_ENV === "production") {
     console.error("FATAL: JWT_SECRET must be set in production");
@@ -124,6 +159,19 @@ function verifyTotpAt(secret, code, counter, window = 1) {
 function verifyTotp(secret, code, window = 1) {
   return verifyTotpAt(secret, code, Math.floor(Date.now() / 30000), window);
 }
+// W3 (مراجعة Gemini): نسخة تُعيد الخطوة المطابقة (عداد 30ث) بدل منطق —
+// تُمكّن من منع إعادة استخدام الرمز نفسه خلال نافذته (verifySecondFactor)
+function verifyTotpStep(secret, code, window = 1) {
+  const given = String(code || "").replace(/\s/g, "");
+  if (!/^\d{6}$/.test(given)) return null;
+  const c = Math.floor(Date.now() / 30000);
+  const gb = Buffer.from(given);
+  for (let i = -window; i <= window; i++) {
+    const eb = Buffer.from(hotp(secret, c + i));
+    if (eb.length === gb.length && crypto.timingSafeEqual(eb, gb)) return c + i;
+  }
+  return null;
+}
 // للمحاكاة في الاختبارات فقط — لا يُستدعى في مسار الإنتاج
 function generateTotpCode(secret, offset = 0) {
   return hotp(secret, Math.floor(Date.now() / 30000) + offset);
@@ -136,7 +184,17 @@ function generateRecoveryCodes(count = 8) {
 }
 function verifySecondFactor(row, code) {
   if (!code) return false;
-  if (row.totp_secret && verifyTotp(row.totp_secret, code)) return true;
+  if (row.totp_secret) {
+    const step = verifyTotpStep(row.totp_secret, code);
+    if (step != null) {
+      // W3 (RFC 6238 §5.2): منع إعادة استخدام رمز TOTP — الخطوة نفسها أو أقدم مرفوضة.
+      // نافذة ±1 تبقى للانحراف الساعي، لكن الرمز المقبول لا يُقبل ثانيةً أبدًا،
+      // والرمز الأقدم من آخر خطوة مقبولة يُرفض حتى لو كان داخل النافذة الزمنية.
+      if (row.totp_last_step != null && step <= row.totp_last_step) return false;
+      stmts.updateTotpLastStep.run(step, row.id);
+      return true;
+    }
+  }
   const h = hashCode(code);
   const rec = stmts.getRecoveryCode.get(row.id, h);
   if (rec) { stmts.useRecoveryCode.run(Date.now(), row.id, h); return true; }
@@ -340,7 +398,9 @@ router.post("/register", aw(async (req, res) => {
   const user = stmts.findUserById.get(info.lastInsertRowid);
   const deviceId = resolveDevice(user.id, req.body);
   const jti = createSession(user.id, req, deviceId);
-  res.json({ ...issueSessionTokens(user, jti, deviceId), user: publicUser(user) });
+  const issued = issueSessionTokens(user, jti, deviceId);
+  setRefreshCookie(req, res, issued.refresh);
+  res.json({ ...issued, user: publicUser(user) });
 }));
 
 router.post("/login", aw(async (req, res) => {
@@ -371,7 +431,9 @@ router.post("/login", aw(async (req, res) => {
   const deviceId = resolveDevice(row.id, req.body);
   const jti = createSession(row.id, req, deviceId);
   // YJ-11: الزوج كاملًا — وصول قصير + تحديث دوّار بنفس جلستِ الـjti
-  res.json({ ...issueSessionTokens(user, jti, deviceId), user });
+  const issued = issueSessionTokens(user, jti, deviceId);
+  setRefreshCookie(req, res, issued.refresh);
+  res.json({ ...issued, user });
 }));
 
 /* ================== تحديث الجلسة (YJ-11 / ADR-008) ==================
@@ -380,7 +442,10 @@ router.post("/login", aw(async (req, res) => {
    سماحية السباق = إساءة ⇒ إبطال العائلة كلها وجلستها — هذا هو كشف
    إعادة الاستخدام الذي يجعل سرقة رمز تحديث مكشوفة ذاتيًا بدل صامتة. */
 router.post("/refresh", aw(async (req, res) => {
-  const raw = String((req.body || {}).refresh || "");
+  // W3: الجسم أولاً (الجلسة المخادعة + العملاء القدامى) — وإلا فالكوكي HttpOnly
+  // (الجلسة الحقيقية بعد إعادة تحميل الصفحة حيث رمز الوصول فقط في الذاكرة)
+  const bodyRaw = String((req.body || {}).refresh || "");
+  const raw = REFRESH_RAW_RE.test(bodyRaw) ? bodyRaw : String(readCookie(req, REFRESH_COOKIE) || "");
   if (!REFRESH_RAW_RE.test(raw)) { metrics.inc("refresh_rejects"); return res.status(401).json({ error: "unauthorized" }); }
   const now = Date.now();
   stmts.sweepRefreshTokens.run(now); // إبقاء الجدول محدودًا (مهلة مطلقة تُميت الصفوف)
@@ -425,8 +490,25 @@ router.post("/refresh", aw(async (req, res) => {
   });
   stmts.touchSession.run(now, row.session_id);
   metrics.inc("refresh_rotations");
+  setRefreshCookie(req, res, fresh);
   res.json({ token: signToken(user, row.session_id), refresh: fresh, user: publicUser(user) });
 }));
+
+// W3: الخروج يُبطل الجلسة الخادمية فعليًا — كانت تبقى حية حتى انتهاء صلاحيتها
+// (رمز مسروق قبل الخروج كان يبقى صالحًا بعد الخروج!) + عائلة التحديث تموت + الكوكي يمسح
+router.post("/logout", authRequired, (req, res) => {
+  const jti = req.auth && req.auth.jti;
+  if (jti) {
+    stmts.revokeSessionById.run(Date.now(), jti);
+    for (const f of stmts.getRefreshFamiliesBySession.all(jti)) {
+      stmts.revokeRefreshFamily.run(Date.now(), f.family_id, req.user.id);
+    }
+    sessionsRevoked(req.user.id, { jti });
+  }
+  clearRefreshCookie(res);
+  metrics.inc("logouts");
+  res.json({ ok: true });
+});
 
 router.get("/me", authRequired, (req, res) => res.json({ user: publicUser(req.user) }));
 
@@ -480,6 +562,7 @@ router.post("/update-public-key", authRequired, aw(async (req, res) => {
   // وسيعيد كل جهاز يملك الهوية الجديدة تغليفها عند أول مزامنة
   stmts.deleteDeviceKeyWrapsForUser.run(req.user.id);
   if (onPublicKeyChanged) onPublicKeyChanged(req.user.id);
+  clearRefreshCookie(res); // W3: عائلة التحديث في الكوكي تموت مع الإصدار
   res.json({ ok: true, relogin: true, address });
 }));
 
@@ -496,6 +579,7 @@ router.post("/change-password", authRequired, aw(async (req, res) => {
   stmts.deleteRefreshTokensForUser.run(req.user.id); // YJ-11: عائلات التحديث تموت مع الإصدار
   sessionsRevoked(req.user.id); // v4-ع1: فصل مقابس كل الجلسات المُبطلة فورًا
   // إصلاح H-05: إبطال كل الجلسات القديمة فورًا — يتضمن الرمز الحالي نفسه
+  clearRefreshCookie(res); // W3
   res.json({ ok: true, relogin: true });
 }));
 
@@ -751,6 +835,7 @@ router.post("/2fa/verify", authRequired, (req, res) => {
   if (!verifyTotp(row.totp_secret, code)) return res.status(401).json({ error: "invalid 2fa code" });
   stmts.enableTotp.run(row.id);
   stmts.clearRecoveryCodes.run(row.id);
+  clearRefreshCookie(res); // W3: تفعيل 2FA يُبطل الكوكي مع بقية الجلسات
   const codes = generateRecoveryCodes();
   for (const c of codes) stmts.insertRecoveryCode.run(row.id, hashCode(c));
   // تفعيل 2FA يُبطل كل الجلسات الأخرى (ورمز الحالي) — إعادة دخول بـ2FA
@@ -779,6 +864,7 @@ router.post("/2fa/disable", authRequired, aw(async (req, res) => {
   stmts.bumpTokenVersion.run(row.id);
   stmts.deleteSessionsForUser.run(row.id);
   stmts.deleteRefreshTokensForUser.run(row.id); // YJ-11
+  clearRefreshCookie(res); // W3: تعطيل 2FA يمحو كوكي الجلسة أيضًا
   sessionsRevoked(row.id); // v4-ع1
   res.json({ ok: true, relogin: true });
 }));
@@ -806,7 +892,7 @@ router.delete("/key-backup", authRequired, (req, res) => {
 });
 
 module.exports = {
-  router, verifyToken, JWT_SECRET, authRequired, sessionValid, generateTotpCode, verifyTotp, verifyTotpAt, resolveDevice, setOnPublicKeyChanged,
+  router, verifyToken, JWT_SECRET, authRequired, sessionValid, generateTotpCode, verifyTotp, verifyTotpAt, verifyTotpStep, hotp, resolveDevice, setOnPublicKeyChanged,
   setOnSessionsRevoked, sessionsRevoked,
   // G-1: مساعدات مسار جوجل (server/google.js) — نفس دلالات الدخول والجلسات
   createSession, signToken, publicUser, verifySecondFactor, USERNAME_RE,

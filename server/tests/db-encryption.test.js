@@ -57,6 +57,20 @@ test("تشفير: عبث بالبيانات أو المفتاح الخاطئ →
 });
 
 test("توافق: النص القديم بلا بادئة يُعاد كما هو، والمرور المباشر لا يشفر", () => {
+  // W3: العقد هنا هو السلوك غير الصارم — تُمسح العلامة مؤقتًا وتُستعاد
+  // (القراءة ديناميكية من البيئة، فالعملية المشفرة في CI لا تكسر هذا العقد)
+  const hadStrict = "REQUIRE_ENCRYPTED_DB" in process.env;
+  const savedStrict = process.env.REQUIRE_ENCRYPTED_DB;
+  process.env.REQUIRE_ENCRYPTED_DB = "0";
+  try {
+    strictBody();
+  } finally {
+    if (hadStrict) process.env.REQUIRE_ENCRYPTED_DB = savedStrict;
+    else delete process.env.REQUIRE_ENCRYPTED_DB;
+  }
+});
+
+function strictBody() {
   const key = ENC.deriveKey("pass-1234", ENC.newSaltB64());
   assert.equal(ENC.decryptValue(key, "$2a$10$plainlegacy"), "$2a$10$plainlegacy");
   assert.equal(ENC.passthrough.enc("x"), "x");
@@ -64,7 +78,7 @@ test("توافق: النص القديم بلا بادئة يُعاد كما هو
   assert.equal(ENC.passthrough.enabled, false);
   assert.equal(ENC.isEncrypted("enc1:abc"), true);
   assert.equal(ENC.isEncrypted("plain"), false);
-});
+}
 
 /* ============ 2) دورات حياة قاعدة البيانات (عمليات فرعية) ============ */
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "yijeeb-dbenc-test-"));
@@ -83,6 +97,8 @@ function runScenario(file, env = {}) {
     // المرور إلى سيناريوهات تختبر وضع النص الصريح أو رفض الفتح الناقص
     const childEnv = { ...process.env, ...env };
     if (!("YIJEEB_DB_PASSWORD" in env)) delete childEnv.YIJEEB_DB_PASSWORD;
+    // W3: نفس العزل للوضع الصارم — السيناريوهات هنا تعقد عقود التوافق غير الصارم
+    if (!("REQUIRE_ENCRYPTED_DB" in env)) delete childEnv.REQUIRE_ENCRYPTED_DB;
     const out = execFileSync(process.execPath, [file], {
       env: childEnv,
       encoding: "utf8",

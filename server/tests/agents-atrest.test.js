@@ -17,6 +17,9 @@ const crypto = require("crypto");
 
 const enc = require("../db-encryption");
 const { wrapDb } = require("../agents/execution/atrest");
+// W3: عقود هذا الملف تختبر صيغة enc1 التوافقية للوكلاء — الوضع الصارم (المفعّل
+// في وظيفة CI المشفرة) يُمسح هنا حصرًا لأن هذه العقد بالذات تثبت التراجع الرحيم
+process.env.REQUIRE_ENCRYPTED_DB = "0";
 const { AgentStore } = require("../agents/execution/store");
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "yijeeb-atrest-"));

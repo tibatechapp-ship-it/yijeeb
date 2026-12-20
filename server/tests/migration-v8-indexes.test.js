@@ -35,9 +35,10 @@ test.before(() => {
   } catch (e) { db.exec("ROLLBACK"); throw e; }
 });
 
-test("الهجرة v8 طبّقت: user_version = 8 والفهارس الثلاثة موجودة", () => {
+test("الهجرة v8 طبّقت: user_version >= 8 (v9 فهارس الترقيم فوقها) والفهارس الثلاثة موجودة", () => {
   const uv = Number(db.prepare("PRAGMA user_version").get().user_version);
-  assert.equal(uv, 8, "PRAGMA user_version يجب أن يكون 8 بعد الهجرة");
+  // W3: v9 (فهارس ترقيم الرسائل) تُطبق فوق v8 — الحد الأدنى 8 والفهارس تفحص بالاسم
+  assert.ok(uv >= 8, "PRAGMA user_version يجب أن يكون 8 على الأقل بعد الهجرتين، فعليه: " + uv);
   const idx = db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name IN ('idx_cm_user','idx_gk_user','idx_gkv_user')").all().map((r) => r.name);
   assert.deepStrictEqual(idx.sort(), ["idx_cm_user", "idx_gk_user", "idx_gkv_user"]);
 });

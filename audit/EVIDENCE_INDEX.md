@@ -105,3 +105,19 @@
 3. لا منصة نشر حية ⇒ autoDeploy الفعلي وbranch protection وخطط Render — افتراضات موثومة لا حقائق.
 4. لا مقارنة vendor bundles بمصادر موثقة ⇒ reproducible-build NOT_VERIFIED.
 5. أي رقم أداء في هذه الحزمة إما مدة اختبارات محلية أو غائب تمامًا — لا توقعات أداء مقدمة كنتائج.
+
+## أدلة الموجة الثالثة (W3 — 2026-12-21، مراجعة Gemini + الخطوات المتبقية)
+
+| الدليل | ما يثبته | أمر إعادة التشغيل |
+|---|---|---|
+| W3-E1 | الحزمة الكاملة خضراء في الوضعين: 842/842 عاديًا و842/842 مشفرة صارمة (YIJEEB_DB_PASSWORD + REQUIRE_ENCRYPTED_DB=1) + lint صفر | `cd server && npm test` ثم `YIJEEB_DB_PASSWORD=... REQUIRE_ENCRYPTED_DB=1 npm test` و`npm run lint` |
+| W3-E2 | enc4 مربوط بالسياق: تبديل العمود/المستخدم/الجدول يكسر البصمة؛ enc1 توافق؛ التدوير المزدوج بالعلامة الذاتية | `node --test tests/w3-encryption-contexts.test.js` |
+| W3-E3 | منع إعادة استخدام TOTP: نفس الخطوة والأقدم مرفوضان، التالي مقبول، القديم بلا عمود يبدأ التتبع | `node --test tests/w3-totp-reuse.test.js` |
+| W3-E4 | الرفع streaming: العقد نفسه، 0600، لا مؤقتات يتيمة عند الانقطاع، رفع متوازٍ محكوم بالحصة الذرية | `node --test tests/w3-uploads-streaming.test.js` |
+| W3-E5 | الكوكي HttpOnly: خصائص صارمة، تجديد بالكوكي وحده، دوران، المخادعة بلا كوكي، الخروج يبطل خادميًا (me=401) | `node --test tests/w3-cookie-refresh.test.js` |
+| W3-E6 | gk2 AAD: تبديل المحادثة/الإصدار/العضو يكسر البصمة؛ التوافق الخلفي؛ عزل غرض مجموعة/قصة | `node --test tests/w3-groupkey-aad.test.js` |
+| W3-E7 | الهوية عبر الخزنة افتراضيًا: لا كتابة نصية للمسار الافتراضي (شرط قبول P1-6)، ترحيل صامت، عبارة أعلى أولوية | `node --test tests/w3-identity-store.test.js` |
+| W3-E8 | convListV2 تكافؤ دلالي حرفي + فهارس v9 بخطة EXPLAIN فعلية | `node --test tests/w3-convlist-v2.test.js` |
+| W3-E9 | مرآة offsite بالصلاحيات وبلا متغير لا مرآة | `node --test tests/w3-backup-offsite.test.js` |
+| W3-E10 | بوابة TLS: توجيه 308 يحفظ المسار، وكيل موثق يمر مع HSTS، التعطيل الافتراضي سليم | `node --test tests/w3-tls-force.test.js` |
+| W3-E11 | استهلاك v9 وفق ADR-011: السجل والحارس بالانزاح في نفس الـPR | `node --test tests/migration-guard.test.js` |

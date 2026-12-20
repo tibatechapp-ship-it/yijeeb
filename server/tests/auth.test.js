@@ -51,6 +51,9 @@ function b32dec(s) {
   }
   return Buffer.from(out);
 }
+// W3: منع إعادة استخدام TOTP أصبح خادميًا — الاستدعاءات الناجحة المتتابعة
+// تتطلب خطوات صاعدة داخل النافذة ±1: التمكين 0، الدخول +1، وما بعدها برموز
+// استعادة (بركة مستقلة لا تتفاعل مع عدّاد TOTP) — راجع تسلسل الاختبار أدناه
 function totp(secret, offset = 0) {
   const key = b32dec(secret);
   const buf = Buffer.alloc(8);
@@ -148,9 +151,11 @@ test("رمز استرداد يعمل مرة واحدة فقط", async () => {
 });
 
 test("تعطيل 2FA يتطلب كلمة المرور والرمز", async () => {
-  const bad = await api("/api/auth/2fa/disable", { token, body: { password: "wrong", code: totp(secret) } });
-  assert.equal(bad.status, 401);
-  const ok = await api("/api/auth/2fa/disable", { token, body: { password: "secret123", code: totp(secret) } });
+  const bad = await api("/api/auth/2fa/disable", { token, body: { password: "wrong", code: totp(secret, 1) } });
+  assert.equal(bad.status, 401); // كلمة المرور ترفض قبل فحص الرمز — لا استهلاك
+  // W3: التعطيل برمز استعادة — بركة مستقلة عن عدّاد TOTP (الرمز المتسلسل TOTP
+  // التالي خارج النافذة ±1 داخل الـ30 ثانية نفسها بمنع إعادة الاستخدام)
+  const ok = await api("/api/auth/2fa/disable", { token, body: { password: "secret123", code: recovery[1] } });
   assert.equal(ok.status, 200);
   const noCode = await api("/api/auth/login", { body: { username: "alice_2fa", password: "secret123" } });
   assert.equal(noCode.status, 200);

@@ -98,11 +98,59 @@ function backupAll({ dataDir, backupDir, keep = 7, stamp = Date.now() }) {
   // بلا مجلد مرفقات لا يُضاف بند — عقود الاختبارات القائمة على العدد تبقى سليمة
   const up = backupUploads({ dataDir, backupDir, stamp });
   if (up.ok && !up.skipped) { rotateDirs(backupDir, "uploads", keep); results.push(up); }
-  const ok = results.length > 0 && results.every((r) => r.ok);
-  return { ok, at: new Date(stamp).toISOString(), backupDir, uploads: up.skipped ? undefined : { files: up.files, bytes: up.bytes, dest: up.dest }, results };
+  const okAll = results.length > 0 && results.every((r) => r.ok);
+  // W3: المرآة offsite بعد اكتمال الدورة المحلية — متغير بيئة واحد
+  const offsiteEnv = process.env.YIJEEB_BACKUP_OFFSITE_DIR;
+  let offsite;
+  if (offsiteEnv && okAll) {
+    offsite = mirrorOffsite(backupDir, offsiteEnv, stamp);
+    if (!offsite.ok) console.error("[backup] offsite mirror failed:", offsite.error);
+  }
+  return { ok: okAll, at: new Date(stamp).toISOString(), backupDir, offsite, uploads: up.skipped ? undefined : { files: up.files, bytes: up.bytes, dest: up.dest }, results };
 }
 
-module.exports = { backupAll, backupDatabase, DBS };
+// W3 (مراجعة Gemini + OP-003 إكمال): مرآة offsite — النسخ على نفس القرص تحمي من
+// تلف الملف لا من فقدان القرص. YIJEEB_BACKUP_OFFSITE_DIR ينسخ الناتج (قواعد + مجلد
+// المرفقات) إلى وسيط آخر فور اكتمال الدورة، بصلاحيات 0600/0700 نفسها، والفشل
+// يُعلن في النتيجة ولا يُسقط نجاح النسخة المحلية (المحلية أولًا، والمرآة أفضل جهد
+// معلن — التنبيه عليها بند مراقبة).
+function mirrorOffsite(backupDir, offsiteDir, stamp) {
+  try {
+    fs.mkdirSync(offsiteDir, { recursive: true, mode: 0o700 });
+    const suffix = "." + stamp + ".bak";
+    let files = 0;
+    let bytes = 0;
+    for (const name of fs.readdirSync(backupDir)) {
+      const s = path.join(backupDir, name);
+      const isFile = name.endsWith(suffix) && fs.statSync(s).isFile();
+      const isDir = name.startsWith("uploads.") && name.endsWith(".bak") && fs.statSync(s).isDirectory();
+      if (!isFile && !isDir) continue;
+      const d = path.join(offsiteDir, name);
+      if (isFile) {
+        fs.copyFileSync(s, d);
+        try { fs.chmodSync(d, 0o600); } catch { /* بعض الأنظمة */ }
+        files++;
+        bytes += fs.statSync(d).size;
+      } else {
+        fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+        for (const f of fs.readdirSync(s)) {
+          const sf = path.join(s, f);
+          if (!fs.statSync(sf).isFile()) continue;
+          const df = path.join(d, f);
+          fs.copyFileSync(sf, df);
+          try { fs.chmodSync(df, 0o600); } catch { /* بعض الأنظمة */ }
+          files++;
+          bytes += fs.statSync(df).size;
+        }
+      }
+    }
+    return { ok: true, offsiteDir, files, bytes };
+  } catch (e) {
+    return { ok: false, offsiteDir, error: String((e && e.message) || e) };
+  }
+}
+
+module.exports = { backupAll, backupDatabase, DBS, mirrorOffsite };
 
 if (require.main === module) {
   try {
