@@ -22,6 +22,9 @@ try { fs.chmodSync(dbPath, 0o600); } catch { /* بعض الأنظمة */ }
 db.exec("PRAGMA journal_mode = WAL");
 db.exec("PRAGMA synchronous = NORMAL");
 db.exec("PRAGMA foreign_keys = ON");
+// P0 (مراجعة 2026-12-20): مهلة انتظار الأقفال — التزامن مع النسخ الاحتياطي أو الوكلاء
+// كان يرفع SQLITE_BUSY فورًا بدل الانتظار
+db.exec("PRAGMA busy_timeout = 5000");
 // ملفات WAL/SHM تحمل بيانات أيضًا — نفس صلاحية الملف الرئيسي
 for (const suffix of ["-wal", "-shm"]) {
   try { fs.chmodSync(dbPath + suffix, 0o600); } catch { /* قد لا يكون موجودًا */ }
@@ -67,7 +70,8 @@ CREATE TABLE IF NOT EXISTS messages (
   key_version INTEGER DEFAULT 1,
   attachment_id TEXT,
   deleted INTEGER DEFAULT 0,
-  edited_at INTEGER
+  edited_at INTEGER,
+  expires_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_msg_conv_time ON messages(conversation_id, time DESC);
 CREATE TABLE IF NOT EXISTS group_keys (
@@ -247,6 +251,7 @@ try { db.exec("ALTER TABLE devices ADD COLUMN device_pq_key TEXT"); } catch { /*
 // الخادم أعمى: لا يلف مفتاحًا، فقط يطلب التدوير فيمحو العملاء المتعاقبون العلم.
 try { db.exec("ALTER TABLE conversations ADD COLUMN key_rotation_pending INTEGER NOT NULL DEFAULT 0"); }
 catch (e) { /* موجود */ }
+
 
 // ===== التقنية 2: عمود العنوان المشتق من المفتاح العام (YJ-XXXX-XXXX-XXXX) =====
 const { deriveAddress, normalizeAddress } = require("./address");
@@ -471,6 +476,15 @@ function runMigrations() {
 }
 runMigrations();
 
+// P0 (مراجعة 2026-12-20): فصل زمن انتهاء الزوالية عن الطابع المضبب — كان الانتهاء يحسب
+// time + ttl فتبقى رسالة زوالية بدقيقة حية أيامًا مضببة أو تختفي فورًا عند الوصول.
+// expires_at يُملأ وقت الحفظ بزمن استلام الخادم + ttl (الخادم يعرف لحظة الاستلام
+// بالضرورة ولا يكشف شيئًا جديدًا)، والصفوف القديمة تُملأ بالصيغة القديمة كأفضل تقدير.
+// توحيد كل ALTERs التاريخية تحت مصفوفة مرقمة عمل مؤجل — لا يمس حجوزات ADR-011 (v8–v10).
+try { db.exec("ALTER TABLE messages ADD COLUMN expires_at INTEGER"); }
+catch (e) { /* موجود */ }
+db.prepare("UPDATE messages SET expires_at = time + ephemeral_ttl * 1000 WHERE ephemeral_ttl > 0 AND expires_at IS NULL").run();
+
 // ===== التشفير أثناء السكون (تقنية 1 — encryption-at-rest) =====
 // YIJEEB_DB_PASSWORD → PBKDF2-SHA256 600k → AES-256-GCM على كل الأعمدة الحساسة.
 // علامة enc_marker في db_meta تُفك عند كل فتح للتأكد من كلمة المرور —
@@ -514,8 +528,8 @@ if (encMarker) {
 // ===== استعلامات جاهزة =====
 const stmts = {
   insertMessage: db.prepare(
-    `INSERT INTO messages (conversation_id, sender_id, type, ciphertext, iv, ephemeral_ttl, time, key_version, attachment_id, local_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO messages (conversation_id, sender_id, type, ciphertext, iv, ephemeral_ttl, time, key_version, attachment_id, local_id, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ),
   // F4-ت5: بحث dedupe بمعرف العميل — (المرسل، local_id) فريد
   findMessageByLocal: db.prepare(
@@ -538,7 +552,7 @@ const stmts = {
             deleted, edited_at
      FROM messages m
      WHERE conversation_id = ?
-       AND (m.ephemeral_ttl = 0 OR (m.time + m.ephemeral_ttl * 1000) > ?)
+       AND (m.ephemeral_ttl = 0 OR m.expires_at > ?)
      -- درس المراجعة 2026-12-16: time مضبّب (±5 أيام) — ترتيبه يبعثر الرسائل ويُفوّت صفحات؛
      -- المؤشر id فالترتيب id حصرًا ليتطابق مع historyBefore/historyAfter
      ORDER BY id DESC LIMIT ?`
@@ -552,7 +566,7 @@ const stmts = {
      FROM messages m
      WHERE conversation_id = ?
        AND id < ?
-       AND (m.ephemeral_ttl = 0 OR (m.time + m.ephemeral_ttl * 1000) > ?)
+       AND (m.ephemeral_ttl = 0 OR m.expires_at > ?)
      -- ترتيب المؤشر نفسه — بلا طابع مضبّب
      ORDER BY id DESC LIMIT ?`
   ),
@@ -565,7 +579,7 @@ const stmts = {
      FROM messages m
      WHERE conversation_id = ?
        AND id > ?
-       AND (m.ephemeral_ttl = 0 OR (m.time + m.ephemeral_ttl * 1000) > ?)
+       AND (m.ephemeral_ttl = 0 OR m.expires_at > ?)
      ORDER BY id ASC LIMIT ?`
   ),
   lastMsgId: db.prepare(`SELECT MAX(id) AS m FROM messages WHERE conversation_id = ?`),
@@ -613,6 +627,8 @@ const stmts = {
   // المرحلة 3 (تقييم) — إدارة المجموعات: أدوار + مغادرة + تنظيف آخر عضو
   setMemberRole: db.prepare(`UPDATE conversation_members SET role = ? WHERE conversation_id = ? AND user_id = ?`),
   firstAdminOrMember: db.prepare(`SELECT user_id FROM conversation_members WHERE conversation_id = ? AND user_id != ? ORDER BY (role = 'admin') DESC, joined_at ASC LIMIT 1`),
+  // P0: نقل الملكية الذري عند المغادرة — owner_id كان يبقى على المالك المغادر
+  updateConvOwner: db.prepare(`UPDATE conversations SET owner_id = ? WHERE id = ?`),
   deleteConv: db.prepare(`DELETE FROM conversations WHERE id = ?`),
   countMembers: db.prepare(`SELECT COUNT(*) c FROM conversation_members WHERE conversation_id = ?`),
   convAttachmentIds: db.prepare(`SELECT id FROM attachments WHERE conversation_id = ?`),
@@ -940,6 +956,14 @@ const _findUserByUsername = stmts.findUserByUsername;
 stmts.findUserByUsername = { get: (u) => encRow(_findUserByUsername.get(u), ["password_hash", "totp_secret"]) };
 const _findTotpById = stmts.findTotpById;
 stmts.findTotpById = { get: (id) => encRow(_findTotpById.get(id), ["password_hash", "totp_secret"]) };
+// P0 (مراجعة 2026-12-20): استعلاما حذف الحساب يقرآن password_hash — بلا الغلاف يستلم
+// bcrypt.compare نص "enc1:..." فيفشل DELETE /api/account دائمًا عند تفعيل YIJEEB_DB_PASSWORD،
+// وanonymizeUser كان يكتب تجزئة صريحة في عمود مشفر. لم يظهر الفشل في الاختبارات لأنها
+// تعمل بوضع passthrough — الاختبار الجديد يجري بالوضع المشفر فعليًا.
+const _findUserCredentialsById = stmts.findUserCredentialsById;
+stmts.findUserCredentialsById = { get: (id) => encRow(_findUserCredentialsById.get(id), ["password_hash"]) };
+const _anonymizeUser = stmts.anonymizeUser;
+stmts.anonymizeUser = { run: (anon, hash, id) => _anonymizeUser.run(anon, atRest.enc(hash), id) };
 const _insertStory = stmts.insertStory;
 stmts.insertStory = { run: (uid, ct, iv, ...rest) => _insertStory.run(uid, atRest.enc(ct), atRest.enc(iv), ...rest) };
 const _insertStoryKey = stmts.insertStoryKey;
@@ -989,8 +1013,10 @@ function ensureRoutingToken(conversationId, userId) {
 }
 
 function saveMessage({ conversationId, userId, type, ciphertext, iv, ephemeralTtl, time, keyVersion, attachmentId, localId }) {
+  // P0: انتهاء الزوالية من زمن استلام الخادم لا من الطابع المضبب — بدقيقة تموت خلال دقيقة
+  const expiresAt = (ephemeralTtl || 0) > 0 ? Date.now() + (ephemeralTtl || 0) * 1000 : null;
   const info = stmts.insertMessage.run(
-    conversationId, userId, type || "text", ciphertext, iv, ephemeralTtl || 0, time, keyVersion || 1, attachmentId || null, localId || null
+    conversationId, userId, type || "text", ciphertext, iv, ephemeralTtl || 0, time, keyVersion || 1, attachmentId || null, localId || null, expiresAt
   );
   return {
     id: info.lastInsertRowid, conversationId, senderId: userId,

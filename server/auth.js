@@ -98,7 +98,9 @@ function hotp(secret, counter) {
 }
 function verifyTotp(secret, code, window = 1) {
   const c = Math.floor(Date.now() / 30000);
-  const given = String(code || "").replace(/\s/g, "").padEnd(6, "0");
+  // P0 (مراجعة 2026-12-20): رفض أي مدخل ليس 6 أرقام بالضبط — padEnd كان يحوّل "123" إلى "123000"
+  const given = String(code || "").replace(/\s/g, "");
+  if (!/^\d{6}$/.test(given)) return false;
   const gb = Buffer.from(given);
   for (let i = -window; i <= window; i++) {
     const eb = Buffer.from(hotp(secret, c + i));

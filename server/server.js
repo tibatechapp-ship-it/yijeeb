@@ -226,10 +226,21 @@ app.get("/api/attachments/:id", authRequired, aw(async (req, res) => {
     await new Promise((resolve, reject) => {
       // القراءة من مقبض الملف المفتوح — autoClose:false والإغلاق في finally حصريًا
       const stream = fs.createReadStream("", { fd: fh.fd, autoClose: false });
-      stream.on("error", reject);
-      res.on("error", reject);
+      let settled = false;
+      const done = (err) => {
+        if (settled) return;
+        settled = true;
+        stream.destroy();
+        if (err) reject(err);
+        else resolve();
+      };
+      stream.on("error", done);
+      res.on("error", done);
+      res.on("finish", () => done());
+      // P0 (مراجعة 2026-12-20): قطع العميل منتصف التنزيل يصدر close بلا finish —
+      // كان الوعد يعلق فلا يبلغ finally الإغلاق فيتسرب واصف الملف
+      res.on("close", () => done());
       stream.pipe(res);
-      res.on("finish", resolve);
     });
   } finally {
     await fh.close().catch(() => {});
@@ -447,13 +458,14 @@ app.post("/api/conversations/:id/group-key/bulk", authRequired, (req, res) => {
 
   db.exec("BEGIN");
   let updated = 0;
+  const covered = new Set();
   try {
     for (const e of entries) {
       if (!memberIds.has(e.userId)) continue;
       if (typeof e.wrapped_key !== "string" || typeof e.iv !== "string") continue;
       stmts.upsertGroupKey.run(req.params.id, e.userId, req.user.id, e.wrapped_key, e.iv, req.user.public_key, version, now);
       // الجولة البحثية: أول لف ناجح بعد تغيّر العضوية يمحو علم التدوير المضمون
-      stmts.setKeyRotationPending.run(0, req.params.id);
+      covered.add(e.userId);
       // درس المراجعة 2026-12-16 (مفاتيح المجموعات): الإصدار append-only — لقطة ملفوف
       // المغلِّف وقت اللف تبقى حية حتى بعد التدويرات اللاحقة (لا upsert يطمسها)
       stmts.insertKeyVersion.run(req.params.id, e.userId, req.user.id, e.wrapped_key, e.iv, req.user.public_key, version, now);
@@ -466,15 +478,19 @@ app.post("/api/conversations/:id/group-key/bulk", authRequired, (req, res) => {
     // كما كانت، والعميل يعيد التجميع بجولة for-member.
     if (!updated) { db.exec("ROLLBACK"); return res.status(400).json({ error: "no valid entries" }); }
     stmts.setKeyVersion.run(version, req.params.id);
+    // P1 (مراجعة 2026-12-20): العلم لا يُمسح إلا بتغطية كامل الأعضاء الحاليين —
+    // كان أول لف صالح يمسحه فيبقى غير المغطى على إصدار قديم بلا إجبار للتدوير
+    stmts.setKeyRotationPending.run(covered.size === memberIds.size ? 0 : 1, req.params.id);
     db.exec("COMMIT");
   } catch (e) {
     db.exec("ROLLBACK");
     return res.status(500).json({ error: "transaction failed" });
   }
 
+  const missingMembers = [...memberIds].filter((id) => !covered.has(id));
   io.to("conv:" + req.params.id).emit("group-key:updated", { by: req.user.id, key_version: version });
   // إصلاح L-11: العدّاد يعرض المحدّث فعلًا لا طول القائمة المرسلة
-  res.json({ ok: true, updated, key_version: version });
+  res.json({ ok: true, updated, key_version: version, complete: missingMembers.length === 0, missingMembers });
 });
 
 app.get("/api/conversations/:id/group-key", authRequired, (req, res) => {
@@ -562,25 +578,40 @@ app.post("/api/conversations/:id/leave", authRequired, (req, res) => {
   if (!role) return res.status(404).json({ error: "not a member" });
   const conv = stmts.convById.get(cid);
   if (!conv || conv.type === "dm") return res.status(400).json({ error: "cannot leave dm" });
-  if (stmts.countMembers.get(cid).c - 1 === 0) {
-    // آخر عضو: الملفات تُحذف من القرص قبل أن يمسح CASCADE صفوفها
-    const ids = stmts.convAttachmentIds.all(cid).map((a) => a.id);
-    stmts.deleteConv.run(cid);
-    // المحادثة ميتة — كل المقابس تخرج من غرفتها فورًا (لا أحداث لأجسام محذوفة)
-    const deadSids = io.sockets.adapter.rooms.get("conv:" + cid);
-    if (deadSids) for (const sid of deadSids) { const s = io.sockets.sockets.get(sid); if (s) s.leave("conv:" + cid); }
-    for (const id of ids) fs.promises.unlink(path.join(UPLOAD_DIR, id + ".bin")).catch(() => {});
-    return res.json({ ok: true, deleted: true });
+  // P0 (مراجعة 2026-12-20): المغادرة معاملة واحدة — كانت الخطوات متفرقة ففشل منتصفها
+  // يترك حالة جزئية، ونقل الملكية كان يحدّث الأدوار دون conversations.owner_id
+  db.exec("BEGIN");
+  try {
+    if (stmts.countMembers.get(cid).c - 1 === 0) {
+      // آخر عضو: الملفات تُحذف من القرص بعد الالتزام — CASCADE يمسح صفوفها مع المحادثة
+      const ids = stmts.convAttachmentIds.all(cid).map((a) => a.id);
+      stmts.deleteConv.run(cid);
+      db.exec("COMMIT");
+      // المحادثة ميتة — كل المقابس تخرج من غرفتها فورًا (لا أحداث لأجسام محذوفة)
+      const deadSids = io.sockets.adapter.rooms.get("conv:" + cid);
+      if (deadSids) for (const sid of deadSids) { const s = io.sockets.sockets.get(sid); if (s) s.leave("conv:" + cid); }
+      for (const id of ids) fs.promises.unlink(path.join(UPLOAD_DIR, id + ".bin")).catch(() => {});
+      return res.json({ ok: true, deleted: true });
+    }
+    if (role.role === "owner") {
+      const heir = stmts.firstAdminOrMember.get(cid, req.user.id);
+      if (heir) {
+        stmts.setMemberRole.run("owner", cid, heir.user_id);
+        stmts.updateConvOwner.run(heir.user_id, cid);
+      } else {
+        stmts.updateConvOwner.run(null, cid);
+      }
+    }
+    stmts.removeMember.run(cid, req.user.id);
+    stmts.deleteGroupKeyForUser.run(cid, req.user.id);
+    stmts.deleteKeyVersionsForUser.run(cid, req.user.id); // تقليل الاحتفاظ
+    // الجولة البحثية (MLS/Sender-Keys): المغادر يعرف المفتاح الحالي — التدوير مضمون عند الفتح
+    stmts.setKeyRotationPending.run(1, cid);
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    return res.status(500).json({ error: "leave failed" });
   }
-  if (role.role === "owner") {
-    const heir = stmts.firstAdminOrMember.get(cid, req.user.id);
-    if (heir) stmts.setMemberRole.run("owner", cid, heir.user_id);
-  }
-  stmts.removeMember.run(cid, req.user.id);
-  stmts.deleteGroupKeyForUser.run(cid, req.user.id);
-  stmts.deleteKeyVersionsForUser.run(cid, req.user.id); // تقليل الاحتفاظ
-  // الجولة البحثية (MLS/Sender-Keys): المغادر يعرف المفتاح الحالي — التدوير مضمون عند الفتح
-  stmts.setKeyRotationPending.run(1, cid);
   // درس المراجعة 2026-12-16: المغادر يخرج من الغرفة فورًا قبل البث لبقية الأعضاء
   leaveConvRooms(req.user.id, cid);
   emitToUser(req.user.id, "member:removed", { conversationId: cid, userId: req.user.id });
@@ -602,8 +633,12 @@ setOnPublicKeyChanged((userId) => {
 // بلا خيارَيْن = كل مقابس المستخدم (تغيير كلمة المرور/رفع الإصدار/حذف الحساب).
 setOnSessionsRevoked((userId, { jti, deviceId } = {}) => {
   try {
-    for (const [, s] of io.sockets.sockets) {
-      if (!s.user || s.user.id !== userId) continue;
+    // P1 (مراجعة 2026-12-20): توجيه عبر غرفة user:<id> بدل مسح كل مقابس النظام في كل إبطال
+    const sids = io.sockets.adapter.rooms.get("user:" + userId);
+    if (!sids) return;
+    for (const sid of [...sids]) {
+      const s = io.sockets.sockets.get(sid);
+      if (!s) continue;
       if (jti && s.data.jti !== jti) continue;
       if (deviceId && s.data.deviceId !== deviceId) continue;
       s.disconnect(true);
@@ -758,7 +793,8 @@ app.delete("/api/account", authRequired, aw(async (req, res) => {
     if (!ok) return res.status(403).json({ error: "wrong credentials" });
   }
   const anon = "deleted_" + crypto.randomBytes(8).toString("hex");
-  const deadHash = bcrypt.hashSync(crypto.randomBytes(24).toString("base64"), 10);
+  // P0: hashSync كان يجمد حلقة الأحداث عند حذف كل حساب — hash غير متزامن
+  const deadHash = await bcrypt.hash(crypto.randomBytes(24).toString("base64"), 10);
   db.exec("BEGIN");
   try {
     stmts.anonymizeUser.run(anon, deadHash, u.id);
@@ -782,6 +818,11 @@ app.delete("/api/account", authRequired, aw(async (req, res) => {
   } catch (e) {
     db.exec("ROLLBACK");
     return res.status(500).json({ error: "account deletion failed" });
+  }
+  // P0 (مراجعة 2026-12-20): حق المحو (PDPL) — بيانات المستخدم في agents.db كانت تبقى
+  // بعد حذف الحساب (ذاكرة/معرفة/تذكيرات/موافقات/أرشيف/مستندات/صادرات وملفاتها)
+  if (agentsRuntime && typeof agentsRuntime.purgeUser === "function") {
+    try { agentsRuntime.purgeUser(u.id); } catch (e) { console.error("[account-delete-agents]", e.message); }
   }
   metrics.inc("account_deleted");
   sessionsRevoked(u.id); // v4-ع1: لا مقبس حي بعد حذف الحساب
@@ -1313,8 +1354,9 @@ io.on("connection", (socket) => {
     // F4-ت5: إشعار وصول مؤكد للمرسل — يُنظّف الصندوق الصادر عميليًا
     if (cleanLocalId) socket.emit("message:ack", { localId: cleanLocalId, id: saved.id, conversationId });
 
-    if (saved.ephemeral_ttl > 0) {
-      // جولة 2026-12 (RV-ع13): unref — المؤقت تسريع لا سلطة؛ الكنس الدوري sweepOnce هو المرجع
+    // P1 (مراجعة 2026-12-20): مؤقت في الذاكرة للزوالية القصيرة فقط (≤ 60 ثانية) لتجربة
+    // لحظية — ما زاد يتولاه الكنس الدوري sweepOnce عبر expires_at دون مؤقتات لأيام في RAM
+    if (saved.ephemeral_ttl > 0 && saved.ephemeral_ttl <= 60) {
       setTimeout(() => {
         stmts.deleteMessage.run(saved.id);
         purgeOrphanAttachments([saved.attachmentId]); // TYB-10: مرفق الزوالية لا يبقى يتيمًا
@@ -1500,13 +1542,13 @@ function purgeOrphanAttachments(attachmentIds) {
 
 // المرحلة 2 (تقييم): دورة الكنس قابلة للضبط + كنس إقلاع فوري يلتقط ما انتهى أو
 // ما صار يتيمًا أثناء التوقف (كان أول كنس ينتظر 10 دقائق بعد الإقلاع)
-const SWEEP_MS = Math.max(500, Number(process.env.SWEEP_MS || 10 * 60 * 1000));
+const SWEEP_MS = Math.max(500, Number(process.env.SWEEP_MS || 60 * 1000)); // P1: دورة دقيقة — الزوالية فوق 60 ثانية تعتمد عليها
 const ORPHAN_GRACE_MS = Math.max(0, Number(process.env.ORPHAN_GRACE_MS || 24 * 3600 * 1000));
 function sweepOnce() {
   try {
     const now = Date.now();
-    const expired = db.prepare("SELECT attachment_id FROM messages WHERE ephemeral_ttl > 0 AND time + ephemeral_ttl * 1000 <= ?").all(now);
-    db.prepare("DELETE FROM messages WHERE ephemeral_ttl > 0 AND time + ephemeral_ttl * 1000 <= ?").run(now);
+    const expired = db.prepare("SELECT attachment_id FROM messages WHERE ephemeral_ttl > 0 AND expires_at <= ?").all(now);
+    db.prepare("DELETE FROM messages WHERE ephemeral_ttl > 0 AND expires_at <= ?").run(now);
     db.prepare("DELETE FROM stories WHERE expires_at <= ?").run(now);
     // TYB-10 التوسعة: مرفقات لم تشير إليها أي رسالة أبدًا (انقطع الحفظ بعد الرفع)
     // تُكنس بعد مهلة — الفهرس الجزئي idx_msg_eph يجعل مسح الزوالية رخيصًا
@@ -1536,10 +1578,14 @@ function gracefulShutdown(sig) {
 process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
 process.on("SIGINT", () => gracefulShutdown("SIGINT"));
 
-// جولة 2026-12 (RV-ع1 خلفية أمان): شبكة أمان أخيرة — خطأ غير ملتقط يُسجّل بنيويًا
-// ولا يُسقط العملية. الخط الأول هو تحقق الحمولات أعلاه؛ هذه الشبكة لكل ما لم يُتوقع بعد.
+// P1 (مراجعة 2026-12-20): خطأ غير ملتقط يُسجّل بنيويًا ثم خروج رشيق — استمرار العملية
+// بعد استثناء يترك معاملات SQLite وخرائط الذاكرة بحالة متناقضة؛ docker-compose مضبوط
+// بـrestart: unless-stopped فيعيد تشغيل العملية نظيفة. الخط الأول تحقق الحمولات أعلاه.
 process.on("uncaughtException", (err) => {
-  console.error(JSON.stringify({ t: new Date().toISOString(), lvl: "uncaught", err: String((err && err.stack) || err).slice(0, 2000) }));
+  console.error(JSON.stringify({ t: new Date().toISOString(), lvl: "fatal", err: String((err && err.stack) || err).slice(0, 2000) }));
+  if (agentsRuntime) { try { agentsRuntime.stop(); } catch { /* أُغلق سابقًا */ } }
+  server.close(() => process.exit(1));
+  setTimeout(() => process.exit(1), 5000).unref();
 });
 process.on("unhandledRejection", (err) => {
   console.error(JSON.stringify({ t: new Date().toISOString(), lvl: "unhandledRejection", err: String((err && err.stack) || err).slice(0, 2000) }));

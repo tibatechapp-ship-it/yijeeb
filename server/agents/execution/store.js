@@ -97,6 +97,7 @@ class AgentStore {
     try { fs.chmodSync(path.join(dataDir, "agents.db"), 0o600); } catch { /* بعض الأنظمة */ }
     this.db.exec("PRAGMA journal_mode = WAL");
     this.db.exec("PRAGMA synchronous = NORMAL");
+    this.db.exec("PRAGMA busy_timeout = 5000"); // P0: نفس مهلة yijeeb.db — الوكلاء يقرؤون بالتوازي مع الخدمة
     this.db.exec(SCHEMA);
     for (const suffix of ["-wal", "-shm"]) {
       try { fs.chmodSync(path.join(dataDir, "agents.db" + suffix), 0o600); } catch { /* قد لا يكون موجودًا */ }
@@ -118,6 +119,43 @@ class AgentStore {
       this.fileKey = key; // ملفات الصادرات والمستندات تُشفَّر بالمفتاح نفسه
       console.log("[agents] تشفير agents.db والملفات أثناء السكون مُفعّل");
     }
+  }
+
+  // P0 (مراجعة 2026-12-20): حق المحو عند حذف الحساب — كانت سجلات المستخدم تبقى في
+  // agents.db بعد DELETE /api/account (فجوة PDPL). ledger_events سلسلة تجزئة
+  // append-only فلا تُحذف صفوفها حتى لا تنكسر السلسلة.
+  purgeUser(userId) {
+    const uid = String(userId);
+    const unlinkInside = (filePath, baseDir) => {
+      if (typeof filePath !== "string" || !filePath) return;
+      const root = path.resolve(baseDir) + path.sep;
+      const resolved = path.resolve(filePath);
+      if (resolved.startsWith(root)) fs.promises.unlink(resolved).catch(() => {});
+    };
+    const docs = this.db.prepare("SELECT path FROM docs WHERE owner_id = ?").all(uid);
+    const exps = this.db.prepare("SELECT path FROM exports WHERE owner_id = ?").all(uid);
+    this.db.exec("BEGIN");
+    try {
+      this.db.prepare("DELETE FROM kb WHERE owner_id = ?").run(uid);
+      this.db.prepare("DELETE FROM memories WHERE owner_id = ?").run(uid);
+      this.db.prepare("DELETE FROM reminders WHERE user_id = ?").run(uid);
+      this.db.prepare("DELETE FROM notifications WHERE to_user_id = ?").run(uid);
+      this.db.prepare("UPDATE notifications SET sender_id = '' WHERE sender_id = ?").run(uid);
+      this.db.prepare("DELETE FROM approvals WHERE user_id = ?").run(uid);
+      this.db.prepare("DELETE FROM archives WHERE owner_id = ?").run(uid);
+      this.db.prepare("DELETE FROM docs WHERE owner_id = ?").run(uid);
+      this.db.prepare("DELETE FROM exports WHERE owner_id = ?").run(uid);
+      this.db.prepare("DELETE FROM drafts WHERE owner_id = ?").run(uid);
+      this.db.prepare("DELETE FROM tasks WHERE owner_id = ?").run(uid);
+      this.db.prepare("DELETE FROM schedules WHERE owner_id = ?").run(uid);
+      this.db.exec("COMMIT");
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+    for (const d of docs) unlinkInside(d.path, this.docsDir);
+    for (const x of exps) unlinkInside(x.path, this.exportDir);
+    return { docsRemoved: docs.length, exportsRemoved: exps.length };
   }
 
   close() { try { this.db.close(); } catch { /* أُغلق سابقًا */ } }

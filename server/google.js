@@ -36,7 +36,8 @@ const ID_TOKEN_MAX_CHARS = 4096;
 let jwksCache = { keys: null, at: 0 };
 async function fetchJwksDefault() {
   if (jwksCache.keys && Date.now() - jwksCache.at < JWKS_TTL_MS) return jwksCache.keys;
-  const res = await fetch(GOOGLE_JWKS_URL);
+  // P0 (مراجعة 2026-12-20): مهلة 8 ثوانٍ — جلب بلا مهلة كان يعلق مسار الدخول عند تعطل الشبكة
+  const res = await fetch(GOOGLE_JWKS_URL, { signal: AbortSignal.timeout(8000) });
   if (!res.ok) throw new Error("jwks_fetch_failed");
   const data = await res.json();
   if (!Array.isArray(data.keys) || !data.keys.length) throw new Error("jwks_bad_shape");
