@@ -152,6 +152,10 @@ function totp(secret) {
     // الجهاز الثاني يفقد هوية الحساب المحلية ثم يدخل من جديد — هذه المرة بالنقل المشفّر
     // (مفتاح الجهاز نفسه يبقى، فالتغليفة الموجهة لمفتاحه العام تُفك عنده فعلاً)
     await pageB.evaluate(() => sessionStorage.removeItem("yijeeb_token"));
+    // W3 (FE-002): رمز التحديث الآن في كوكي HttpOnly — إزالة الرمز وحدها كانت
+    // تُحيي الجلسة صامتًا عبر الكوكي عند الإقلاع فلا تظهر شاشة الدخول أصلًا.
+    // الاختبار هنا يعقد عقد «هوية محلية مفقودة ⇒ دخول جديد»، فالكوكي يُمسح معه.
+    await pageB.context().clearCookies();
     await pageB.evaluate(() => new Promise((res, rej) => {
       const req = indexedDB.open("yijeeb", 1);
       req.onupgradeneeded = () => req.result.createObjectStore("kv");

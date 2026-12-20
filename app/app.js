@@ -275,7 +275,9 @@ async function api(path, opts = {}) {
     return { r, data };
   };
   let out = await call();
-  if (out.r.status === 401 && out.data && out.data.code === "token_expired" && state.refresh) {
+  // W3 (FE-002): التعافي الذاتي يعمل بالرمز في الذاكرة أو بالكوكي HttpOnly —
+  // بعد إعادة التحميل state.refresh فارغ والكوكي يحمل الجلسة (النطاق الحقيقي)
+  if (out.r.status === 401 && out.data && out.data.code === "token_expired" && (state.refresh || appScope !== "decoy")) {
     const renewed = await refreshAccessToken();
     if (renewed === "ok") out = await call();
     else if (renewed === "dead") {

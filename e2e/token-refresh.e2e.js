@@ -35,7 +35,9 @@ async function waitHealth() {
 // W3 (FE-002): رمز التحديث الحقيقي في كوكي HttpOnly — يُقرأ عبر Playwright (CDP)
 // لا عبر سكربت الصفحة، وهذا بذاته هو التأكيد الأمني: الصفحة عاجزة عن قراءته
 async function refreshCookieOf(page) {
-  const cookies = await page.context().cookies(BASE);
+  // بلا مرشح URL — فلترة Playwright تطابق المسار، وكوكي الجلسة بمسار
+  // /api/auth لا يظهر عند طلب أصل الجذر، والخصائص تُفحص على العنصر نفسه
+  const cookies = await page.context().cookies();
   return cookies.find((c) => c.name === "yijeeb_r") || null;
 }
 
@@ -81,8 +83,12 @@ async function register(page, uname) {
   await waitHealth();
 
   const browser = await chromium.launch({ headless: true });
-  const page = await browser.newPage();
-  const pageB = await browser.newPage();
+  // W3 (FE-002): سياق مستقل لكل صفحة — عازلان حقيقيان (كوكي + تخزين لكل سياق).
+  // كان السياق المشترك يعني أن التجديد الصامت بالكوكي في pageB استهلك رمز A
+  // المدوّر خارج السماحية فقتل عائلته — سلوك حقيقي لعائلة مشتركة، والعقد هنا
+  // يقيس سلوك جهازين مستقلين لا جهازًا واحدًا بتبويبين.
+  const page = await (await browser.newContext()).newPage();
+  const pageB = await (await browser.newContext()).newPage();
   try {
     /* (أ) إصدار الزوج عند التسجيل */
     const uname = "rf" + Date.now().toString(36);
