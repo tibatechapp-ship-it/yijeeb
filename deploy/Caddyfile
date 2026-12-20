@@ -1,0 +1,12 @@
+# P0-11 (OP-005) — TLS إلزامي في المسار الذاتي: Caddy يصدر شهادة تلقائيًا (ACME)
+# ويوكّل إلى الخادم داخل شبكة compose — المنفذ 3000 لا يُنشر للإنترنت عند استخدام
+# هذا الـprofile (أزل ports من خدمة yijeeb إن أردت العزل الكامل).
+{$YIJEEB_DOMAIN} {
+	reverse_proxy yijeeb:3000
+	header {
+		# HSTS — الخادم نفسه يضيفها أيضًا مع YIJEEB_FORCE_TLS=1 (W3)
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		-Server
+	}
+	# WebSocket: Caddy يمرر الترقية تلقائيًا لمسار reverse_proxy
+}

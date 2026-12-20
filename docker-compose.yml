@@ -25,6 +25,13 @@ services:
       TRUST_PROXY: "${TRUST_PROXY:-0}"
       # KWAEN-4 (OP-003): نسخ احتياطي مجدول افتراضيًا — كان المسار الذاتي يعمل بلا أي نسخ
       BACKUP_DIR: "/data/backups"
+      # W3 (OP-003): مرآة offsite — صِل وسيطًا ثانيًا وفعّله (مثال: قرص خارجي مسوّى)
+      # YIJEEB_BACKUP_OFFSITE_DIR: "/data-offsite"
+      # W4 (P1-11): إيجار النسخة الواحدة — نسخة ثانية على نفس القاعدة تُرفض برسالة واضحة
+      YIJEEB_INSTANCE_LEASE: "1"
+      # W4 (P0-9): رفض إقلاع بلا قرص مثبت — فعّله بعد وضع العلامة مرة واحدة:
+      #   docker compose exec yijeeb touch /data/.yijeeb-persistent-disk
+      # YIJEEB_REQUIRE_PERSISTENT_DISK: "1"
       # KWAEN-4 (AG-008): مفتاح ارتكاز سجل الوكلاء خارج القاعدة — يُولّده entrypoint
       # ويحفظه في /data إذا غاب؛ القيم اليدوية من .env تمرر فوقه
       #   JWT_SECRET: "ضع-سرًا-عشوائيًا-طويلًا-هنا"
@@ -65,5 +72,32 @@ services:
       - "3478:3478/tcp"
       - "49160-49200:49160-49200/udp"
 
+  # ===== P0-11 (OP-005): TLS إلزامي في المسار الذاتي — profile اختياري =====
+  # docker compose --profile tls up — Caddy يصدر شهادة تلقائيًا للنطاق ويوكّل إلى yijeeb:3000
+  # داخليًا. بدون الـprofile يبقى السلوك القديم (منفذ 3000 مباشر). فعّل YIJEEB_FORCE_TLS=1
+  # في .env ليضيف الخادم توجيه 308 + HSTS خلف هذا الوكيل.
+  caddy:
+    image: caddy:2-alpine
+    container_name: yijeeb-caddy
+    restart: unless-stopped
+    profiles: ["tls"]
+    # ملاحظة: بلا cap_drop هنا — Caddy يربط 80/443 ويحتاج CAP_NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    depends_on:
+      - yijeeb
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      YIJEEB_DOMAIN: "${YIJEEB_DOMAIN:?YIJEEB_DOMAIN مطلوب مع profile tls — مثل chat.example.com}"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
 volumes:
   yijeeb-data:
+  caddy-data:
+  caddy-config:
