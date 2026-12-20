@@ -591,6 +591,10 @@ async function ensureRatchetThreads(conv) {
 }
 
 async function sealRatchet(conv, obj) {
+  // W4-م1 (tab-lock): تقدّم الرتشة عند الإرسال حصري لكل محادثة عبر تبويبات
+  // المتصفح — فتح يجيب في تبويبين كان يمكن أن يتسابق على حفظ حالة السلسلة
+  // وسجل المرسل. الوحدة دفاعية بحتة: غيابها = السلوك القديم حرفيًا.
+  const sealCritical = async () => {
   const st = await YijRatchet.loadState(conv.id, myThreadId());
   if (!st || !YijRatchet.canSend(st)) return null;
   // obj هنا حاوية الحشو كسلسلة جاهزة — تُشفّر كما هي (بلا تغليف JSON إضافي)
@@ -634,6 +638,11 @@ async function sealRatchet(conv, obj) {
   } catch { /* fanout تحسين — فشله لا يمنع الإرسال (المسار القديم يكفي) */ }
   const container = JSON.stringify(containerObj);
   return { ciphertext: YijCrypto.b64(new TextEncoder().encode(container)), iv: wire.iv };
+  };
+  if (typeof YijTabLock !== "undefined" && typeof YijTabLock.withConversationLock === "function") {
+    return await YijTabLock.withConversationLock(String(conv.id), sealCritical);
+  }
+  return await sealCritical();
 }
 
 // F5-ت9-ب: أهداف التغليف — أجهزة الطرف الآخر (DM) + بقية أجهزتي (يفتح صدى رسايلي
@@ -710,6 +719,9 @@ async function openRatchet(m, wire, x3dhHeader) {
   if (!conv || conv.type !== "dm" || !state.myKeys || typeof YijRatchet === "undefined") return null;
   if (m.conversationId != null && String(m.conversationId) !== String(conv.id)) return null;
   try {
+    // W4-م1 (tab-lock): القسم الحرج للاستقبال (فك/تأسيس X3DH/حفظ الحالة/سجل الاستلام)
+    // حصري لكل محادثة عبر التبويبات — نفس القفل المستخدم للإرسال فيتعارضان أمانًا.
+    const openCritical = async () => {
     // إعادة تشغيل (تاريخ/تحديث): مفتاح مستلم سابقًا موجود في السجل → فك مباشر بلا مساس بالسلاسل
     const hit = (await recvLogGet(conv.id)).find((e) => e.t === wire.t && e.n === wire.rh.n && e.dh === wire.rh.dh);
     if (hit) {
@@ -733,6 +745,11 @@ async function openRatchet(m, wire, x3dhHeader) {
     await YijRatchet.saveState(conv.id, wire.t, st);
     if (out.mk) await recvLogPush(conv.id, { t: wire.t, n: wire.rh.n, dh: wire.rh.dh, mk: out.mk });
     return parseEnvPlaintext(pt);
+    };
+    if (typeof YijTabLock !== "undefined" && typeof YijTabLock.withConversationLock === "function") {
+      return await YijTabLock.withConversationLock(String(conv.id), openCritical);
+    }
+    return await openCritical();
   } catch (e) {
     console.warn("ratchet decrypt failed:", e && e.message);
     return null;
@@ -5327,5 +5344,20 @@ function appLockGate() {
     else $("auth-error").textContent = t("connErr");
   }
 })();
+
+// W4-م2 (share_target): مشاركة ← يجيب — التقاط عرض إنستغرام/سناب شات عند
+// الإقلاع وتجهيزه مسودة عرض داخل الحاوية المشفرة {k:"offer"}. بلا UI جديد
+// هذه الموجة (ADR-013): المسودة تُخزن محليًا ليراها تدفق التاجر لاحقًا،
+// والبارامترات لا تُرسل للخادم إطلاقًا.
+try {
+  if (typeof YijOfferCard !== "undefined" && typeof YijOfferCard.parseShareTarget === "function" && typeof window !== "undefined") {
+    const shareDraft = YijOfferCard.parseShareTarget(window.location.search || "");
+    if (shareDraft) {
+      state.offerDraft = shareDraft; // يستهلكه تدفق بطاقة العرض/التاجر في الجلسة نفسها
+      try { sessionStorage.setItem("yijeeb:offerDraft", JSON.stringify(shareDraft)); } catch { /* التخزين اختياري */ }
+      console.info("yijeeb: share_target offer draft captured");
+    }
+  }
+} catch { /* التقاط المشاركة لا يعطل الإقلاع أبدًا */ }
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
