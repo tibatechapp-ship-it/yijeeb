@@ -12,6 +12,7 @@ const { router: googleRouter, verifyGoogleIdToken } = require("./google"); // KW
 const aw = require("./aw"); // hardening-r2 م3: كل معالج async يُغلّف — الرفض يذهب إلى errorHandler لا يعلّق الطلب
 const { normalizeAddress, verifyEcdsaP256Raw, isValidP256PublicKey } = require("./address");
 const security = require("./security");
+const { allowOpkIssue } = require("./prekey-guard"); // KWAEN-4 W4 (YJ4-003): حارس استنزاف OPK — نوافذ (زوج/طالب/هدف)
 const mfaGuard = require("./mfa-guard"); // تنظيف دوري لخريطة محاولات 2FA (ث2: clearExpired كان بلا مستدعٍ)
 const push = require("./push");
 const metrics = require("./metrics");
@@ -1251,16 +1252,23 @@ app.get("/api/prekeys/bundle", authRequired, security.bundleLimiter, (req, res) 
   if (!spk) return res.json({ exists: false });
   const sg = stmts.getSigningPubkey.get(u.id);
   // استهلاك OPK ذريًا: التحديث الشرطي used_at IS NULL يفشل للتزامن — من فاز يأخذ المفتاح
+  // KWAEN-4 W4 (YJ4-003): لا استنزاف عن بُعد — إصدار OPK مرهون بنوافذ (زوج/طالب/هدف).
+  // عند السقف تُعاد الحزمة بـSPK حصرًا (X3DH يعمل بلا OPK — opk:null حالة قائمة)
+  // ولا يُستهلك مفتاح، والعميل يعلم عبر opk_capped أنه عليه الانتظار أو التأسيس بـSPK.
   let opk = null;
-  const cand = stmts.pickUnusedOpk.get(u.id);
-  if (cand && stmts.markOpkUsed.run(Date.now(), cand.id).changes === 1) {
-    opk = { kid: cand.kid, spki: cand.spki };
+  const capped = !allowOpkIssue(req.user.id, u.id);
+  if (!capped) {
+    const cand = stmts.pickUnusedOpk.get(u.id);
+    if (cand && stmts.markOpkUsed.run(Date.now(), cand.id).changes === 1) {
+      opk = { kid: cand.kid, spki: cand.spki };
+    }
   }
   res.json({
     exists: true,
     signing_pubkey: sg && sg.signing_pubkey ? sg.signing_pubkey : null,
     spk: { kid: spk.kid, spki: spk.spki, sig: spk.sig },
     opk,
+    opk_capped: capped, // KWAEN-4 W4 (YJ4-003)
   });
 });
 app.get("/api/prekeys/priv-wrap", authRequired, (req, res) => {
@@ -1545,6 +1553,12 @@ io.on("connection", (socket) => {
     if (!Number.isInteger(messageId)) return;
     const row = stmts.getMessage.get(messageId);
     if (!row) return;
+    // KWAEN-4 W4 (YJ4-004): من غادر المحادثة لا يحذف رسائله فيها — العضوية قبل
+    // الملكية حتى لا يكشف المسار وجود رسالة لغريب عن المحادثة (نفس نمط الرفض not_owner)
+    if (!stmts.isMember.get(row.conversation_id, uid)) {
+      socket.emit("message:rejected", { reason: "not_member" });
+      return;
+    }
     if (row.sender_id !== uid) {
       socket.emit("message:rejected", { reason: "not_owner" });
       return;
@@ -1562,6 +1576,8 @@ io.on("connection", (socket) => {
     if (typeof iv !== "string" || !iv) return;
     const row = stmts.getMessage.get(messageId);
     if (!row) return;
+    // KWAEN-4 W4 (YJ4-004): التعديل يتطلب عضوية حية — لا كتابة وبث بعد المغادرة
+    if (!stmts.isMember.get(row.conversation_id, uid)) return socket.emit("message:rejected", { reason: "not_member" });
     if (row.sender_id !== uid) return socket.emit("message:rejected", { reason: "not_owner" });
     if (row.type !== "text") return socket.emit("message:rejected", { reason: "cannot_edit_file" });
     const now = Date.now();
@@ -1594,6 +1610,12 @@ io.on("connection", (socket) => {
     if (!Number.isInteger(messageId) || messageId < 0) return;
     const max = stmts.lastMsgId.get(conversationId);
     if (!max || !max.m || messageId > max.m) return;
+    // KWAEN-4 W4 (YJ4-005): المعرف يجب أن ينتمي لهذه المحادثة — معرف أجنبي من
+    // محادثة أخرى ضمن السقف كان يرفع last_read_id مزيفًا (0 = تصفير مقبول)
+    if (messageId > 0) {
+      const mrow = stmts.getMessage.get(messageId);
+      if (!mrow || mrow.conversation_id !== conversationId) return;
+    }
     db.prepare("UPDATE conversation_members SET last_read_id = ? WHERE conversation_id = ? AND user_id = ?")
       .run(messageId, conversationId, uid);
     socket.to("conv:" + conversationId).emit("read", { conversationId, userId: uid, messageId });

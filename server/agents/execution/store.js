@@ -396,6 +396,13 @@ class AgentStore {
     ).run(e.id, e.owner_id, e.title, e.description || "", e.assignee || "", e.due_date || "", e.created_at);
   }
   listTasks(ownerId, status = null, limit = 100) {
+    // TEST-003 (W4): عقد ربط الأنواع — كان يستقبل أي نوع فيربطه مباشرة في
+    // node:sqlite الذي يرفض boolean على أطراف مدى engines >=24 (ERR_INVALID_ARG_TYPE
+    // على 24.11) أو يقبلها صامتًا على غيرها — نجاح CI لا يعني سلامة التنفيذ عبر
+    // كل البيئات المدعومة. العقد صريح: نص أو null قبل أي ربط.
+    if (status !== null && status !== undefined && typeof status !== "string") {
+      throw new TypeError("listTasks: status must be a string or null");
+    }
     if (status) {
       return this.db.prepare("SELECT * FROM tasks WHERE owner_id = ? AND status = ? ORDER BY created_at DESC LIMIT ?").all(ownerId, status, limit);
     }

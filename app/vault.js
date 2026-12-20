@@ -139,7 +139,10 @@
 
   // تفعيل الخزنة بعبارة (أول مرة) — تُنشئ مفتاحًا رئيسيًا وتغلّفه
   async function enable(pass) {
-    if (typeof pass !== "string" || pass.length < 4) throw new Error("weak passphrase");
+    // KWAEN-4 W4 (YJ4-021): الحد الأدنى للعبارة 10 محارف — كان 4 يسمح بعبارات
+    // تُكسر بالتخمين القاموسي داخل ساعات على جهاز عادي؛ الرفض عند الإلزام لا عند
+    // محاولة الفتح (عبارة خاطئة قصيرة تبقى «عبارة خاطئة» لا «ضعيفة»)
+    if (typeof pass !== "string" || pass.length < 10) throw new Error("weak passphrase (min 10)");
     const meta = await storage.get(META_KEY);
     // تحصين H1: الخزنة المفعّلة لا تُفعَّل ثانيًا أبدًا حتى وهي مقفلة —
     // كان الشرط القديم (meta && masterKey) يسمح بتفعيل ثانٍ فوق خزنة مقفلة
@@ -260,7 +263,8 @@
   // الجهاز (المفتاح نفسه غير قابل للاستخراج؛ المغلَّف قابل للفك بالمقبض الصالح)
   async function upgradeToPassphrase(pass) {
     if (!masterKey) throw new Error("vault locked");
-    if (typeof pass !== "string" || pass.length < 4) throw new Error("weak passphrase");
+    // KWAEN-4 W4 (YJ4-021): نفس الحد الأدنى 10 — الترقية تعين عبارة جديدة كاملة
+    if (typeof pass !== "string" || pass.length < 10) throw new Error("weak passphrase (min 10)");
     const meta = await storage.get(META_KEY);
     if (!meta) throw new Error("not configured");
     if (meta.mode !== "device") throw new Error("not device mode");

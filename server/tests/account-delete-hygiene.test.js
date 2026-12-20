@@ -155,7 +155,10 @@ test("AG-004: معرف موافقة مزور لا ينفذ أداة requires_app
     const runtime = rt.build_runtime({ dataDir: rtDir, users: () => ({ has: () => true }), emitToUser: () => {}, yijeeb: null, push: null });
     const rec = runtime.engine.execute({ tool: "task.create", args: { title: "مهمة اختبار بوابة" } }, "99", "FAKE_APPROVAL_NOT_REAL");
     assert.equal(rec.status, "rejected", "كان ينفذ بمعرف نصي مصطنع");
-    const tasks = runtime.store.listTasks("99", true, 100);
+    // TEST-003 (W4): العقد يرفض غير النص صراحة — كان يمرر boolean حيث الحالة نصية
+    // (node:sqlite على 24.11 يرفض الربط بينما يقبل على 24.23+ — فشل ضمن مدى engines)
+    assert.throws(() => runtime.store.listTasks("99", true, 100), TypeError, "boolean ليس حالة صالحة");
+    const tasks = runtime.store.listTasks("99", null, 100);
     assert.equal(tasks.length, 0, "لا مهمة تُنشأ بلا موافقة حقيقية");
     runtime.stop();
   } finally { try { fs.rmSync(rtDir, { recursive: true, force: true }); } catch { /* */ } }

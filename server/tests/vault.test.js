@@ -28,7 +28,7 @@ describe("F5-ت13: دورة التفعيل والتخزين", () => {
 
   test("بند غير موجود = null، والحذف يعمل", async () => {
     freshVault();
-    await V.enable("pass-1234");
+    await V.enable("pass-1234-long");
     assert.equal(await V.get("nope"), null);
     await V.put("x", { v: 1 });
     await V.remove("x");
@@ -74,7 +74,7 @@ describe("F5-ت13: التأخير التصاعدي عند فشل الفتح", ()
 
   test("التأخير محفوظ في التخزين — يصمد إعادة تهيئة الوحدة (إعادة تحميل الصفحة)", async () => {
     const { store, advance } = freshVault();
-    await V.enable("pw-12345");
+    await V.enable("pw-12345-long");
     V.lock();
     await assert.rejects(() => V.unlock("bad"), /bad passphrase/);
     const meta1 = await store.get(V.META_KEY);
@@ -90,7 +90,7 @@ describe("F5-ت13: التأخير التصاعدي عند فشل الفتح", ()
 describe("F5-ت13: عزل البنود بـ AAD والقفل والمسح", () => {
   test("نسخ سجل بند تحت اسم آخر = رفض (لا تبديل أسماء)", async () => {
     const { store } = freshVault();
-    await V.enable("pw-1234");
+    await V.enable("pw-1234-long");
     await V.put("a", { secret: "v" });
     const rec = await store.get(V.ITEM_PREFIX + "a");
     await store.put(V.ITEM_PREFIX + "b", rec); // تبديل يدوي
@@ -99,34 +99,34 @@ describe("F5-ت13: عزل البنود بـ AAD والقفل والمسح", () =
 
   test("lock يمنع القراءة والكتابة، والفتح من جديد يعيد الوصول", async () => {
     freshVault();
-    await V.enable("pw-9999");
+    await V.enable("pw-9999-long");
     await V.put("n", { v: 7 });
     V.lock();
     assert.equal(V.isUnlocked(), false);
     await assert.rejects(() => V.put("m", {}), /vault locked/);
     await assert.rejects(() => V.get("n"), /vault locked/);
-    await V.unlock("pw-9999");
+    await V.unlock("pw-9999-long");
     assert.deepEqual(await V.get("n"), { v: 7 });
   });
 
   test("destroy يمحو كل شيء ولا استرداد بعده (سلوك مقصود)", async () => {
     freshVault();
-    await V.enable("pw-8888");
+    await V.enable("pw-8888-long");
     await V.put("s", { d: 1 });
     await V.destroy();
     assert.equal(await V.isConfigured(), false);
-    await V.enable("pw-8888"); // خزنة جديدة بلا بنود قديمة
+    await V.enable("pw-8888-long"); // خزنة جديدة بلا بنود قديمة
     assert.equal(await V.get("s"), null);
   });
 
   test("مفاتيح الخزنة مستقلة بين مخازنين (عزل مُهايئ التخزين)", async () => {
     freshVault();
-    await V.enable("pw-aaaa");
+    await V.enable("pw-aaaa-long");
     await V.put("item", { who: "first" });
     const other = V.memoryAdapter();
     V.setStorage(other);
     assert.equal(await V.isConfigured(), false, "خزنة أخرى = غير مهيأة");
-    await V.enable("pw-bbbb");
+    await V.enable("pw-bbbb-long");
     await V.put("item", { who: "second" });
     assert.deepEqual(await V.get("item"), { who: "second" });
   });
@@ -154,7 +154,7 @@ describe("الخزنة الافتراضية بمفتاح الجهاز (جولة 
     await V.put("ratchet-1", { dh: "x", n: 3 });
     assert.deepEqual(await V.get("ratchet-1"), { dh: "x", n: 3 });
     assert.equal(await V.enableDevice(), false, "لا تفعيل ثانٍ أبدًا");
-    assert.equal(await V.enable("pw-1234"), false, "ولا تفعيل بعبارة فوق الجهاز");
+    assert.equal(await V.enable("pw-1234-long"), false, "ولا تفعيل بعبارة فوق الجهاز");
   });
 
   test("الفتح الصامت: lock ثم unlockDevice يعيد البنود — والعبارة مرفوضة في نمط الجهاز", async () => {

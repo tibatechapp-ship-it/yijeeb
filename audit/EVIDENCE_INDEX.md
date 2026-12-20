@@ -121,3 +121,14 @@
 | W3-E9 | مرآة offsite بالصلاحيات وبلا متغير لا مرآة | `node --test tests/w3-backup-offsite.test.js` |
 | W3-E10 | بوابة TLS: توجيه 308 يحفظ المسار، وكيل موثق يمر مع HSTS، التعطيل الافتراضي سليم | `node --test tests/w3-tls-force.test.js` |
 | W3-E11 | استهلاك v9 وفق ADR-011: السجل والحارس بالانزاح في نفس الـPR | `node --test tests/migration-guard.test.js` |
+
+## أدلة الموجة الرابعة (W4 — 2026-12-21، إغلاق الثقة المتبقية)
+
+| الدليل | ما يثبته | أمر إعادة التشغيل |
+|---|---|---|
+| W4-E1 | الحزمة الكاملة خضراء: **850/850** (842 + 8 عقود W4) + lint صفر + i18n/a11y/أسرار بوابات خضراء | `cd server && npm test && npm run lint` ثم `node scripts/check-i18n.js && node scripts/check-a11y.js && bash scripts/scan-secrets.sh` |
+| W4-E2 | استنزاف OPK مغلق: مهاجم بلا علاقة 6 محاولات → 3 OPKs حصرًا و`opk_capped:true` والذخيرة تنجو (2/5) والحزمة بـSPK متاحة دائمًا؛ نوافذ الوحدة بالزمن المحقون (زوج/طالب/هدف) | `node --test tests/w4-prekey-guard.test.js` |
+| W4-E3 | حراس العضوية والانتماء: تعديل/حذف بعد المغادرة → `not_member` وبلا بث (ضابط غرفة حي قبل المغادرة)؛ `read` بمعرف أجنبي يُتجاهل والقراءة السليمة والتصفير يعملان | `node --test tests/w4-socket-guards.test.js` |
+| W4-E4 | **تحقق سلبي موثق**: نفس الاختبارات على كود ما قبل W4 (e70e0f3): المقابس 0/3 فشل كامل، وحارس OPK غائب يفشل تحميلًا — والسلوك القديم لوحظ حيًا (خادم بلا حارس صدر 5/5 OPKs) | نسخ الاختبارات على شجرة ما قبل الموجة وتشغيلها |
+| W4-E5 | عقد الأنواع: `listTasks(…, true, …)` يرمي TypeError؛ الاختبار يستخدم null — يعالج فشل 24.11 ضمن مدى engines رغم CI الأخضر على 24.23 | `node --test tests/account-delete-hygiene.test.js` |
+| W4-E6 | عبارة الخزنة ≥10: enable/upgrade برفض «weak passphrase (min 10)»، والفتح بعبارات قصيرة خاطئة يبقى «bad passphrase» — عدد الاختبارات في README مُزامن آليًا (850) | `node --test tests/vault.test.js tests/vault-strength.test.js tests/hardening-f5f7.test.js` |
