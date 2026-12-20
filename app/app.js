@@ -402,10 +402,14 @@ async function storeSet(name, val) {
   if (typeof YijVault !== "undefined" && YijVault.isUnlocked()) {
     try { await YijVault.put(name, val); return; } catch { /* */ }
   }
-  // KWAEN-4 (CR-007/P1-4): مفاتيح الرسائل (mk/rk) لا تُكتب نصًا خارج الخزنة أبدًا —
-  // خزنة مقفلة تعني فقدان ميزة إعادة فك التاريخ فقط، لا كتابة أسرار بمسح مفتوح.
-  if (/^yijeeb-dr-(mk|rk):/.test(name)) {
-    try { console.debug("[vault] mk/rk log write skipped — vault locked:", name.slice(0, 18)); } catch { /* */ }
+  // KWAEN-4 (CR-007/P1-4 — جزئي بعد دليل e2e): سجل الاستلام (rk) لا يُكتب نصًا
+  // خارج الخزنة — خزنة مقفلة تعني فقدان إعادة فك تاريخ الاستلام فقط.
+  // سجل المرسل (mk) يبقى مكتوبًا دائمًا: صدى رسالة المرسل يعتمد عليه حيًا
+  // (smoke.e2e.js:224 أثبت أن منعه يكسر عرض رسالة المرسل نفسها عند خزنة
+  // مقفلة). الإغلاق الكامل لـCR-007 يتطلب مسار تغليفة mk لجهاز المرسل داخل
+  // d (نفس نمط الأجهزة الأخرى) — موثق P1 في خطة التطوير.
+  if (/^yijeeb-dr-rk:/.test(name)) {
+    try { console.debug("[vault] rk log write skipped — vault locked:", name.slice(0, 18)); } catch { /* */ }
     return;
   }
   try { localStorage.setItem(name, JSON.stringify(val)); } catch { /* */ }
