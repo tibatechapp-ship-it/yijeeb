@@ -1,5 +1,6 @@
 # مراجعة نظام الوكلاء — YIJEEB (main@95eda71)
 > **تحديث الجلسة الثانية (2026-12-20)**: موجة الإصلاحات دُمجت في `main@3c159ab` عبر PR #46 بعد تحقق مستقل — كل حالة «مُصلَح» في هذا التقرير أصبحت في main لا في فرع. اكتشافات جديدة مسجلة: TEST-001/META-001/OP-019 (انظر DEFECT_REGISTER).
+> **تحديث الموجة الثانية (2026-12-20، PR #47)**: CR-013 مُغلق بوحدة YijTofu الموحدة وعقد انزلاق المزامنة · TOFU آلي عند فتح DM · فهارس v8 وفق آلية ADR-011 · حارس CI ضد التخطي الصامت · عقد TOTP المثبت · بوابة rk (CR-007 جزئي). التفاصيل والأدلة: DEFECT_REGISTER + EVIDENCE_INDEX §9.
 
 ## 1. خريطة الوكيل الفعلية (من الكود)
 `build_runtime` (`agents/index.js:54-227`): AgentStore (agents.db مشفرة اختياريًا) → MemoryEngine → AuditLedger (سلسلة SHA-256 + ارتكازات HMAC) → IndependentVerifier → ToolRegistry (**24 أداة**) → PolicyGuard → ExecutionEngine → AgentRouter → Orchestrator + 22 وكيلًا.
