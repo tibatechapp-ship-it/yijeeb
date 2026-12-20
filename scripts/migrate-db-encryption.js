@@ -66,7 +66,8 @@ migrate("stories", "id", ["ciphertext", "iv"]);
 migrate("story_keys", "user_id", ["wrapped_key", "iv"]);
 migrate("key_backups", "user_id", ["ciphertext", "iv"]);
 migrate("group_keys", "user_id", ["wrapped_key", "iv"]);
-migrate("users", "id", ["password_hash"]);
+migrate("group_key_versions", "user_id", ["wrapped_key", "iv"]); // KWAEN-4 (DB-012): كان يتخطاه — ملفوفات قديمة نص صريح
+migrate("users", "id", ["password_hash", "totp_secret"]); // KWAEN-4 (DB-012): سر 2FA كان يُترك نصًا صريحًا
 console.log(`انتهى — ${total} صفًا أُعيد تشفيره. التحقق النهائي…`);
 
 // v4-ط1: تحقق كامل لا عيّنة — كل قيمة في كل الجداول المُرحَّلة تُفك ويُختبر
@@ -78,7 +79,8 @@ for (const [table, fields] of [
   ["story_keys", ["wrapped_key", "iv"]],
   ["key_backups", ["ciphertext", "iv"]],
   ["group_keys", ["wrapped_key", "iv"]],
-  ["users", ["password_hash"]],
+  ["group_key_versions", ["wrapped_key", "iv"]],
+  ["users", ["password_hash", "totp_secret"]],
 ]) {
   const rows = db.prepare(`SELECT ${fields.join(", ")} FROM ${table}`).all();
   for (const r of rows) {

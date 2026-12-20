@@ -87,6 +87,16 @@ const refreshLimiter = rateLimit({
   standardHeaders: true, legacyHeaders: false,
 });
 
+// KWAEN-4 (BK-008): /api/prekeys/bundle استهلاك OPK الطرف الآخر بجانب GET — بلا حد
+// مخصص كان يستنزاف ذخيرة OPK (سقف 80) حتى تستنزاف جلسات X3DH الجديدة مع الضحية.
+// 120/د لكل IP: أعلى بكثير من أي استخدام مشروع (فتح DM + مزامنة أجهزة) وأشد من
+// apiLimiter العام (300/د) على نقطة الاستهلاك بالذات.
+const bundleLimiter = rateLimit({
+  windowMs: 60 * 1000, max: 120,
+  message: { error: "rate limit" },
+  standardHeaders: true, legacyHeaders: false,
+});
+
 function requireJson(req, res, next) {
   if (["POST", "PUT", "PATCH"].includes(req.method) &&
       !req.is("application/json") &&
@@ -128,4 +138,4 @@ function validMessageWire(p) {
   return true;
 }
 
-module.exports = { securityHeaders, authLimiter, apiLimiter, uploadLimiter, refreshLimiter, requireJson, errorHandler, validMessageWire, WIRE_CIPHER_MAX };
+module.exports = { securityHeaders, authLimiter, apiLimiter, uploadLimiter, refreshLimiter, bundleLimiter, requireJson, errorHandler, validMessageWire, WIRE_CIPHER_MAX };

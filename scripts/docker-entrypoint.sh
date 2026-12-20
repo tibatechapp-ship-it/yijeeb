@@ -22,5 +22,34 @@ if [ -z "$JWT_SECRET" ]; then
   export JWT_SECRET
 fi
 
+# KWAEN-4 (AG-007/AG-008): أسرار التشفير خارج القرار البشري المنسي —
+# على بيانات جديدة (بلا قواعد) تُولَّد مرة وتُحفظ 0600 في /data:
+# YIJEEB_DB_PASSWORD = تشفير أعمدة القاعدة وagents.db أثناء السكون
+# AGENTS_ANCHOR_KEY  = ختم ارتكازات سجل تدقيق الوكلاء خارج القاعدة نفسها
+# قواعد قائمة بلا سر تبقى كما هي (توافق) مع تحذير صريح في السجل.
+if [ -z "$YIJEEB_DB_PASSWORD" ]; then
+  if [ -f "$DATA_DIR/yijeeb.db" ]; then
+    echo "› تحذير (AG-007): قاعدة قائمة بلا YIJEEB_DB_PASSWORD — أعمدة حساسة نص صريح على القرص."
+    echo "  للتفعيل على قاعدة قائمة: scripts/migrate-db-encryption.js مع كلمة مرور موثقة."
+  else
+    YIJEEB_DB_PASSWORD="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")"
+    printf '%s' "$YIJEEB_DB_PASSWORD" > "$DATA_DIR/.db_password"
+    chmod 600 "$DATA_DIR/.db_password" 2>/dev/null || true
+    echo "› وُلِّد سر تشفير القاعدة وحُفظ في: $DATA_DIR/.db_password (0600)"
+    export YIJEEB_DB_PASSWORD
+  fi
+fi
+if [ -z "$AGENTS_ANCHOR_KEY" ]; then
+  if [ -f "$DATA_DIR/agents/agents.db" ] && [ ! -f "$DATA_DIR/.agents_anchor_key" ]; then
+    echo "› تحذير (AG-008): agents.db قائمة ومفتاح الارتكاز داخلها (meta) — مرر AGENTS_ANCHOR_KEY خارجيًا للتحصين الكامل."
+  else
+    AGENTS_ANCHOR_KEY="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")"
+    printf '%s' "$AGENTS_ANCHOR_KEY" > "$DATA_DIR/.agents_anchor_key"
+    chmod 600 "$DATA_DIR/.agents_anchor_key" 2>/dev/null || true
+    echo "› وُلِّد مفتاح ارتكاز سجل الوكلاء وحُفظ في: $DATA_DIR/.agents_anchor_key (0600)"
+    export AGENTS_ANCHOR_KEY
+  fi
+fi
+
 cd /opt/yijeeb/server
 exec node server.js

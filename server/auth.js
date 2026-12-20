@@ -66,6 +66,18 @@ const USERNAME_RE = /^[a-zA-Z0-9_]{3,24}$/;
 // YJ-14: التكلفة 12 = نفس تكلفة التجزئة الفعلية حتى يبقى التوقيت موحدًا
 const DUMMY_HASH = bcrypt.hashSync("yijeeb-timing-equalizer:" + crypto.randomBytes(24).toString("base64"), 12);
 
+/* KWAEN-4 (BK-003 2026-12-20): مقارنة كلمة مرور موحدة التوقيت.
+   حسابات جوجل الصرفة تخزن password_hash="" (بلا كلمة مرور محلية) — مقارنة bcryptjs
+   على قيمة فارغة ترمي استثناءً (500) وتكشف نوع الحساب بالزمن. الموحد: بلا هاش فعلي
+   ($2…) يجري نفس مقارنة DUMMY بكلفة كاملة ثم يفشل. */
+async function comparePassword(password, hash) {
+  if (typeof hash === "string" && hash.startsWith("$2")) {
+    return bcrypt.compare(password, hash);
+  }
+  await bcrypt.compare(password, DUMMY_HASH);
+  return false;
+}
+
 /* ================== Base32 / TOTP (بدون اعتماديات) ================== */
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 function base32Encode(buf) {
@@ -334,8 +346,9 @@ router.post("/login", aw(async (req, res) => {
   }
   const row = stmts.findUserByUsername.get(username.trim());
   // TYB-12: المسار بلا حساب يجري نفس مقارنة bcrypt قبل الرفض — زمن الاستجابة موحد فلا تعداد بالتوقيت
+  // KWAEN-4 (BK-003): حسابات جوجل الصرفة بلا هاش محلي («») — نفس مسار DUMMY توحيدًا للزمن
   let ok = false;
-  if (row) ok = await bcrypt.compare(password, row.password_hash);
+  if (row && row.password_hash) ok = await comparePassword(password, row.password_hash);
   else await bcrypt.compare(password, DUMMY_HASH);
   if (!ok) return res.status(401).json({ error: "wrong credentials" });
   // إصلاح H-05 (تكميل): كائن المستخدم يجب أن يحمل token_version — كان تسجيل الدخول
@@ -448,7 +461,7 @@ router.post("/update-public-key", authRequired, aw(async (req, res) => {
   // ورفع token_version (يُبطِل كل الجلسات الأخرى فورًا) لمنع الانحراف الصامت برمز مسروق
   if (typeof oldPassword !== "string" || !oldPassword) return res.status(400).json({ error: "password confirmation required" });
   const row = stmts.findUserByUsername.get(req.user.username);
-  const ok = await bcrypt.compare(oldPassword, row.password_hash);
+  const ok = await comparePassword(oldPassword, row.password_hash);
   if (!ok) return res.status(401).json({ error: "wrong password" });
   let address;
   try { address = deriveAddress(publicKey); } catch { return res.status(400).json({ error: "invalid public key" }); }
@@ -471,7 +484,7 @@ router.post("/change-password", authRequired, aw(async (req, res) => {
   if (typeof oldPassword !== "string" || typeof newPassword !== "string") return res.status(400).json({ error: "invalid" });
   if (!validPassword(newPassword)) return res.status(400).json({ error: "bad password" });
   const row = stmts.findUserByUsername.get(req.user.username);
-  const ok = await bcrypt.compare(oldPassword, row.password_hash);
+  const ok = await comparePassword(oldPassword, row.password_hash);
   if (!ok) return res.status(401).json({ error: "wrong password" });
   stmts.updatePassword.run(await bcrypt.hash(newPassword, 12), req.user.id); // YJ-14
   stmts.bumpTokenVersion.run(req.user.id);
@@ -715,7 +728,7 @@ router.post("/2fa/setup", authRequired, aw(async (req, res) => {
   // مراجعة 2026-12 (v4-ع2): تفعيل 2FA يتطلب تأكيد كلمة المرور — سلسلة «رمز وصول مسروق
   // (نافذة 15د) → setup → verify» كانت تقفل الحساب خلف TOTP يملكه المهاجم حصرًا
   // (والتعطيل نفسه يتطلب رمزًا لا يملكه المالك). نفس حجية update-public-key/change-password.
-  const ok = await bcrypt.compare(String((req.body || {}).password || ""), row.password_hash);
+  const ok = await comparePassword(String((req.body || {}).password || ""), row.password_hash);
   if (!ok) return res.status(401).json({ error: "wrong password" });
   const secret = base32Encode(crypto.randomBytes(20));
   stmts.setTotpSecret.run(secret, req.user.id);
@@ -748,7 +761,7 @@ router.post("/2fa/disable", authRequired, aw(async (req, res) => {
   const { password, code } = req.body || {};
   const row = stmts.findTotpById.get(req.user.id);
   if (!row || !row.totp_enabled) return res.status(400).json({ error: "2FA not enabled" });
-  const ok = await bcrypt.compare(String(password || ""), row.password_hash);
+  const ok = await comparePassword(String(password || ""), row.password_hash);
   if (!ok) return res.status(401).json({ error: "wrong password" });
   // جولة 2026-12 (R2-ث3): نفس الحارس — تعطيل 2FA مسار تخمين أيضًا
   if (!mfaGuard.allowed(row.id)) return res.status(429).json({ error: "too many 2fa attempts" });

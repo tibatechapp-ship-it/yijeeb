@@ -858,9 +858,39 @@ const stmts = {
     UPDATE users SET
       username = ?, email = NULL, google_sub = NULL, google_email = NULL,
       public_key = NULL, signing_pubkey = NULL, password_hash = ?, address = NULL,
+      totp_secret = NULL, totp_enabled = 0,
       token_version = token_version + 1
     WHERE id = ?`
   ),
+  /* KWAEN-4 (2026-12-20): بقايا حذف الحساب — أحداث الأجهزة ورموز 2FA ومفاتيح قصص الآخرين
+     كانت تنجو من المعاملة (DB-001/DB-002 في سجل العيوب). حذف صريح داخل المعاملة نفسها. */
+  deleteDeviceEventsForUser: db.prepare(`DELETE FROM device_events WHERE user_id = ?`),
+  deleteTotpRecoveryForUser: db.prepare(`DELETE FROM totp_recovery WHERE user_id = ?`),
+  deleteStoryKeysForUser: db.prepare(`DELETE FROM story_keys WHERE user_id = ?`),
+  /* DB-003: رفع علم التدوير على المحادثات الجماعية التي كان عضوًا فيها — قبل محو عضوياته
+     (العضو المحذوف كان يملك مفتاح المجموعة الحالي ملفوفًا له خارج النظام بعد الحذف). */
+  markRotationPendingForUserConvs: db.prepare(`
+    UPDATE conversations SET key_rotation_pending = 1
+    WHERE id IN (SELECT conversation_id FROM conversation_members WHERE user_id = ?)
+      AND type IN ('group', 'channel')`
+  ),
+  /* DB-004/BK-001: المحادثات اليتيمة بعد حذف آخر عضو فيها — رسائلها ومرفقاتها وملفاتها
+     كانت تبقى إلى الأبد بلا أي كنس. التنظيف داخل معاملة الحذف + فك الملفات بعد الالتزام. */
+  listOrphanConversationIds: db.prepare(`
+    SELECT id FROM conversations c
+    WHERE NOT EXISTS (SELECT 1 FROM conversation_members cm WHERE cm.conversation_id = c.id)`
+  ),
+  listConversationAttachmentIds: db.prepare(`SELECT id FROM attachments WHERE conversation_id = ?`),
+  deleteConversationChildren: db.prepare(`DELETE FROM room_links WHERE conversation_id = ?`),
+  deleteConversationJoinRequests: db.prepare(`DELETE FROM room_join_requests WHERE conversation_id = ?`),
+  deleteConversationRoutingTokens: db.prepare(`DELETE FROM routing_tokens WHERE conversation_id = ?`),
+  deleteConversationGroupKeys: db.prepare(`DELETE FROM group_keys WHERE conversation_id = ?`),
+  deleteConversationGroupKeyVersions: db.prepare(`DELETE FROM group_key_versions WHERE conversation_id = ?`),
+  deleteConversationMessages: db.prepare(`DELETE FROM messages WHERE conversation_id = ?`),
+  deleteConversationAttachments: db.prepare(`DELETE FROM attachments WHERE conversation_id = ?`),
+  deleteConversationRow: db.prepare(`DELETE FROM conversations WHERE id = ?`),
+  /* DB-011: كنس احتفاظ الجلسات المُبطلة — ip/user_agent كانت تبقى صفوفًا دائمة بلا سقف. */
+  deleteRevokedSessionsBefore: db.prepare(`DELETE FROM sessions WHERE revoked_at IS NOT NULL AND revoked_at < ?`),
   deleteDevicesForUser: db.prepare(`DELETE FROM devices WHERE user_id = ?`),
   deleteDeviceTokensForUser: db.prepare(`DELETE FROM device_tokens WHERE user_id = ?`),
   deletePrekeysForUser: db.prepare(`DELETE FROM prekeys WHERE user_id = ?`),

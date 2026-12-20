@@ -126,11 +126,17 @@ class KbWriteTool extends Tool {
     name: "kb.write", description: "حفظ ملاحظة/معلومة في قاعدة معرفة المستخدم مع مصدرها",
     permission: "kb.write", requires_approval: false,
     input_schema: { key: "string", value: "string", source: "string?" }, result_display: ["key"],
+    // KWAEN-4 (AG-002): العقد يُلزِم فعلاً — الكتابة بلا قراءة عكسية صالحة لا تُعلن verified
+    required_evidence: [{ kind: "readback" }],
   });
   execute(args, actorId) {
     const key = String(args.key || "").trim().slice(0, 120);
     const value = String(args.value || "").trim().slice(0, 4000);
     if (!key || !value) return ToolResult({ success: false, error: "المفتاح والقيمة مطلوبان" });
+    // KWAEN-4 (AG-012): حصة لكل مالك — كانت النمو بلا سقف (حلقة «احفظ أن…» تضخم القرص)
+    if (this.ctx.store.countKb(actorId) >= 2000) {
+      return ToolResult({ success: false, error: "حصة قاعدة المعرفة ممتلئة (2000 بندًا) — أرشف أو امسح أولًا" });
+    }
     const entry = { id: newId("kb"), owner_id: String(actorId), key, value, source: String(args.source || "user").slice(0, 200), created_at: utcnow() };
     this.ctx.store.insertKb(entry);
     return ToolResult({ success: true, data: { id: entry.id, key: entry.key, value: entry.value, source: entry.source, created_at: entry.created_at } });
@@ -319,6 +325,10 @@ class NotificationManageTool extends Tool {
         if (shared !== true) {
           return ToolResult({ success: false, error: "الإرسال لمستخدم آخر يتطلب اشتراك محادثة مشتركة موثقة" });
         }
+        // KWAEN-4 (AG-013): حصة إزعاج — 20 إشعارًا/ساعة لكل (مرسل → مستهدف)؛ كانت القناة بلا سقف
+        if (this.ctx.store.countRecentNotificationsTo(to, actorId, new Date(Date.now() - 3600 * 1000).toISOString()) >= 20) {
+          return ToolResult({ success: false, error: "تجاوزت حصة الإشعارات لهذا المستهدف (20/ساعة)" });
+        }
       }
       const n = { id: newId("notif"), to_user_id: to, text, sender_id: String(actorId), due_at: "", created_at: utcnow() };
       this.ctx.store.insertNotification(n);
@@ -389,11 +399,17 @@ class DocCreateTool extends Tool {
     name: "doc.create", description: "إنشاء مستند Markdown على الخادم تحت بيانات المستخدم — مع بصمة SHA-256 لهويته",
     permission: "document.create", requires_approval: false,
     input_schema: { title: "string", content: "string" }, result_display: ["document"],
+    // KWAEN-4 (AG-002): لا «verified» بلا هوية مستند مطابقة (إعادة قراءة + بصمة)
+    required_evidence: [{ kind: "document_identity" }],
   });
   execute(args, actorId) {
     const title = String(args.title || "").trim().slice(0, 140) || "مستند";
     const content = String(args.content || "").slice(0, 200_000);
     if (!content.trim()) return ToolResult({ success: false, error: "محتوى المستند فارغ" });
+    // KWAEN-4 (AG-012): حصة مستندات لكل مالك
+    if (this.ctx.store.countDocs(actorId) >= 200) {
+      return ToolResult({ success: false, error: "حصة المستندات ممتلئة (200) — أرشف أو امسح أولًا" });
+    }
     const id = newId("doc");
     const p = path.join(this.ctx.store.docsDir, id + ".md");
     // درس المراجعة 2026-12-16 (تشفير ملفات الخادم): المستند يُكتب مشفرًا enc3 —
@@ -585,6 +601,8 @@ class ExportDataTool extends Tool {
     name: "export.data", description: "تصدير بيانات المستخدم (kb/memory/reminders/notifications) إلى ملف JSON موقّع ببصمة — يتطلب موافقة",
     permission: "data.export", requires_approval: true,
     input_schema: { kind: "kb|memory|reminders|notifications" }, result_display: ["export"],
+    // KWAEN-4 (AG-002): التصدير بلا قراءة عكسية لملفه لا يُعلن verified
+    required_evidence: [{ kind: "readback" }],
   });
   execute(args, actorId) {
     const kind = String(args.kind || "");
@@ -628,6 +646,7 @@ const IMPORT_LIMITS = Object.freeze({ max_items: 5000, max_item_bytes: 8000 });
 class ImportDataTool extends Tool {
   contract = ToolContract({
     name: "import.data", description: "استيراد عناصر JSON إلى قاعدة معرفة/ذاكرة المستخدم — يتطلب موافقة وتحقق مخطط لكل عنصر",
+    required_evidence: [{ kind: "readback" }],
     permission: "data.import", requires_approval: true,
     input_schema: { kind: "kb|memory", items: "array{key?,value}|array{kind?,content}" }, result_display: ["import"],
   });
@@ -870,6 +889,8 @@ class TaskCreateTool extends Tool {
     permission: "task.manage", requires_approval: true,
     input_schema: { title: "string", description: "string?", assignee: "string?", due_date: "string?" },
     result_display: ["task_id", "title"],
+    // KWAEN-4 (AG-002): إنشاء مهمة بلا قراءة عكسية لا يُعلن verified
+    required_evidence: [{ kind: "readback" }],
   });
   execute(args, actorId) {
     const title = String(args.title || "").trim().slice(0, 200);
