@@ -1,0 +1,80 @@
+# فهرس الأدلة — الأوامر والنتائج والاستشهادات (YIJEEB KWAEN-4)
+
+## 1. حالة GitHub عند الفحص (2026-12-20)
+| الدليل | الأمر/المصدر | النتيجة |
+|---|---|---|
+| المستودع والصلاحيات | `GET /repos/tibatechapp-ship-it/yijeeb` (curl + Bearer) | عام؛ default=main؛ صلاحيات التوكن: admin/maintain/push (غير مستخدمة للدمج) |
+| PRs | `GET /pulls?state=open` ⇒ صفر مفتوحة؛ `state=all` آخر 15 | PR #44 مدموج 2026-12-20T10:04Z؛ آخر الـ44 كلها مدموجة/مغلقة |
+| CI | `GET /actions/runs` | run #186 CI main نجاح؛ CodeQL #129 نجاح؛ #188 نجاح على فرع b9c21ad |
+| الالتزامات | `git log --oneline` | 179 التزامًا؛ head main = 95eda71 (Merge PR #44، حزمة 40eb1a7) |
+| الفروع | `git branch -a` | 29 فرعًا remote؛ **المهم**: `fix/verified-kwaen4-audit-wave-2026-12-20` = b9c21ad (1 أمام main، 0 خلف) — غير مدموج |
+
+## 2. تنفيذ الاختبارات المحلية (القاعدة رقم 5/7 من التكليف)
+| # | الأمر | النتيجة |
+|---|---|---|
+| E1 | `cd server && npm ci` ثم `npm test` (main@95eda71) | **764/764 pass، 0 fail** (137.9s) — مطابق لادعاء README/trust.html |
+| E2 | `node --test tests/verifier-strict.test.js` (ملف مفقود منفردًا على b9c21ad) | «Could not find» + **exit 1** |
+| E3 | `node --test tests/address.test.js tests/verifier-strict.test.js` (موجود+مفقود) | **تخطٍ صامت**: tests=13 (ملفات موجودة فقط)، exit 0، لا «Could not find» |
+| E4 | `git ls-tree b9c21ad -- server/tests/` + `node -e` عدّ قائمة package.json | 89 ملفًا مرجعيًا، **5 مفقودة من الشجرة**: vault-strength، verifier-strict، socket-acl، prekeys-bundle-ratelimit، account-delete-hygiene |
+| E5 | CI run #188 السجلات الخام (تنزيل logs zip، فك، grep) | checkout بـ`--depth=1 origin +b9c21ad…`؛ `npm test` بـ89 مسارًا؛ **ℹ tests 764 pass 764 fail 0** — بلا أي «Could not find» ⇒ التخطي الصامت مؤكد من الطرفين |
+| E6 | `git diff main..b9c21ad --stat` | 5 ملفات فقط (fanout/models/verifier/aw/package.json) — **لا ملفات اختبار جديدة** رغم قائمة package.json |
+| E7 | الموجة: `npm test` بعد الإصلاحات | **791/791 pass، 0 fail** (exit 0) |
+| E8 | الموجة: `npm run lint` | صفر مشاكل (بوابة --max-warnings=0) |
+| E9 | الموجة: `npm run coverage` | Lines 89.85% / Branches 73.29% / Functions 90.94% — البوابات (85/70/80) خضراء، exit 0 |
+| E10 | الملفات الخمسة الجديدة كلها منفردة | verifier-strict 11/11، socket-acl 5/5، vault-strength 5/5، prekeys-bundle-ratelimit 2/2، account-delete-hygiene 4/4 |
+
+## 3. التحققات الديناميكية (`node -e` — قراءة فقط)
+| # | الفرضية | النتيجة |
+|---|---|---|
+| D1 | المدقق يقبل نوع دليل مجهول (قبل الموجة) | `EvidenceArtifact('totally_fake_kind',…)` ⇒ valid=true، checks=1 — مختلق يمر (AG-001) |
+| D2 | معرف موافقة مزور ينفذ (قبل الموجة) | `execute({tool:'task.create'…},'99','FAKE_APPROVAL_NOT_REAL')` ⇒ status=verified والمهمة أُنشئت (AG-004) |
+| D3 | مقارنة كلمة مرور على قيمة غير نصية | `encryptValue(key,{evil:1})` ⇒ يخزن «[object Object]» (BK-007) |
+| D4 | AAD/إعادة التشغيل في الرتشة | إعادة تشغيل ciphertext لمحادثة أخرى ⇒ رفض GCM؛ إعادة نفس الرسالة بعد استهلاك مفتاحها ⇒ رفض |
+| D5 | purge الوكلاء قبل الموجة | «احفظ أن رقم حسابي…» ثم purgeUser ⇒ ذاكرات صفر لكن ledger يحتفظ «تحويل مبلغ سرّي…» (AG-009) |
+| D6 | بنية app.js | 237 دالة؛ أطولها connectSocket ≈270 سطرًا؛ 108 addEventListener مقابل 1 removeEventListener |
+
+## 4. الاستشهادات الكودية الجوهرية (مقروءة بعين المنفذ لا نقلًا عن الوكلاء)
+| الادعاء | الموضع الذي فتحته بنفسي |
+|---|---|
+| BK-003 | `server.js` DELETE /api/account (782-830 قبل الموجة): `const googleOnly = !!u.google_sub; if (!googleOnly) {…password…}` |
+| BK-001/002/DB-003 | قائمة stmts داخل معاملة الحذف (798-817): لا device_events ولا totp_recovery ولا علم تدوير ولا أيتام |
+| DB-005 | `server.js:413-439`: removeMember+deleteGroupKeyForUser+deleteKeyVersionsForUser+setKeyRotationPending بلا BEGIN |
+| CR-002 | `app.js:3979-4020,4033-4048,4140-4155`: `wrapGroupKeyForMember(key, priv, m.public_key)` بلا أي فحص عنواني |
+| AG-004 | `engine.js:126-131`: `if (decision.requires_approval && approvalId == null)` فقط |
+| AG-008 | `ledger.js:10-30`: مفتاح الارتكاز يُولد ويخزن في `store.setMeta("ledger_anchor_key")` نفس القاعدة |
+| YJ4-023 | `server.js:1590-1592`: unhandledRejection ⇒ console.error فقط، لا خروج؛ والتعليق في aw.js يدّعي خروجًا |
+| DB-012 | `scripts/migrate-db-encryption.js:64-69`: القائمة بلا group_key_versions ولا totp_secret |
+| OP-001 | `render.yaml:1-14`: لا autoDeploy:false |
+| OP-009 | `scripts/scan-secrets.sh:8`: الأنماط بلا STATS_KEY/YIJEEB_DB_PASSWORD/AKIA/AIza/xox |
+| FE-003 | `app.js:4660-4672`: `rtcConfig = [{ urls: ["stun:stun.cloudflare.com:3478"] }]` مع تعليق «بلا خدمات عامة ثابتة» |
+| BK-010 | `server.js:336-346`: إنشاء المحادثة يضيف أعضاء بلا فحص public_key مقابل فحص مسار الإضافة (`target has no public key`) |
+| bundle route | `server.js:1068+`: `req.query.pk` إلزامي — دليل لاختبار الحد الجديد |
+
+## 5. مخرجات الموجة (فرع fix/kwaen4-final-wave-2026-12-20)
+- التزامان: `5be1123` (cherry-pick تحصينات الفرع المعلق b9c21ad) + `4f5756d` (27 إصلاحًا + 27 اختبارًا).
+- 27 ملفًا متغيرًا (+1049/−70) — قائمة `git status` في سجل التنفيذ.
+- سجلات التشغيل المحفوظة: /tmp/wave-tests.log، /tmp/wave-cov.log، /tmp/yijeeb-tests.log (main 764/764)، /tmp/kwaen4-tests2.log (فرع معلق)، /tmp/ci188-logs/ (سجلات CI الخام).
+- **لم يُعدَّل main، لم يُدمج أي PR، لم يُوافق على أي PR، لم تُنفذ أي عملية نشر، لا تغيير على بيانات حقيقية** — كل العمل في clone محلي + فروع جديدة + PR مسودة.
+
+## 7. أدلة الجلسة الثانية — التحقق والدمج (2026-12-20، بإذن المالك)
+| # | الأمر/المصدر | النتيجة |
+|---|---|---|
+| S1 | `npm test` على main@95eda71 (استنساخ جديد) | **764/764 pass، 0 fail، 0 skipped** (137.7s، Node 24.23.0) — إعادة إثبات مستقلة لخط الأساس |
+| S2 | worktree على `origin/fix/kwaen4-final-wave-2026-12-20` (e70e0f3) + `npm ci` + `npm test` | **791/791 pass** (144.2s) |
+| S3 | نفس الفرع بـ`YIJEEB_DB_PASSWORD=<عبارة تدقيق>` + `npm test` | **791/791 pass** (148.0s) — الوضع المشفر |
+| S4 | `npm run lint` على الفرع (بوابة --max-warnings=0) | صفر مشاكل، exit 0 |
+| S5 | تدقيق عيّن على diff الفرع (31 ملفًا، +1137/−87) | حارس `peerKeyVerified` في مواضع اللفّ الخمسة (app.js:358,1768,4013,4046,4066,4180)؛ تعليق BK-003 في server.js:818؛ `required_evidence` في 5 عقود أدوات؛ الملفات الاختبارية الخمسة موجودة فعلاً |
+| S6 | `GET /pulls/46` + check-runs للرأس e70e0f3 | الفحوصات المطلوبة (e2e/server24/server26) ناجحة؛ CodeQL فاشل من الإعداد الافتراضي للمنصة (OP-019) |
+| S7 | سجلات CI run 50623999571 (المحاولة 1) | فشل `server (26)` في اختبار mfa «برمز نافذة ±1» برسالة `invalid 2fa code` — بينما نجح نفس الاختبار في التشغيل الموازي 50624004068 ⇒ عائم زمني (TEST-001)؛ الآلية: `generateTotpCode(secret, offset)` يحسب العداد عند التوليد و`verifyTotp` عند التحقق (نافذة ±1) — تجاوز حد الـ30ث بينهما يُخرج الرمز −1 من النافذة |
+| S8 | `POST /actions/runs/50623999571/rerun-failed-jobs` | المحاولة 2: **success** كاملة — الحماية تزال العائق |
+| S9 | `PUT /pulls/46/merge` (merge_method=merge) | **merged: true** — merge commit `3c159ab51cfd` في main |
+| S10 | `git ls-tree` على رأس فرع audit القديم (da8fa78) | **12 ملفًا فقط** (audit/*.md بلا أي كود) مقابل 339 ملفًا في main ⇒ META-001؛ الدمج كما كان سيحذف المستودع |
+| S11 | إعادة بناء الفرع: main@3c159ab + التقارير المحدثة | الشجرة كاملة 339+12 ملفًا؛ PR #45 يصبح «إضافة 12 تقريرًا، صفر حذف» |
+| S12 | قراءة حزمة التقارير الـ12 كاملة والتحقق البنيوي | معرّفات فريدة بلا تعارض؛ الإحصاء 75 بندًا متسقًا؛ NOT_VERIFIED/Suspected معلنة صراحة |
+
+## 8. حدود المراجعة المعلنة (ما لم يُمكن اختباره)
+1. لا شبكة خارجية ⇒ npm audit حي، TURN حقيقي، UnifiedPush، أثر OOM الديناميكي الكامل (BK-006) — جميعها Suspected/NOT_VERIFIED صراحة.
+2. لا متصفح غير Chromium ولا جهاز iOS/Android ⇒ Insertable Streams/Safari/Samsung NOT_VERIFIED.
+3. لا منصة نشر حية ⇒ autoDeploy الفعلي وbranch protection وخطط Render — افتراضات موثومة لا حقائق.
+4. لا مقارنة vendor bundles بمصادر موثقة ⇒ reproducible-build NOT_VERIFIED.
+5. أي رقم أداء في هذه الحزمة إما مدة اختبارات محلية أو غائب تمامًا — لا توقعات أداء مقدمة كنتائج.
