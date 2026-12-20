@@ -108,17 +108,21 @@ function hotp(secret, counter) {
   const off = h[h.length - 1] & 0x0f;
   return String((h.readUInt32BE(off) & 0x7fffffff) % 1_000_000).padStart(6, "0");
 }
-function verifyTotp(secret, code, window = 1) {
-  const c = Math.floor(Date.now() / 30000);
+// KWAEN-4 (TEST-001): النواة النقية بعدّاد صريح — قابلة للاختبار بعدّادات ثابتة
+// بلا ساعة حائط (عقد tests/totp-window.test.js). verifyTotp غلاف زمني فوقها.
+function verifyTotpAt(secret, code, counter, window = 1) {
   // P0 (مراجعة 2026-12-20): رفض أي مدخل ليس 6 أرقام بالضبط — padEnd كان يحوّل "123" إلى "123000"
   const given = String(code || "").replace(/\s/g, "");
   if (!/^\d{6}$/.test(given)) return false;
   const gb = Buffer.from(given);
   for (let i = -window; i <= window; i++) {
-    const eb = Buffer.from(hotp(secret, c + i));
+    const eb = Buffer.from(hotp(secret, counter + i));
     if (eb.length === gb.length && crypto.timingSafeEqual(eb, gb)) return true;
   }
   return false;
+}
+function verifyTotp(secret, code, window = 1) {
+  return verifyTotpAt(secret, code, Math.floor(Date.now() / 30000), window);
 }
 // للمحاكاة في الاختبارات فقط — لا يُستدعى في مسار الإنتاج
 function generateTotpCode(secret, offset = 0) {
@@ -802,7 +806,7 @@ router.delete("/key-backup", authRequired, (req, res) => {
 });
 
 module.exports = {
-  router, verifyToken, JWT_SECRET, authRequired, sessionValid, generateTotpCode, resolveDevice, setOnPublicKeyChanged,
+  router, verifyToken, JWT_SECRET, authRequired, sessionValid, generateTotpCode, verifyTotp, verifyTotpAt, resolveDevice, setOnPublicKeyChanged,
   setOnSessionsRevoked, sessionsRevoked,
   // G-1: مساعدات مسار جوجل (server/google.js) — نفس دلالات الدخول والجلسات
   createSession, signToken, publicUser, verifySecondFactor, USERNAME_RE,

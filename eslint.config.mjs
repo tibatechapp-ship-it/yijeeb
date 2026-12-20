@@ -45,7 +45,7 @@ export default [
         YijAppLock: "writable", YijWords: "writable", YijASR: "writable",
         YijSign: "writable", YijI18n: "writable", YijMedia: "writable",
         YijBroadcast: "writable", YijCatalog: "writable", YijConvLabels: "writable",
-        YijGoogle: "writable", YijIdentity: "writable", YijInsights: "writable",
+        YijGoogle: "writable", YijIdentity: "writable", YijInsights: "writable", YijTofu: "writable",
         YijListFilters: "writable", YijLocalRules: "writable", YijMerchant: "writable",
         YijReactions: "writable", YijVSearch: "writable", YijAssistant: "writable",
         YijUtil: "writable", // الحزمة النقية المستخرجة (ADR-010 م2) — util-core.js
