@@ -37,18 +37,18 @@ describe("H1: الخزنة المفعّلة لا تُتلف بتفعيل ثان�
   test("تفعيل فوق خزنة مفعّلة ومفتوحة يظل مرفوضًا (السلوك القديم محفوظ)", async () => {
     V.setStorage(V.memoryAdapter());
     V.setClock(() => Date.now());
-    await V.enable("pass-a1");
-    assert.equal(await V.enable("pass-b2"), false);
+    await V.enable("pass-a1-longer");
+    assert.equal(await V.enable("pass-b2-longer"), false);
   });
 
   test("بعد المسح الكامل التفعيل من جديد يعمل (لا حالة باقية)", async () => {
     V.setStorage(V.memoryAdapter());
     V.setClock(() => Date.now());
-    await V.enable("pass-1");
+    await V.enable("pass-1-longer");
     await V.put("x", { v: 1 });
     await V.destroy();
     assert.equal(await V.isConfigured(), false);
-    assert.equal(await V.enable("pass-2"), true);
+    assert.equal(await V.enable("pass-2-longer"), true);
     assert.equal(await V.get("x"), null); // بند المسح لم يعد — سلوك المسح المقصود
   });
 });
