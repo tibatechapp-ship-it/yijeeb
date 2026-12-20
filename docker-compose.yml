@@ -3,6 +3,13 @@ services:
     build: .
     container_name: yijeeb
     restart: unless-stopped
+    # KWAEN-4 (OP-006): تحصين الحاوية — لا امتيازات، لا ترقية، حدود موارد
+    # الخادم لا يحتاج أي صلاحية خاصة: node process + ملفات /data حصرًا
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    pids_limit: 512
     ports:
       - "3000:3000"
     volumes:
@@ -16,8 +23,11 @@ services:
       RTC_STUN: "${RTC_STUN:-stun:${TURN_DOMAIN:-example.com}:3478}"
       # P0-03: خلف بروكسي عكسي اضبط عدد القفزات (nginx واحد أمام الحاوية = 1) — انظر .env.example
       TRUST_PROXY: "${TRUST_PROXY:-0}"
+      # KWAEN-4 (OP-003): نسخ احتياطي مجدول افتراضيًا — كان المسار الذاتي يعمل بلا أي نسخ
+      BACKUP_DIR: "/data/backups"
+      # KWAEN-4 (AG-008): مفتاح ارتكاز سجل الوكلاء خارج القاعدة — يُولّده entrypoint
+      # ويحفظه في /data إذا غاب؛ القيم اليدوية من .env تمرر فوقه
       #   JWT_SECRET: "ضع-سرًا-عشوائيًا-طويلًا-هنا"
-      #   BACKUP_DIR: "/data/backups"
       #   STATS_KEY: ""
       #   ANDROID_PACKAGE_NAME: "${ANDROID_PACKAGE_NAME:-app.yijeeb.twa}"
       #   ANDROID_CERT_FINGERPRINTS: "${ANDROID_CERT_FINGERPRINTS:-}"
@@ -32,6 +42,12 @@ services:
     image: coturn/coturn:latest
     container_name: yijeeb-coturn
     restart: unless-stopped
+    # KWAEN-4 (OP-006): نفس تحصين الخادم — ريليه الوسائط لا يحتاج امتيازات كاملة
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 256
     command: >
       -n
       --realm=${TURN_DOMAIN:-example.com}

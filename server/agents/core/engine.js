@@ -129,6 +129,24 @@ class ExecutionEngine {
       return this._reject(action, actorId,
         "هذا الإجراء يتطلب موافقة مرتبطة قبل التنفيذ (بوابة العقد الحتمية)", approvalId);
     }
+    // KWAEN-4 (AG-004): كان الفحص «وجود نص في المعرف» فقط — أي مسار يمرر نصًا مصطنعًا
+    // (مثل "sched_"+id أو "FAKE") يتجاوز العقد. الربط الآن بموافقة حقيقية:
+    // موجودة في المخزن + لصاحب الطلب نفسه + معتمدة فعلاً (approved أو executed —
+    // «executed» تحفظ مشروعية التنفيذ المجدول عبر الموافقة نفسها بعد أول استخدام).
+    if (decision.requires_approval && approvalId != null) {
+      const appr = this.store.getApproval(approvalId);
+      if (!appr || appr.user_id !== String(actorId) || (appr.status !== "approved" && appr.status !== "executed")) {
+        return this._reject(action, actorId,
+          "معرف الموافقة لا يشير إلى موافقة معتمدة لصاحب الطلب — لا تنفيذ", approvalId);
+      }
+      if (appr.tool !== action.tool) {
+        // مسار مركّب موثق (الجدولة): موافقة schedule.manage تغطي الإجراء المخزّن المُلّف بها —
+        // يُسجّل صراحةً في السجل ليكون قابلاً للتدقيق لا صامتًا
+        this.ledger.append("approval.composite.use", String(actorId), {
+          approval_id: approvalId, contract_tool: appr.tool, executed_tool: action.tool,
+        });
+      }
+    }
 
     let result;
     try {

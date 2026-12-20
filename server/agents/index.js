@@ -183,14 +183,18 @@ function build_runtime({ dataDir, io = null, pushModule = null, yijeebDbPath = n
         }
         ctx.emitToUser(r.user_id, "agent:reminder:fired", { reminder_id: r.id, text: r.text });
       }
-      // جدولة مستحقة (P1-4) → تنفيذ عبر المحرك نفسه بالموافقة المحفوظة
+      store.resetStuckExecuting(new Date(nowMs - 10 * 60 * 1000).toISOString());
+      // جدولة مستحقة (P1-4) → مطالبة ذرية ثم تنفيذ عبر المحرك نفسه بالموافقة المحفوظة
       for (const job of store.dueSchedules(nowMs)) {
         try {
+          if (!store.claimDueSchedule(job.id)) continue; // نسخة أخرى/دورة أخرى طالبتها
           const payload = JSON.parse(job.action_json);
+          // KWAEN-4 (AG-004): بلا «sched_» مصطنعة — المعرف إما موافقة حقيقية مخزنة
+          // أو لا شيء، والبوابة ترفض الموافقات المزورة صراحةً
           const rec = engine.execute(
             { tool: payload.tool, args: payload.args, summary: payload.summary },
             job.owner_id,
-            job.approval_id || "sched_" + job.id,
+            job.approval_id || null,
           );
           store.markScheduleExecuted(job.id, rec.status === "rejected" ? "failed" : rec.status);
           try { ledger.append("schedule.executed", job.owner_id, { schedule_id: job.id, tool: payload.tool, status: rec.status }); } catch { /* */ }
@@ -221,7 +225,19 @@ function build_runtime({ dataDir, io = null, pushModule = null, yijeebDbPath = n
   startSweep();
 
   // P0 (مراجعة 2026-12-20): محو بيانات المستخدم من agents.db وملفاته عند حذف الحساب
-  const purgeUser = (userId) => store.purgeUser(userId);
+  // KWAEN-4 (AG-009): تحوير أحداث السجل قبل محو الجداول — المحتوى وactor كانا يبقيان
+  // مقتطفات من كلمات المستخدم في ledger_events إلى الأبد رغم purgeUser
+  const purgeUser = (userId) => {
+    let purgeInfo = { rewritten: 0 };
+    try { purgeInfo = ledger.anonymizeUser(userId); } catch { /* يُكمَل المحو الجدولي رغم ذلك */ }
+    const purged = store.purgeUser(userId);
+    try {
+      ledger.append("user.purged", "system", {
+        user: "purged", rows: (purged && purged.rows) || 0, ledger_events_rewritten: (purgeInfo && purgeInfo.rewritten) || 0,
+      });
+    } catch { /* السجل اختياري — المحو نفسه تم */ }
+    return purged;
+  };
 
   return { orchestrator, engine, router, registry, ledger, store, memory, attach, sweep, stop, purgeUser, emitToUser: ctx.emitToUser, catalog: AGENTS_CATALOG };
 }

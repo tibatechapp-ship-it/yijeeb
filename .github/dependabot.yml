@@ -4,6 +4,20 @@ updates:
     directory: "/server"
     schedule:
       interval: "weekly"
+  # KWAEN-4 (OP-008): فجوات المراقبة — اعتماديات e2e وصورة القاعدة وحزم أندرويد
+  # كانت خارج التحديث الآلي فتبقى قديمة شهورًا بلا أي PR
+  - package-ecosystem: "npm"
+    directory: "/e2e"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "gradle"
+    directory: "/android"
+    schedule:
+      interval: "weekly"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

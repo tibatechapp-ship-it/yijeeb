@@ -5,6 +5,9 @@ services:
     name: yijeeb-chat
     runtime: node
     plan: free
+    # KWAEN-4 (OP-001): النشر اليدوي بعد نجاح CI حصرًا — كان كل push إلى main
+    # ينشر تلقائيًا حتى لو فشلت كل بوابات الجودة فيخترق الإنتاج كود أحمر
+    autoDeploy: false
     region: frankfurt
     rootDir: server
     buildCommand: npm ci --omit=dev

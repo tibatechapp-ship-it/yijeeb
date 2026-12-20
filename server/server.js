@@ -8,7 +8,7 @@ const { Server } = require("socket.io");
 const { db, dbPath, stmts, saveMessage, getHistory, getHistoryAfter, stats, ensureRoutingToken } = require("./db");
 const { router: authRouter, verifyToken, authRequired, sessionValid, setOnPublicKeyChanged, setOnSessionsRevoked, sessionsRevoked } = require("./auth");
 // G-1: الدخول عبر جوجل + الحفظ السحابي المشفر للمراسلات (server/google.js)
-const { router: googleRouter } = require("./google");
+const { router: googleRouter, verifyGoogleIdToken } = require("./google"); // KWAEN-4: مسار إعادة المصادقة بالحذف
 const aw = require("./aw"); // hardening-r2 م3: كل معالج async يُغلّف — الرفض يذهب إلى errorHandler لا يعلّق الطلب
 const { normalizeAddress, verifyEcdsaP256Raw, isValidP256PublicKey } = require("./address");
 const security = require("./security");
@@ -106,7 +106,12 @@ app.use("/api/auth", googleRouter); // G-1: /google/config و /google
 
 // ===== Health + Stats =====
 // إصلاح N-10 (مراجعة v2.0): بلا إحصاءات أعمال للعامة — العدود المحمية خلف /api/stats
-app.get("/health", (_q, res) => res.json({ ok: true, app: "yijeeb-chat", uptime: process.uptime() }));
+app.get("/health", (_q, res) => {
+  // KWAEN-4 (OP-014): فحص DB رخيص — الحاوية السليمة يجب أن تعني قاعدة قابلة للقراءة،
+  // وإلا تفشل healthcheck وتُعاد الحاوية بدل بقاء أخضر فوق قاعدة ميتة
+  try { db.prepare("SELECT 1").get(); } catch { return res.status(503).json({ ok: false, app: "yijeeb-chat" }); }
+  res.json({ ok: true, app: "yijeeb-chat", uptime: process.uptime() });
+});
 
 // P1-5: فحص عميق — سلامة DB، الذاكرة، المساحة، نسبة الأخطاء (محمي بنفس مفتاح /metrics)
 app.get("/health/deep", (req, res) => {
@@ -187,10 +192,16 @@ app.post(
     if (used + raw.byteLength > STORAGE_QUOTA_BYTES) return res.status(413).json({ error: "quota exceeded", used, quota: STORAGE_QUOTA_BYTES });
 
     const id = crypto.randomBytes(16).toString("hex");
-    // إصلاح N-03 (مراجعة v2.0): كتابة غير متزامنة — كان writeFileSync يجمد حلقة الأحداث حتى 30MB
-    // (الكتابة نفسها مقصودة بالتصميم: تخزين أغلفة مشفرة طرف-لطرف — ADR-009)
-    await fs.promises.writeFile(path.join(UPLOAD_DIR, id + ".bin"), raw);
+    // KWAEN-4 (BK-005): الإدراج قبل الكتابة يغلق نافذة TOCTOU بين فحص الحصة والإدراج —
+    // بلا await بينهما فلا تداخل في Node أحادي الخيط؛ فشل الكتابة يمحو الصف فورًا
+    // KWAEN-4 (DB-007): صلاحية 0600 من اللحظة الأولى — كل أصل حساس آخر يحصل عليها صراحةً
     stmts.insertAttachment.run(id, convId, req.user.id, raw.byteLength, Date.now());
+    try {
+      await fs.promises.writeFile(path.join(UPLOAD_DIR, id + ".bin"), raw, { mode: 0o600 });
+    } catch (e) {
+      try { db.prepare("DELETE FROM attachments WHERE id = ?").run(id); } catch { /* لا نطغى على الخطأ الأصلي */ }
+      throw e; // aw يمرره إلى errorHandler
+    }
     res.json({ id, size: raw.byteLength });
   })
 );
@@ -335,7 +346,10 @@ app.post("/api/conversations", authRequired, (req, res) => {
     stmts.addMember.run(cid, req.user.id, "owner", Date.now());
     for (const entry of memberList) {
       const u = findMember(entry);
-      if (u && !seenIds.has(String(u.id))) { seenIds.add(String(u.id)); stmts.addMember.run(cid, u.id, "member", Date.now()); }
+      if (!u) continue;
+      // KWAEN-4 (BK-010): توحيد حارس إضافة الأعضاء — DM بلا مفتاح الطرف يُنشأ ثم يفشل اشتقاق ECDH عميلًا
+      if (!u.public_key) { db.exec("ROLLBACK"); return res.status(400).json({ error: "member has no public key" }); }
+      if (!seenIds.has(String(u.id))) { seenIds.add(String(u.id)); stmts.addMember.run(cid, u.id, "member", Date.now()); }
     }
     db.exec("COMMIT");
     res.json({ id: cid });
@@ -404,6 +418,9 @@ app.post("/api/conversations/:id/members", authRequired, (req, res) => {
   if (stmts.isMember.get(req.params.id, target.id)) return res.status(409).json({ error: "already a member" });
 
   stmts.addMember.run(req.params.id, target.id, "member", Date.now());
+  // KWAEN-4 (DB-006): كل تغيّر عضوية يرفع الإصدار — العضو الجديد بلا مفتاح، والعلم يجبر
+  // أول مشرف يفتح المحادثة على اللف بدل بقاء «مفتوحة على إصدار لا يراه العضو الجديد»
+  stmts.setKeyRotationPending.run(1, req.params.id);
   io.to("conv:" + req.params.id).emit("member:added", { conversationId: Number(req.params.id), userId: target.id, username: target.username }); // جولة 2026-12 (RV-ع5): conversationId في بث الغرفة — كان علاج المفتاح الحي عند المشرفين ميتًا بلا هويته
   // المرحلة 3 (تقييم): العضو المضاف ليس في غرفة المحادثة بعد — نسخة مباشرة له ليعالج مفتاحه فورًا
   emitToUser(target.id, "member:added", { conversationId: Number(req.params.id), userId: target.id, username: target.username });
@@ -424,12 +441,21 @@ app.delete("/api/conversations/:id/members/:userId", authRequired, (req, res) =>
   if (!targetRole) return res.status(404).json({ error: "not a member" });
   if (targetRole.role === "owner") return res.status(403).json({ error: "owner cannot be removed" });
   if (role.role === "admin" && targetRole.role === "admin") return res.status(403).json({ error: "admins cannot remove admins" });
-  stmts.removeMember.run(req.params.id, targetId);
-  stmts.deleteGroupKeyForUser.run(req.params.id, targetId);
-  stmts.deleteKeyVersionsForUser.run(req.params.id, targetId); // تقليل الاحتفاظ — ملفوفات غير عضو لا تُخدَم أصلًا
-  // الجولة البحثية (درس MLS RFC 9420 / Sender-Keys): المُزال كان يعرف المفتاح الحالي —
-  // العلم يضمن أن أول مشرف يفتح المحادثة يلف إصدارًا جديدًا حتى بلا مشرف متصل لحظة الإزالة
-  stmts.setKeyRotationPending.run(1, req.params.id);
+  // KWAEN-4 (DB-005/BK-004): الذرية — كانت 4 عبارات متتالية بلا معاملة، فشل منتصفها
+  // يترك عضوًا مزالًا بلا محو ملفوفاته أو علم تدوير مفقود في مسار أمني بالذات
+  db.exec("BEGIN");
+  try {
+    stmts.removeMember.run(req.params.id, targetId);
+    stmts.deleteGroupKeyForUser.run(req.params.id, targetId);
+    stmts.deleteKeyVersionsForUser.run(req.params.id, targetId); // تقليل الاحتفاظ — ملفوفات غير عضو لا تُخدَم أصلًا
+    // الجولة البحثية (درس MLS RFC 9420 / Sender-Keys): المُزال كان يعرف المفتاح الحالي —
+    // العلم يضمن أن أول مشرف يفتح المحادثة يلف إصدارًا جديدًا حتى بلا مشرف متصل لحظة الإزالة
+    stmts.setKeyRotationPending.run(1, req.params.id);
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    return res.status(500).json({ error: "member removal failed" });
+  }
   // درس المراجعة 2026-12-16 (العضو المُزال): يخرج من غرفة المحادثة فورًا —
   // وكان يبقى مستقبِلًا أحداث الغرفة بعد إزالته. ثم يُبلغ شخصيًا لأنه خرج من الغرفة.
   leaveConvRooms(targetId, Number(req.params.id));
@@ -656,20 +682,26 @@ app.get("/api/backup/export", authRequired, (req, res) => {
   // v4-ع4: سقف إجمالي على التصدير — 50×5000 بلا سقف كان يجلب 250k صفًا متزامنًا
   // ويبنيها في الذاكرة (جليد حلقة أحداث/نفاد ذاكرة بتكرار النداء). مطابق لسقف الاستيراد.
   const EXPORT_TOTAL_CAP = 5000;
+  // KWAEN-4 (BK-006): سقف العدّ رسائل لا بايتات — كل رسالة حتى WIRE_CIPHER_MAX=600KB
+  // كان يعني استجابة حتى ~3GB تُبنى كسلسلة واحدة في الذاكرة (OOM بتكرار النداء).
+  const EXPORT_BYTE_CAP = 24 * 1024 * 1024;
   let exported = 0;
+  let approxBytes = 0;
+  let truncated = false;
   for (const c of convs.slice(0, 50)) {
-    if (exported >= EXPORT_TOTAL_CAP) break;
+    if (exported >= EXPORT_TOTAL_CAP || truncated) break;
     const hist = getHistory(c.id, Math.min(5000, EXPORT_TOTAL_CAP - exported), null);
-    exported += hist.messages.length;
-    out.push({
-      type: c.type, name: c.name, keyVersion: c.keyVersion,
-      messages: hist.messages.map((m) => ({
-        type: m.type, ciphertext: m.ciphertext, iv: m.iv, time: m.time, key_version: m.key_version,
-      })),
-    });
+    const msgs = hist.messages.map((m) => ({
+      type: m.type, ciphertext: m.ciphertext, iv: m.iv, time: m.time, key_version: m.key_version,
+    }));
+    const convBytes = msgs.reduce((n, m) => n + String(m.ciphertext || "").length + String(m.iv || "").length + 64, 0);
+    if (approxBytes > 0 && approxBytes + convBytes > EXPORT_BYTE_CAP) { truncated = true; break; }
+    approxBytes += convBytes;
+    exported += msgs.length;
+    out.push({ type: c.type, name: c.name, keyVersion: c.keyVersion, messages: msgs });
   }
   res.json({
-    v: 1, exportedAt: Date.now(),
+    v: 1, exportedAt: Date.now(), truncated,
     user: { username: req.user.username, public_key: req.user.public_key, address: req.user.address },
     conversations: out,
   });
@@ -783,20 +815,33 @@ app.delete("/api/account", authRequired, aw(async (req, res) => {
   const body = req.body || {};
   const u = stmts.findUserCredentialsById.get(req.user.id);
   if (!u) return res.status(404).json({ error: "user not found" });
-  const googleOnly = !!u.google_sub;
-  if (!googleOnly) {
-    if (typeof body.password !== "string" || !body.password) {
+  // KWAEN-4 (BK-003): كان googleOnly = !!u.google_sub — أي حساب سُجّل بكلمة مرور ثم
+  // رُبط بجوجل بالبريد الموثق كان يقفز فوق تأكيد كلمة المرور. الربط الآن:
+  // التأكيد بكلمة المرور لكل حساب بهاش فعلي ($2…)، أو إعادة إثبات هوية جوجل طازجة.
+  // حسابات جوجل الصرفة (بلا كلمة مرور محلية «») تبقى دون تأكيد إضافي.
+  const realHash = typeof u.password_hash === "string" && u.password_hash.startsWith("$2");
+  let confirmed = false;
+  if (realHash) {
+    if (typeof body.password === "string" && body.password) {
+      try { confirmed = await bcrypt.compare(body.password, u.password_hash); } catch { confirmed = false; }
+      if (!confirmed) return res.status(403).json({ error: "wrong credentials" });
+    } else if (u.google_sub && typeof body.google_id_token === "string" && body.google_id_token) {
+      try {
+        const gp = await verifyGoogleIdToken(body.google_id_token);
+        confirmed = !!(gp && gp.sub === u.google_sub); // رمز ID طازج ≤10 دقائق موقّع من جوجل
+      } catch { confirmed = false; }
+      if (!confirmed) return res.status(403).json({ error: "invalid google credential" });
+    } else {
       return res.status(400).json({ error: "password confirmation required" });
     }
-    let ok = false;
-    try { ok = await bcrypt.compare(body.password, u.password_hash); } catch { ok = false; }
-    if (!ok) return res.status(403).json({ error: "wrong credentials" });
   }
   const anon = "deleted_" + crypto.randomBytes(8).toString("hex");
   // P0: hashSync كان يجمد حلقة الأحداث عند حذف كل حساب — hash غير متزامن
   const deadHash = await bcrypt.hash(crypto.randomBytes(24).toString("base64"), 10);
   db.exec("BEGIN");
+  let orphanAttachmentIds = [];
   try {
+    stmts.markRotationPendingForUserConvs.run(u.id); // KWAEN-4 (DB-003) قبل محو العضويات
     stmts.anonymizeUser.run(anon, deadHash, u.id);
     stmts.deleteSessionsForUser.run(u.id);
     stmts.deleteRefreshTokensForUser.run(u.id); // YJ-11: عائلات التحديث تُمحى في معاملة الحذف نفسها
@@ -813,11 +858,31 @@ app.delete("/api/account", authRequired, aw(async (req, res) => {
     stmts.deleteGroupKeyVersionsForUser.run(u.id);
     stmts.deleteRoomJoinRequestsForUser.run(u.id);
     stmts.deleteRoomLinksForUser.run(u.id);
+    stmts.deleteDeviceEventsForUser.run(u.id); // KWAEN-4 (BK-002/DB-001): أحداث الأجهزة كانت تنجو
+    stmts.deleteTotpRecoveryForUser.run(u.id); // KWAEN-4 (BK-002/DB-002): هاشات رموز الاسترداد
+    stmts.deleteStoryKeysForUser.run(u.id); // KWAEN-4 (BK-002): مفاتيح قصص الآخرين التي يحملها
     stmts.deleteMembershipsForUser.run(u.id);
+    // KWAEN-4 (BK-001/DB-004): المحادثات التي لم يعد لها أي عضو تُحذف كاملة (رسائلها
+    // ومرفقاتها صفوفًا) وملفاتها تُجمع للفك بعد الالتزام — بلا await داخل المعاملة
+    for (const oc of stmts.listOrphanConversationIds.all()) {
+      orphanAttachmentIds.push(...stmts.listConversationAttachmentIds.all(oc.id).map((r) => r.id));
+      stmts.deleteConversationChildren.run(oc.id);
+      stmts.deleteConversationJoinRequests.run(oc.id);
+      stmts.deleteConversationRoutingTokens.run(oc.id);
+      stmts.deleteConversationGroupKeys.run(oc.id);
+      stmts.deleteConversationGroupKeyVersions.run(oc.id);
+      stmts.deleteConversationMessages.run(oc.id);
+      stmts.deleteConversationAttachments.run(oc.id);
+      stmts.deleteConversationRow.run(oc.id);
+    }
     db.exec("COMMIT");
   } catch (e) {
     db.exec("ROLLBACK");
     return res.status(500).json({ error: "account deletion failed" });
+  }
+  // فك ملفات المرفقات اليتيمة بعد الالتزام (نمط leave — فشل القرص لا يعيد الحذف)
+  for (const id of orphanAttachmentIds) {
+    fs.promises.unlink(path.join(UPLOAD_DIR, id + ".bin")).catch(() => {});
   }
   // P0 (مراجعة 2026-12-20): حق المحو (PDPL) — بيانات المستخدم في agents.db كانت تبقى
   // بعد حذف الحساب (ذاكرة/معرفة/تذكيرات/موافقات/أرشيف/مستندات/صادرات وملفاتها)
@@ -962,7 +1027,18 @@ app.post("/api/rooms/:id/requests/:reqId", authRequired, (req, res) => {
   if (decision === "approve") {
     const target = stmts.findUserById.get(row.user_id);
     if (!target) return res.status(404).json({ error: "user not found" });
-    stmts.addMember.run(req.params.id, row.user_id, "member", Date.now());
+    // KWAEN-4 (BK-011): سباق عضوية قائمة كان ينفجر PK في 500 — رفض صريح بـ409
+    if (stmts.isMember.get(req.params.id, row.user_id)) return res.status(409).json({ error: "already a member" });
+    // KWAEN-4 (DB-005/DB-006): ذرية الإضافة + علم التدوير (نمط removeMember)
+    db.exec("BEGIN");
+    try {
+      stmts.addMember.run(req.params.id, row.user_id, "member", Date.now());
+      stmts.setKeyRotationPending.run(1, req.params.id);
+      db.exec("COMMIT");
+    } catch (e) {
+      db.exec("ROLLBACK");
+      return res.status(500).json({ error: "approval failed" });
+    }
     try { ensureRoutingToken(req.params.id, row.user_id); } catch { /* يُنشأ عند أول قائمة محادثات */ }
     io.to("conv:" + req.params.id).emit("member:added", { conversationId: Number(req.params.id), userId: target.id, username: target.username }); // جولة 2026-12 (RV-ع5): conversationId في بث الغرفة — كان علاج المفتاح الحي عند المشرفين ميتًا بلا هويته
     emitToUser(target.id, "member:added", { conversationId: Number(req.params.id), userId: target.id, username: target.username });
@@ -1065,7 +1141,7 @@ app.post("/api/prekeys", authRequired, (req, res) => {
   }
   res.json({ ok: true, spk_kid: spkKid, unused_opks: c });
 });
-app.get("/api/prekeys/bundle", authRequired, (req, res) => {
+app.get("/api/prekeys/bundle", authRequired, security.bundleLimiter, (req, res) => {
   // حالة الذات (بلا استهلاك) — يعرف العميل ذخيرته قبل رفع دفعة جديدة
   if (req.query.self === "1") {
     const spk = stmts.currentSpk.get(req.user.id);
@@ -1105,6 +1181,9 @@ app.get("/api/prekeys/priv-wrap", authRequired, (req, res) => {
 
 // TYB-6: معالج الأخطاء بعد كل المسارات — كان مسجلًا قبل مسارات /api/rooms/* فتجاوزتها
 // أخطاؤها إلى المعالج الافتراضي لـExpress (يسرب كومة التتبع في الإنتاج)
+// KWAEN-4 (BK-014): أي مسار API غير معروف يعيد JSON متجانس — كان الرد الافتراضي
+// صفحة HTML «Cannot GET» تربك العملاء المتكاملة وتكشف بصمة الإطار
+app.use("/api", (_req, res) => res.status(404).json({ error: "not found" }));
 app.use(security.errorHandler);
 
 // ===== Socket.IO =====
@@ -1562,6 +1641,9 @@ function sweepOnce() {
     // جولة المراجعة 2026-12-17: كنس مدخلات حارس 2FA المنتهية — الخريطة كانت تنمو
     // بلا كنس (clearExpired معرَّف بلا مستدعٍ)؛ كل مسح دوري يرمي الصفوف الميتة
     try { mfaGuard.clearExpired(now); } catch { /* تحسين — فشله لا يمنع الكنس */ }
+    // KWAEN-4 (DB-011): احتفاظ الجلسات — المُبطلة أقدم من 30 يومًا تُحذف؛ ip/user_agent
+    // كانت تبقى صفوفًا دائمة بلا أي سقف احتفاظ عكس سياسة الحد التشغيلي المعلن
+    try { stmts.deleteRevokedSessionsBefore.run(now - 30 * 86400000); } catch { /* تحسين */ }
   } catch (e) { console.error("[sweep]", e.message); }
 }
 sweepOnce(); // كنس الإقلاع
@@ -1572,7 +1654,14 @@ function gracefulShutdown(sig) {
   console.log(`[shutdown] ${sig} — إغلاق رشيق…`);
   if (backupTimer) { clearInterval(backupTimer); backupTimer = null; }
   if (agentsRuntime) { try { agentsRuntime.stop(); } catch { /* أُغلق سابقًا */ } }
-  server.close(() => process.exit(0));
+  // KWAEN-4 (OP-004): إغلاق مقابس WebSocket الحية — بلاها لا يكتمل server.close()
+  // أبدًا ويُقتل العملية قسرًا بعد 5 ثوانٍ فيقطع الاتصال بلا أحداث إنهاء
+  try { io.close(); } catch { /* قد يكون مغلقالً */ }
+  server.close(() => {
+    // KWAEN-4 (OP-004): دمج WAL في الملف قبل الخروج — نافذة استعادة أضيق عند إعادة التشغيل
+    try { db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); } catch { /* ليس حرجًا — WAL آمن */ }
+    process.exit(0);
+  });
   setTimeout(() => process.exit(0), 5000).unref();
 }
 process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));

@@ -77,6 +77,61 @@ class AuditLedger {
   tailForUser(actor, limit = 12) {
     return this.store.ledgerTailByActor(String(actor), limit);
   }
+
+  /* KWAEN-4 (AG-009): حق المحو — أحداث المستخدم المحذوف كانت تحتفظ بمقتطفات محتواه
+     (summary/text في approval.requested وسجلات الجدولة) ولمعرّفه في actor إلى الأبد.
+     المنهج: تحوير actor + مسح حقول المحتوى في أحداثه ثم إعادة بناء السلسلة من أول
+     حدث معدّل وإعادة ختم نقاط الارتكاز المتأثرة بالمفتاح نفسه — السلسلة تبقى
+     صالحة لـverifyIntegrity والمحو موثّق بحدث purge صريح من المستدعي. */
+  _scrubPayload(payload) {
+    const SCRUB = new Set(["summary", "text", "title", "note", "content", "value", "name"]);
+    const REDACTED = "[تم المحو — حذف الحساب]";
+    if (!payload || typeof payload !== "object") return payload;
+    const out = { ...payload };
+    for (const k of Object.keys(out)) {
+      if (SCRUB.has(k) && typeof out[k] === "string" && out[k]) out[k] = REDACTED;
+      else if (k === "args" && out[k] && typeof out[k] === "object" && !Array.isArray(out[k])) {
+        const args = { ...out[k] };
+        for (const ak of Object.keys(args)) {
+          if (SCRUB.has(ak) && typeof args[ak] === "string" && args[ak]) args[ak] = REDACTED;
+        }
+        out[k] = args;
+      }
+    }
+    return out;
+  }
+
+  anonymizeUser(actor) {
+    const uid = String(actor);
+    const events = this.store.allLedgerEvents();
+    const firstAffected = events.findIndex((e) => e.actor === uid);
+    if (firstAffected === -1) return { rewritten: 0, first_seq: null };
+    const firstSeq = events[firstAffected].seq;
+    let rewritten = 0;
+    let prev = "GENESIS";
+    for (const ev of events) {
+      if (ev.seq >= firstSeq) {
+        if (ev.actor === uid) {
+          ev.actor = "purged";
+          ev.payload = this._scrubPayload(ev.payload);
+          rewritten++;
+        }
+        ev.prev_hash = prev;
+        ev.hash = this._computeHash(ev.seq, ev.kind, ev.actor, ev.ts, ev.payload, prev);
+        this.store.updateLedgerEvent(ev.seq, ev.kind, ev.actor, ev.ts, ev.payload, ev.prev_hash, ev.hash);
+      }
+      prev = ev.hash;
+    }
+    // نقاط الارتكاز عند أو بعد أول تعديل: chain_hash تغيّر — تُعاد بختمها بالمفتاح نفسه
+    for (const anchor of this.store.allLedgerAnchors()) {
+      if (anchor.seq >= firstSeq) {
+        const ev = events.find((e) => e.seq === anchor.seq);
+        if (ev) this._sealAnchor(anchor.seq, ev.hash);
+      }
+    }
+    this._prevHash = events.length ? events[events.length - 1].hash : "GENESIS";
+    return { rewritten, first_seq: firstSeq };
+  }
 }
 
 module.exports = { AuditLedger };

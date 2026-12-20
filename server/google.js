@@ -173,13 +173,13 @@ router.post("/google", aw(async (req, res) => {
     const email = typeof payload.email === "string" && payload.email_verified === true ? String(payload.email).toLowerCase() : null;
     // بريد موثق غير مأخوذ (فحصنا الربط أعلاه) يُسجل — غير الموثق لا يُسجل أصلًا
     const username = usernameFromEmail(email || payload.sub);
-    const randomPassword = crypto.randomBytes(32).toString("base64url"); // غير قابل للتخمين
-    const bcrypt = require("bcryptjs");
-    const hash = await bcrypt.hash(randomPassword, 12); // YJ-14
+    // KWAEN-4 (BK-003 2026-12-20): كان يُخزَّن هاش bcrypt لكلمة عشوائية مُهمَلة —
+    // يجعل الحساب المرتبط لاحقًا يبدو «ذات كلمة مرور» ويقفز فوق تأكيد الحذف،
+    // ويجعل المقارنة على «» ترمي. الحساب الصرف بجوجل بلا كلمة مرور محلية: "" صراحةً.
     const loc = ["ar", "en", "fr"].includes(locale) ? locale : "ar";
     let info;
     try {
-      info = stmts.insertGoogleUser.run(username, email, payload.sub, email, hash, publicKey, address, loc, Date.now());
+      info = stmts.insertGoogleUser.run(username, email, payload.sub, email, "", publicKey, address, loc, Date.now());
     } catch (e) {
       return res.status(409).json({ error: "username taken" });
     }

@@ -273,6 +273,18 @@ class AgentStore {
   }
 
   /* ---------------- الإشعارات ---------------- */
+  /* KWAEN-4 (AG-012/AG-013): عدّادات الحصص — كان نمو kb/docs بلا سقف والإشعارات المتبادلة
+     بلا حصة قناة إزعاج بين مستخدمين يشتركون محادثة. */
+  countKb(ownerId) {
+    return this.db.prepare("SELECT COUNT(*) AS c FROM kb WHERE owner_id = ?").get(String(ownerId)).c;
+  }
+  countDocs(ownerId) {
+    return this.db.prepare("SELECT COUNT(*) AS c FROM docs WHERE owner_id = ?").get(String(ownerId)).c;
+  }
+  countRecentNotificationsTo(targetId, senderId, sinceIso) {
+    return this.db.prepare("SELECT COUNT(*) AS c FROM notifications WHERE to_user_id = ? AND sender_id = ? AND created_at >= ?")
+      .get(String(targetId), String(senderId), sinceIso).c;
+  }
   insertNotification(e) {
     this.db.prepare(
       "INSERT INTO notifications (id, to_user_id, text, due_at, sender_id, status, created_at) VALUES (?, ?, ?, ?, ?, 'unread', ?)"
@@ -419,8 +431,25 @@ class AgentStore {
   dueSchedules(nowMs) {
     return this.db.prepare("SELECT * FROM schedules WHERE status = 'pending' AND run_at <= ?").all(nowMs);
   }
+  /* KWAEN-4 (AG-006): مطالبة ذرية قبل التنفيذ — كانت نافذة الانهيار بين execute و
+     markScheduleExecuted تنتج تنفيذًا مزدوجًا عند إعادة الإقلاع (at-least-once بلا مفتاح). */
+  claimDueSchedule(id) {
+    return this.db.prepare("UPDATE schedules SET status = 'executing', executed_at = ? WHERE id = ? AND status = 'pending'")
+      .run(new Date().toISOString(), String(id)).changes === 1;
+  }
+  /* KWAEN-4 (AG-006): استرجاع بعد الانهيار — مجدولة عالقة في executing أقدم من السماحية
+     تعود pending ليُعاد محاولتها بدل تعلقها إلى الأبد. */
+  resetStuckExecuting(beforeIso) {
+    return this.db.prepare("UPDATE schedules SET status = 'pending' WHERE status = 'executing' AND executed_at != '' AND executed_at < ?")
+      .run(beforeIso).changes;
+  }
   markScheduleExecuted(id, status = "executed") {
     this.db.prepare("UPDATE schedules SET status = ?, executed_at = ? WHERE id = ?").run(status, new Date().toISOString(), String(id));
+  }
+  /* KWAEN-4 (AG-009): إعادة كتابة حدث سجل بعد تحوير محتواه — جزء من purge/anonymize */
+  updateLedgerEvent(seq, kind, actor, ts, payload, prevHash, hash) {
+    this.db.prepare("UPDATE ledger_events SET kind = ?, actor = ?, ts = ?, payload_json = ?, prev_hash = ?, hash = ? WHERE seq = ?")
+      .run(kind, actor, ts, JSON.stringify(payload), prevHash, hash, seq);
   }
 }
 

@@ -346,6 +346,20 @@ function trError(m) {
   return m;
 }
 
+// KWAEN-4 (FE-004): تهريب HTML لكل نص يُحقن عبر innerHTML — النمط يمنع انزلاق
+// ترجمة/بيانات مستقبلية تحوي وسومًا (القوالب الحالية first-party ثابتة فقط)
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+// KWAEN-4 (CR-002): التحقق العنواني قبل لفّ أي مفتاح لمفتاح عام قادم من الخادم —
+// العنوان = SHA-256(pubkey) مثبت خادمًا وعميلًا. خادم مخترق يستبدل public_key عضو
+// يكشفه عدم تطابق الاشتقاق فلا يُلف له مفتاح المجموعة/القصة أبدًا (كان يُلف بلا فحص).
+function peerKeyVerified(publicKey, address) {
+  if (!publicKey || !address) return false;
+  try { return YijIdentity.deriveAddress(publicKey) === address; } catch { return false; }
+}
+
 // ===== envelope E2EE =====
 // WS-3.4: محادثات DM تُغلّف عبر Double Ratchet (سرية أمامية) — الخادم ينقل
 // الحمولة معتمًا؛ الترويسة داخل حقل النص بشكل JSON{v:2}، والباقي بالمسار القديم.
@@ -1250,6 +1264,12 @@ function leaveApp() {
   state.socket = null; state.token = null; state.user = null;
   state.refresh = null; // YJ-11: الخروج يمحو الزوج كاملًا
   state.envCache.clear(); state.online.clear();
+  // KWAEN-4 (FE-013): مسح الحالة المتطايرة — كانت أسماء المحادثات والأعضاء والسجلات
+  // التجارية وعبارة قفل الهوية تبقى في ذاكرة التبويب بعد الخروج (دخول حساب آخر بنفس التبويب)
+  state.convs = []; state.activeConv = null; state.activeKey = null; state.activeKeyVersion = null;
+  state.membersMap = {}; state.pins = state.pins || {}; state.labels = state.labels || [];
+  mLedger = {}; mCatalog = {}; gidx = {}; reactStore = {};
+  identityLockPass = null;
   state.keyWrapSynced = false; state.keyTransferDone = false;
   clearSessionToken();
   clearRefreshToken();
@@ -1744,7 +1764,8 @@ function connectSocket() {
       const { members } = await api(`/api/conversations/${conversationId}/members`);
       const me = members.find((m) => m.id === state.user.id);
       const target = members.find((m) => m.id === userId);
-      if (!me || !["owner", "admin"].includes(me.role) || !target || !target.public_key) return;
+      // KWAEN-4 (CR-002): لا لفّ لمفتاح عام لا يشتق منه عنوان العضو المعلن
+      if (!me || !["owner", "admin"].includes(me.role) || !target || !peerKeyVerified(target.public_key, target.address)) return;
       const st = await api(`/api/conversations/${conversationId}/key-state`);
       if (st.mine !== st.current) return;
       const w = await YijCrypto.wrapGroupKeyForMember(state.activeKey, state.myKeys.privateKey, target.public_key);
@@ -2037,7 +2058,7 @@ function renderList() {
   if (!shown.length) {
     const emptyKey = state.listFilter === "pinned" ? "noPinned"
       : state.listFilter === "unread" ? "noUnread" : "emptyConvs";
-    list.innerHTML = `<p class="empty">${t(emptyKey)}</p>`;
+    list.innerHTML = `<p class="empty">${esc(t(emptyKey))}</p>`;
   } else {
     for (const c of shown) list.appendChild(buildConvRow(c));
   }
@@ -2083,7 +2104,7 @@ function renderGroups() {
   box.innerHTML = "";
   const groups = state.convs.filter((c) => c.type !== "dm");
   if (!groups.length) {
-    box.innerHTML = `<p class="empty">${t("noGroups")}</p>`;
+    box.innerHTML = `<p class="empty">${esc(t("noGroups"))}</p>`;
     return;
   }
   for (const c of groups) box.appendChild(buildConvRow(c));
@@ -2108,7 +2129,7 @@ function renderCalls() {
   if (!dmBox || !logBox) return;
   dmBox.innerHTML = "";
   const dms = state.convs.filter((c) => c.type === "dm");
-  if (!dms.length) dmBox.innerHTML = `<p class="empty">${t("callQuickEmpty")}</p>`;
+  if (!dms.length) dmBox.innerHTML = `<p class="empty">${esc(t("callQuickEmpty"))}</p>`;
   for (const c of dms) {
     const row = document.createElement("div");
     row.className = "conv";
@@ -2130,7 +2151,7 @@ function renderCalls() {
   }
   logBox.innerHTML = "";
   const log = callLogAll();
-  if (!log.length) { logBox.innerHTML = `<p class="empty">${t("callLogEmpty")}</p>`; return; }
+  if (!log.length) { logBox.innerHTML = `<p class="empty">${esc(t("callLogEmpty"))}</p>`; return; }
   for (const e of log) {
     const conv = state.convs.find((c) => c.type === "dm" && c.peerId === e.peer);
     const name = conv ? convTitle(conv) : (e.name || "—");
@@ -2733,7 +2754,7 @@ function renderMerchantDash() {
   $("dash-done").textContent = s.deliveredToday;
   const box = $("dash-follow");
   box.innerHTML = "";
-  if (!s.unansweredCount) { box.innerHTML = `<p class="empty">${t("mDashNone")}</p>`; return; }
+  if (!s.unansweredCount) { box.innerHTML = `<p class="empty">${esc(t("mDashNone"))}</p>`; return; }
   for (const u of s.unanswered) {
     const row = document.createElement("div");
     row.className = "dash-row" + (u.waitingMs >= YijMerchant.ORDER_DEFAULT_SLA_MS ? " late" : "");
@@ -2756,7 +2777,7 @@ function renderCatalogEditor() {
   const box = $("cat-items");
   if (!box || typeof YijCatalog === "undefined") return;
   box.innerHTML = "";
-  if (!catDraft || !catDraft.length) { box.innerHTML = `<p class="empty">${t("catEmpty")}</p>`; return; }
+  if (!catDraft || !catDraft.length) { box.innerHTML = `<p class="empty">${esc(t("catEmpty"))}</p>`; return; }
   for (const it of catDraft) {
     const row = document.createElement("div"); row.className = "dash-row cat-draft-row";
     const b = document.createElement("b"); b.textContent = it.n;
@@ -2895,7 +2916,7 @@ function renderBcMembers() {
   box.innerHTML = "";
   const list = bcStore.lists.find((l) => l.id === bcCur);
   if (!list || !list.members.length) {
-    box.innerHTML = `<p class="empty">${t("bcNoMembers")}</p>`;
+    box.innerHTML = `<p class="empty">${esc(t("bcNoMembers"))}</p>`;
     updateBcPlan();
     return;
   }
@@ -3115,7 +3136,11 @@ async function openConversation(conv) {
   state.oldestId = data.messages.length ? data.messages[0].id : null;
   $("load-older").classList.toggle("hidden", !state.hasMoreMessages);
   for (const m of data.messages) {
+    // KWAEN-4 (FE-001): حارس نشاط بعد كل await — فتح محادثة بسجل كبير ثم التبديل الفوري
+    // كان يرسم صفوف المحادثة القديمة في عرض الجديدة (openEnvelope يقرأ activeConv داخليًا)
+    if (state.activeConv !== conv) return;
     const env = await openEnvelope(m);
+    if (state.activeConv !== conv) return;
     renderEnvelope(m, env);
   }
   markRead();
@@ -3136,7 +3161,10 @@ async function loadOlder() {
     const older = data.messages || [];
     // prepend بترتيب عكسي حتى تبقى الرسائل مرتبة زمنيًا
     for (const m of [...older].reverse()) {
+      // KWAEN-4 (FE-001): نفس حارس النشاط — باكفيل أقدم قد يعود بعد تبديل المحادثة
+      if (state.activeConv !== conv) return;
       const env = await openEnvelope(m);
+      if (state.activeConv !== conv) return;
       renderEnvelope(m, env, true);
     }
     state.hasMoreMessages = !!data.hasMore;
@@ -3455,7 +3483,7 @@ function appendFile(m, env, prepend = false) {
   addQuote(div, env);
   const att = document.createElement("div");
   att.className = "attachment";
-  att.innerHTML = `<div class="file-card"><span class="f-ico">⏳</span><div class="meta"><b></b><small>${t("downloading")}</small></div></div>`;
+  att.innerHTML = `<div class="file-card"><span class="f-ico">⏳</span><div class="meta"><b></b><small>${esc(t("downloading"))}</small></div></div>`;
   att.querySelector("b").textContent = env.filename;
   const small = document.createElement("small"); small.textContent = fmtTime(m.time) + (mine ? " ✓" : "");
   div.append(att, small);
@@ -3464,7 +3492,7 @@ function appendFile(m, env, prepend = false) {
   appendReactRow(div, m); // N7: رقائق التفاعل إن وُجدت
 
   loadAttachment(env, att, null, m.key_version).catch(() => {
-    att.innerHTML = `<div class="file-card"><span class="f-ico">❌</span><div class="meta"><b></b><small>${t("fileFailed")}</small></div></div>`;
+    att.innerHTML = `<div class="file-card"><span class="f-ico">❌</span><div class="meta"><b></b><small>${esc(t("fileFailed"))}</small></div></div>`;
     att.querySelector("b").textContent = env.filename;
   });
 }
@@ -3981,7 +4009,8 @@ $("group-form").addEventListener("submit", async (e) => {
     const selfEntry = await YijCrypto.wrapGroupKeyForMember(groupKey, state.myKeys.privateKey, state.myKeys.publicKey);
     entries.push({ userId: state.user.id, ...selfEntry });
     for (const m of added) {
-      if (!m.public_key) continue;
+      // KWAEN-4 (CR-002): اللف لمفاتيح موثقة العنوان حصرًا — استبدال خادمي يُكشف ويُتخطى
+      if (!peerKeyVerified(m.public_key, m.address)) { console.warn("[keys] skip wrap: address mismatch for member", m.id); continue; }
       const w = await YijCrypto.wrapGroupKeyForMember(groupKey, state.myKeys.privateKey, m.public_key);
       entries.push({ userId: m.id, ...w });
     }
@@ -4013,7 +4042,8 @@ async function rotateGroupKey(conv) {
   const newKey = await YijCrypto.generateGroupKey();
   const entries = [];
   for (const m of members) {
-    if (!m.public_key) continue;
+    // KWAEN-4 (CR-002): التدوير لا يلف لمفاتيح غير موثقة العنوان
+    if (m.id === state.user.id || !peerKeyVerified(m.public_key, m.address)) continue;
     const w = await YijCrypto.wrapGroupKeyForMember(newKey, state.myKeys.privateKey, m.public_key);
     entries.push({ userId: m.id, ...w });
   }
@@ -4033,7 +4063,7 @@ async function healGroupKeys(conv) {
     const st = await api(`/api/conversations/${conv.id}/key-state`);
     if (st.mine !== st.current) return;
     for (const m of members) {
-      if (m.id === state.user.id || !m.public_key) continue;
+      if (m.id === state.user.id || !peerKeyVerified(m.public_key, m.address)) continue;
       try {
         const w = await YijCrypto.wrapGroupKeyForMember(state.activeKey, state.myKeys.privateKey, m.public_key);
         await api(`/api/conversations/${conv.id}/group-key/for-member`, { method: "POST", body: JSON.stringify({ userId: m.id, ...w }) });
@@ -4146,6 +4176,8 @@ $("story-form").addEventListener("submit", async (e) => {
       if (c.type !== "dm" || !c.peerId || !c.peerPublicKey || seen.has(c.peerId)) continue;
       seen.add(c.peerId);
       if (wrapped.length >= 50) break;
+      // KWAEN-4 (CR-002): مفاتيح القصص تُلف لمفاتيح موثقة العنوان حصرًا
+      if (!peerKeyVerified(c.peerPublicKey, c.peerAddress)) continue;
       const w = await YijCrypto.wrapGroupKeyForMember(key, state.myKeys.privateKey, c.peerPublicKey);
       wrapped.push({ userId: c.peerId, ...w });
     }
@@ -4667,7 +4699,10 @@ async function getIceServers() {
       return rtcConfig;
     }
   } catch { /* fallback أدناه */ }
-  rtcConfig = [{ urls: ["stun:stun.cloudflare.com:3478"] }];
+  // KWAEN-4 (FE-003): فشل مغلق — كان يسقط إلى stun:stun.cloudflare.com (طرف ثالث يرى
+  // IP المستخدم) مخالفًا ادعاء «صفر أطراف ثالثة». بلا خوادم ICE ذاتية: المكالمات مقيدة
+  // بالشبكة المحلية/متعطلة بدل تسريب هوية الشبكة لخدمة خارجية.
+  rtcConfig = [];
   return rtcConfig;
 }
 const call = { pc: null, role: null, peerId: 0, video: false, local: null, pendingOffer: null,
