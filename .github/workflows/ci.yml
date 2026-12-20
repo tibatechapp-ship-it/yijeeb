@@ -29,6 +29,8 @@ jobs:
         run: cd server && npm ci
       - name: Lint (zero problems gate)
         run: cd server && npm run lint
+      - name: Test-file integrity guard (P0-10) — node --test يتخطى المفقود صمتًا
+        run: node scripts/check-test-files.mjs
       - name: Unit + integration tests
         run: |
           set -o pipefail

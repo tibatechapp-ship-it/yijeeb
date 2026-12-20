@@ -355,9 +355,11 @@ function esc(s) {
 // KWAEN-4 (CR-002): التحقق العنواني قبل لفّ أي مفتاح لمفتاح عام قادم من الخادم —
 // العنوان = SHA-256(pubkey) مثبت خادمًا وعميلًا. خادم مخترق يستبدل public_key عضو
 // يكشفه عدم تطابق الاشتقاق فلا يُلف له مفتاح المجموعة/القصة أبدًا (كان يُلف بلا فحص).
-function peerKeyVerified(publicKey, address) {
-  if (!publicKey || !address) return false;
-  try { return YijIdentity.deriveAddress(publicKey) === address; } catch { return false; }
+// CR-013 (الموجة الثانية): deriveAddress غير متزامن — كان الاستدعاء بلا await
+// يقارن Promise===string فيعيد false دائمًا (رفض شامل يكسر لفّ المجموعات).
+// المنطق الآن في app/tofu.js الموحدة (YijTofu) بعقود node تلتقط انزلاق المزامنة.
+async function peerKeyVerified(publicKey, address) {
+  return YijTofu.shouldTrustPeer(publicKey, address, (pk) => YijIdentity.deriveAddress(pk));
 }
 
 // ===== envelope E2EE =====
@@ -399,6 +401,12 @@ async function storeGet(name) {
 async function storeSet(name, val) {
   if (typeof YijVault !== "undefined" && YijVault.isUnlocked()) {
     try { await YijVault.put(name, val); return; } catch { /* */ }
+  }
+  // KWAEN-4 (CR-007/P1-4): مفاتيح الرسائل (mk/rk) لا تُكتب نصًا خارج الخزنة أبدًا —
+  // خزنة مقفلة تعني فقدان ميزة إعادة فك التاريخ فقط، لا كتابة أسرار بمسح مفتوح.
+  if (/^yijeeb-dr-(mk|rk):/.test(name)) {
+    try { console.debug("[vault] mk/rk log write skipped — vault locked:", name.slice(0, 18)); } catch { /* */ }
+    return;
   }
   try { localStorage.setItem(name, JSON.stringify(val)); } catch { /* */ }
 }
@@ -1765,7 +1773,7 @@ function connectSocket() {
       const me = members.find((m) => m.id === state.user.id);
       const target = members.find((m) => m.id === userId);
       // KWAEN-4 (CR-002): لا لفّ لمفتاح عام لا يشتق منه عنوان العضو المعلن
-      if (!me || !["owner", "admin"].includes(me.role) || !target || !peerKeyVerified(target.public_key, target.address)) return;
+      if (!me || !["owner", "admin"].includes(me.role) || !target || !(await peerKeyVerified(target.public_key, target.address))) return;
       const st = await api(`/api/conversations/${conversationId}/key-state`);
       if (st.mine !== st.current) return;
       const w = await YijCrypto.wrapGroupKeyForMember(state.activeKey, state.myKeys.privateKey, target.public_key);
@@ -3090,20 +3098,29 @@ async function openConversation(conv) {
     $("manage-group").classList.add("hidden");
     updateDmStatus();
     if (conv.peerPublicKey) {
-      state.activeKey = await YijCrypto.deriveShared(state.myKeys.privateKey, conv.peerPublicKey);
-      // WS-3.4: تجهيز خيط الرتشة المحلي — الإرسال عبر الرتشة إن نجح، وإلا مسار ثابت
-      state.ratchetReady = await ensureRatchetThreads(conv);
-      // WS-X: كشف تغيّر مفتاح الطرف — بصمة الأمان صارت مختلفة عما سبق
-      // (نفس نموذج Signal: تحقق يدوي + تنبيه صريح عند التغيّر)
-      try {
-        const pkKey = "yijeeb-pk-" + conv.id;
-        const seen = localStorage.getItem(pkKey);
-        if (seen && seen !== conv.peerPublicKey) {
-          $("status").textContent = t("keyChanged");
-          console.warn("[security] peer identity key changed for conversation", conv.id);
-        }
-        localStorage.setItem(pkKey, conv.peerPublicKey);
-      } catch { /* تخزين اختياري */ }
+      // KWAEN-4 (CR-003/P1-2): TOFU آلي — المفتاح يجب أن يشتق منه العنوان المعلن
+      // قبل أي تأسيس. مخالف = استبدال محتمل للمفتاح ⇒ فشل مغلق مع تحذير مرئي،
+      // والتحقق البشري (كلمات الأمان/QR) هو طريق العودة الوحيد.
+      if (conv.peerAddress && !(await peerKeyVerified(conv.peerPublicKey, conv.peerAddress))) {
+        state.ratchetEstablishFailed[conv.id] = "peer key/address mismatch (TOFU)";
+        console.error("[keys] DM peer key fails address derivation — establishment blocked:", conv.id);
+        try { showSecWarn("تحذير أمان: المفتاح العام للطرف لا يشتق منه عنوانه المعلن. لن يُؤسس التشفير لهذه المحادثة حتى التحقق البشري (كلمات الأمان/QR) وتحديث المفتاح."); } catch { /* */ }
+      } else {
+        state.activeKey = await YijCrypto.deriveShared(state.myKeys.privateKey, conv.peerPublicKey);
+        // WS-3.4: تجهيز خيط الرتشة المحلي — الإرسال عبر الرتشة إن نجح، وإلا مسار ثابت
+        state.ratchetReady = await ensureRatchetThreads(conv);
+        // WS-X: كشف تغيّر مفتاح الطرف — بصمة الأمان صارت مختلفة عما سبق
+        // (نفس نموذج Signal: تحقق يدوي + تنبيه صريح عند التغيّر)
+        try {
+          const pkKey = "yijeeb-pk-" + conv.id;
+          const seen = localStorage.getItem(pkKey);
+          if (seen && seen !== conv.peerPublicKey) {
+            $("status").textContent = t("keyChanged");
+            console.warn("[security] peer identity key changed for conversation", conv.id);
+          }
+          localStorage.setItem(pkKey, conv.peerPublicKey);
+        } catch { /* تخزين اختياري */ }
+      }
     }
     window.__ready.key = !!state.activeKey;
     window.__ready.conv = true;
@@ -4010,7 +4027,7 @@ $("group-form").addEventListener("submit", async (e) => {
     entries.push({ userId: state.user.id, ...selfEntry });
     for (const m of added) {
       // KWAEN-4 (CR-002): اللف لمفاتيح موثقة العنوان حصرًا — استبدال خادمي يُكشف ويُتخطى
-      if (!peerKeyVerified(m.public_key, m.address)) { console.warn("[keys] skip wrap: address mismatch for member", m.id); continue; }
+      if (!(await peerKeyVerified(m.public_key, m.address))) { console.warn("[keys] skip wrap: address mismatch for member", m.id); continue; }
       const w = await YijCrypto.wrapGroupKeyForMember(groupKey, state.myKeys.privateKey, m.public_key);
       entries.push({ userId: m.id, ...w });
     }
@@ -4043,7 +4060,7 @@ async function rotateGroupKey(conv) {
   const entries = [];
   for (const m of members) {
     // KWAEN-4 (CR-002): التدوير لا يلف لمفاتيح غير موثقة العنوان
-    if (m.id === state.user.id || !peerKeyVerified(m.public_key, m.address)) continue;
+    if (m.id === state.user.id || !(await peerKeyVerified(m.public_key, m.address))) continue;
     const w = await YijCrypto.wrapGroupKeyForMember(newKey, state.myKeys.privateKey, m.public_key);
     entries.push({ userId: m.id, ...w });
   }
@@ -4063,7 +4080,7 @@ async function healGroupKeys(conv) {
     const st = await api(`/api/conversations/${conv.id}/key-state`);
     if (st.mine !== st.current) return;
     for (const m of members) {
-      if (m.id === state.user.id || !peerKeyVerified(m.public_key, m.address)) continue;
+      if (m.id === state.user.id || !(await peerKeyVerified(m.public_key, m.address))) continue;
       try {
         const w = await YijCrypto.wrapGroupKeyForMember(state.activeKey, state.myKeys.privateKey, m.public_key);
         await api(`/api/conversations/${conv.id}/group-key/for-member`, { method: "POST", body: JSON.stringify({ userId: m.id, ...w }) });
@@ -4177,7 +4194,7 @@ $("story-form").addEventListener("submit", async (e) => {
       seen.add(c.peerId);
       if (wrapped.length >= 50) break;
       // KWAEN-4 (CR-002): مفاتيح القصص تُلف لمفاتيح موثقة العنوان حصرًا
-      if (!peerKeyVerified(c.peerPublicKey, c.peerAddress)) continue;
+      if (!(await peerKeyVerified(c.peerPublicKey, c.peerAddress))) continue;
       const w = await YijCrypto.wrapGroupKeyForMember(key, state.myKeys.privateKey, c.peerPublicKey);
       wrapped.push({ userId: c.peerId, ...w });
     }

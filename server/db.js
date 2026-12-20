@@ -454,6 +454,22 @@ const MIGRATIONS = [
       `);
     },
   },
+  {
+    v: 8,
+    // KWAEN-4 (DB-017/P1-1): فهارس مسارات user_id القائدة على الجداول الثلاثة
+    // الساخنة — المفتاح الأساسي (conversation_id, user_id[, key_version]) لا يخدم
+    // البحث بالمستخدم: كل اتصال WS وحضور وقراءة قائمة المحادثات (server.js:651,
+    // 1253, 1322) وحذف الحساب (db.js:902-903) كان يمسح الجدول كاملًا.
+    // استهلاك v8 المحجوز تم وفق آلية ADR-011: تحديث السجل والحارس في نفس الـPR،
+    // والحجوزات الثلاث انزاحت (ZATCA→v9، دايركت→v10، درع المؤسسة→v11).
+    up(db) {
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_cm_user ON conversation_members(user_id);
+        CREATE INDEX IF NOT EXISTS idx_gk_user ON group_keys(user_id);
+        CREATE INDEX IF NOT EXISTS idx_gkv_user ON group_key_versions(user_id);
+      `);
+    },
+  },
 ];
 
 function runMigrations() {

@@ -149,10 +149,14 @@ test("الدخول بدون رمز → totp_required؛ برمز خاطئ → 401
   assert.equal(wrong.status, 401);
   assert.equal(wrong.data.error, "invalid 2fa code");
 
-  // السكّة السابقة (نافذة ±1 يقبلها الخادم)
-  const prev = await api("/api/auth/login", { body: { username: "mfa_user", password: PW, code: totp(secret, -1) } });
+  // KWAEN-4 (TEST-001): الرمز المجاور +1 حصرًا في هذا الاختبار HTTP — توليد رمز
+  // −1 قبل الطلب ثم تجاوز حد الـ30ث بين التوليد والتحقق يخرجه من النافذة (عائم
+  // زمني فشل مرة في CI على Node 26). +1 يصمد لتجاوز حد واحد بالضرورة لأن النافذة
+  // ±1 تغطيه في العدّادين الممكنين. اتجاه −1 مغطى بعقد عدّادات ثابتة بلا ساعة
+  // حائط في tests/totp-window.test.js.
+  const prev = await api("/api/auth/login", { body: { username: "mfa_user", password: PW, code: totp(secret, 1) } });
   assert.equal(prev.status, 200, JSON.stringify(prev.data));
-  assert.ok(prev.data.token, "دخول ناجح برمز النافذة السابقة");
+  assert.ok(prev.data.token, "دخول ناجح برمز النافذة المجاورة");
 });
 
 test("رمز الاستعادة يعمل مرة واحدة — الإعادة تُرفض", async () => {
