@@ -33,7 +33,7 @@ if (fs.existsSync(DB_FILE)) {
   console.log("نسخة احتياطية: " + bak);
 }
 
-const { db, atRest, close } = require(path.join(SERVER_DIR, "db.js"));
+const { db, atRest, close, encCtx } = require(path.join(SERVER_DIR, "db.js"));
 const { isEncrypted } = require(path.join(SERVER_DIR, "db-encryption.js"));
 
 let total = 0;
@@ -43,12 +43,15 @@ function migrate(table, idCol, fields) {
   for (const row of rows) {
     const sets = [];
     const vals = [];
+    // W3: إعادة التشفير بسياق enc4 المشترك — ترحيل الصف القديم إلى الصيغة الجديدة
+    // مباشرة (لا enc1 بلا سياق)، والسياق من خريطة db.js واحدة
+    const ctx = encCtx(table, row);
     for (const f of fields) {
       const v = row[f];
-      // يُشفّر فقط ما لم يكن مشفرًا مسبقًا (بلا بادئة enc1:)
+      // يُشفّر فقط ما لم يكن مشفرًا مسبقًا (بلا بادئة enc1:/enc4:)
       if (typeof v === "string" && v.length && !isEncrypted(v)) {
         sets.push(`${f} = ?`);
-        vals.push(atRest.enc(v));
+        vals.push(atRest.enc(v, ctx ? `${ctx}:${f}` : undefined));
       }
     }
     if (sets.length) {
@@ -82,11 +85,13 @@ for (const [table, fields] of [
   ["group_key_versions", ["wrapped_key", "iv"]],
   ["users", ["password_hash", "totp_secret"]],
 ]) {
-  const rows = db.prepare(`SELECT ${fields.join(", ")} FROM ${table}`).all();
+  const rows = db.prepare(`SELECT * FROM ${table}`).all();
   for (const r of rows) {
+    const ctx = encCtx(table, r);
     for (const f of fields) {
       if (typeof r[f] === "string" && r[f].length) {
-        try { atRest.dec(r[f]); } catch { failed++; console.error(`  قيمة لا تُقرأ: ${table}.${f} (id=${r.id ?? "?"})`); }
+        try { atRest.dec(r[f], ctx ? `${ctx}:${f}` : undefined); }
+        catch { failed++; console.error(`  قيمة لا تُقرأ: ${table}.${f} (id=${r.id ?? "?"})`); }
       }
     }
   }

@@ -470,6 +470,21 @@ const MIGRATIONS = [
       `);
     },
   },
+  {
+    v: 9,
+    // W3 (مراجعة Gemini 2026-12-21): فهارس ترقيم الرسائل — historyBefore/historyAfter
+    // تسأل WHERE conversation_id = ? AND id < ? ORDER BY id DESC ولا يخدمها
+    // idx_msg_conv_time (time DESC) ولا المفتاح الأساسي بمفرده؛ والفهرس الجزئي
+    // على attachment_id يجعل فحص يتيمة المرفقات في الكنس الدوري فوريًا بدل
+    // مسح جدول الرسائل كاملًا. استهلاك v9 وفق ADR-011: السجل والحارس في نفس
+    // الـPR والحجوزات انزاحت (ZATCA→v10، دايركت→v11، درع المؤسسة→v12).
+    up(db) {
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_msg_conv_id ON messages(conversation_id, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_msg_attachment ON messages(attachment_id) WHERE attachment_id IS NOT NULL;
+      `);
+    },
+  },
 ];
 
 function runMigrations() {
@@ -501,6 +516,12 @@ try { db.exec("ALTER TABLE messages ADD COLUMN expires_at INTEGER"); }
 catch (e) { /* موجود */ }
 db.prepare("UPDATE messages SET expires_at = time + ephemeral_ttl * 1000 WHERE ephemeral_ttl > 0 AND expires_at IS NULL").run();
 
+// W3 (مراجعة Gemini 2026-12-21): منع إعادة استخدام رمز TOTP نفسه خلال نافذته —
+// آخر خطوة مقبولة لكل مستخدم؛ رمز خطوة أقدم أو نفس الخطوة يُرفض (RFC 6238 §5.2).
+// نمط الـALTERs التاريخية الموحّد تحت هجرة مرقمة عمل مؤجل — لا يمس حجوزات ADR-011
+try { db.exec("ALTER TABLE users ADD COLUMN totp_last_step INTEGER"); }
+catch (e) { /* موجود */ }
+
 // ===== التشفير أثناء السكون (تقنية 1 — encryption-at-rest) =====
 // YIJEEB_DB_PASSWORD → PBKDF2-SHA256 600k → AES-256-GCM على كل الأعمدة الحساسة.
 // علامة enc_marker في db_meta تُفك عند كل فتح للتأكد من كلمة المرور —
@@ -514,7 +535,27 @@ function setMeta(k, v) {
 }
 
 const DB_PASSWORD = process.env.YIJEEB_DB_PASSWORD || "";
+// W3 (مراجعة Gemini 2026-12-21): تدوير مزدوج بنمط السرّين (نفس نمط تدوير JWT/ADR) —
+// الجديد يُكتب به، والسابق يُفك به فقط حتى تُعاد كتابة الصفوف، والعلامة تُعاد
+// كتابتها بالمفتاح الجديد تلقائيًا عند أول فتح بالسابق (شفاء ذاتي للتدوير)
+const DB_PASSWORD_PREVIOUS = process.env.YIJEEB_DB_PASSWORD_PREVIOUS || "";
 const encMarker = getMeta("enc_marker");
+
+function fallbackCipher(currentKey, previousKey) {
+  if (!currentKey) return enc.passthrough;
+  return {
+    enabled: true,
+    enc: (v, ctx) => (v == null ? v : enc.encryptValue(currentKey, v, ctx)),
+    dec: (v, ctx) => {
+      if (v == null) return v;
+      try { return enc.decryptValue(currentKey, v, ctx); }
+      catch (e) {
+        if (!previousKey) throw e;
+        return enc.decryptValue(previousKey, v, ctx);
+      }
+    },
+  };
+}
 
 let atRest = enc.passthrough;
 if (encMarker) {
@@ -522,13 +563,27 @@ if (encMarker) {
   if (!DB_PASSWORD) {
     throw new Error("قاعدة البيانات مشفرة بكلمة مرور — عيّن YIJEEB_DB_PASSWORD ثم أعد التشغيل");
   }
-  const key = enc.deriveKey(DB_PASSWORD, getMeta("enc_salt"));
+  const salt = getMeta("enc_salt");
+  const key = enc.deriveKey(DB_PASSWORD, salt);
   let markerOk = false;
+  let markerKeyIsPrevious = false;
+  let prevKey = null;
   try { markerOk = enc.decryptValue(key, encMarker) === enc.MARKER_PLAINTEXT; } catch { /* خاطئة */ }
+  if (!markerOk && DB_PASSWORD_PREVIOUS) {
+    try {
+      prevKey = enc.deriveKey(DB_PASSWORD_PREVIOUS, salt);
+      markerOk = enc.decryptValue(prevKey, encMarker) === enc.MARKER_PLAINTEXT;
+      markerKeyIsPrevious = markerOk;
+    } catch { /* خاطئة */ }
+  }
   if (!markerOk) {
     throw new Error("كلمة مرور قاعدة البيانات (YIJEEB_DB_PASSWORD) خاطئة — تعذر فك علامة التحقق");
   }
-  atRest = enc.makeFieldCipher(key);
+  if (markerKeyIsPrevious) {
+    setMeta("enc_marker", enc.encryptValue(key, enc.MARKER_PLAINTEXT));
+    console.log("[db] تدوير مفتاح القاعدة: العلامة أعيد كتابتها بالمفتاح الجديد — شغّل scripts/migrate-db-encryption.js لإعادة تشفير الصفوف ثم أزل YIJEEB_DB_PASSWORD_PREVIOUS");
+  }
+  atRest = fallbackCipher(key, prevKey);
   console.log("[db] التشفير أثناء السكون مُتحقق — فُتحت القاعدة بالمفتاح الصحيح");
 } else if (DB_PASSWORD) {
   // تفعيل جديد: ملح + علامة تحقق. الصفوف النصية القديمة تبقى مقروءة (توافق خلفي)
@@ -609,7 +664,7 @@ const stmts = {
   findUserCredentialsById: db.prepare(`SELECT id, username, password_hash, google_sub FROM users WHERE id = ?`),
   findUserByAddress: db.prepare(`SELECT id, username, public_key, address, locale, created_at FROM users WHERE address = ?`),
   // بيانات 2FA فقط — لا تُعرض في أي واجهة عميلة
-  findTotpById: db.prepare(`SELECT id, username, password_hash, totp_secret, totp_enabled FROM users WHERE id = ?`),
+  findTotpById: db.prepare(`SELECT id, username, password_hash, totp_secret, totp_enabled, totp_last_step FROM users WHERE id = ?`),
   insertUser: db.prepare(
     `INSERT INTO users (username, password_hash, public_key, address, locale, created_at) VALUES (?, ?, ?, ?, ?, ?)`
   ),
@@ -645,35 +700,61 @@ const stmts = {
   firstAdminOrMember: db.prepare(`SELECT user_id FROM conversation_members WHERE conversation_id = ? AND user_id != ? ORDER BY (role = 'admin') DESC, joined_at ASC LIMIT 1`),
   // P0: نقل الملكية الذري عند المغادرة — owner_id كان يبقى على المالك المغادر
   updateConvOwner: db.prepare(`UPDATE conversations SET owner_id = ? WHERE id = ?`),
+  // W3: منع إعادة استخدام رمز TOTP — آخر خطوة (عداد 30 ثانية) مقبولة لكل مستخدم
+  updateTotpLastStep: db.prepare(`UPDATE users SET totp_last_step = ? WHERE id = ?`),
+  // W3: عائلات التحديث المرتبطة بجلسة واحدة (مسار /logout الخادمي)
+  getRefreshFamiliesBySession: db.prepare(`SELECT DISTINCT family_id FROM refresh_tokens WHERE session_id = ? AND revoked_at IS NULL`),
   deleteConv: db.prepare(`DELETE FROM conversations WHERE id = ?`),
   countMembers: db.prepare(`SELECT COUNT(*) c FROM conversation_members WHERE conversation_id = ?`),
   convAttachmentIds: db.prepare(`SELECT id FROM attachments WHERE conversation_id = ?`),
   // المرحلة 2 (تقييم) — حصة التخزين لكل مستخدم
   userUsage: db.prepare(`SELECT COALESCE(SUM(size_bytes), 0) AS used FROM attachments WHERE uploader_id = ?`),
   // قائمة المحادثات مع عدّاد غير المقروء + آخر نشاط + بيانات الطرف في DM
-  convList: db.prepare(`
+  convListV2: db.prepare(`
+    -- W3 (مراجعة Gemini 2026-12-21): بديل convList الثقيل — 9 استعلامات فرعية
+    -- مترابطة لكل صف تحولت لتجميع CTE بتمريرة واحدة (المعدّلات/غير المقروء/آخر
+    -- رسالة مرة واحدة لكل محادثة لا لكل عمود)، والطرف الآخر استعلام فرعي واحد
+    -- يحفظ دلالة الصف الأصلية حرفيًا (نفس أسماء الأعمدة والترتيب).
+    WITH my_convs AS (
+      SELECT conversation_id, user_id, last_read_id FROM conversation_members WHERE user_id = ?
+    ),
+    member_counts AS (
+      SELECT cm.conversation_id, COUNT(*) AS members
+      FROM conversation_members cm
+      JOIN my_convs mc ON mc.conversation_id = cm.conversation_id
+      GROUP BY cm.conversation_id
+    ),
+    msg_stats AS (
+      SELECT m.conversation_id,
+             MAX(m.time) AS lastTime,
+             MAX(m.id) AS lastMsgId,
+             SUM(CASE WHEN m.id > mc.last_read_id AND m.sender_id != mc.user_id THEN 1 ELSE 0 END) AS unread
+      FROM messages m
+      JOIN my_convs mc ON mc.conversation_id = m.conversation_id
+      GROUP BY m.conversation_id
+    )
     SELECT c.id, c.type, c.name, c.owner_id AS ownerId, c.created_at AS createdAt, c.current_key_version AS keyVersion,
-           (SELECT COUNT(*) FROM conversation_members WHERE conversation_id = c.id) AS members,
-           (SELECT MAX(time) FROM messages WHERE conversation_id = c.id) AS lastTime,
-           (SELECT MAX(id) FROM messages WHERE conversation_id = c.id) AS lastMsgId,
-           (SELECT COUNT(*) FROM messages m
-             WHERE m.conversation_id = c.id AND m.id > cm.last_read_id AND m.sender_id != cm.user_id) AS unread,
+           COALESCE(mcnt.members, 0) AS members,
+           ms.lastTime,
+           ms.lastMsgId,
+           COALESCE(ms.unread, 0) AS unread,
            (SELECT u2.id FROM conversation_members cm2 JOIN users u2 ON u2.id = cm2.user_id
-             WHERE cm2.conversation_id = c.id AND cm2.user_id != ? LIMIT 1) AS peerId,
+             WHERE cm2.conversation_id = c.id AND cm2.user_id != mc.user_id LIMIT 1) AS peerId,
            (SELECT u2.username FROM conversation_members cm2 JOIN users u2 ON u2.id = cm2.user_id
-             WHERE cm2.conversation_id = c.id AND cm2.user_id != ? LIMIT 1) AS peerUsername,
+             WHERE cm2.conversation_id = c.id AND cm2.user_id != mc.user_id LIMIT 1) AS peerUsername,
            (SELECT u2.public_key FROM conversation_members cm2 JOIN users u2 ON u2.id = cm2.user_id
-             WHERE cm2.conversation_id = c.id AND cm2.user_id != ? LIMIT 1) AS peerPublicKey,
+             WHERE cm2.conversation_id = c.id AND cm2.user_id != mc.user_id LIMIT 1) AS peerPublicKey,
            (SELECT u2.address FROM conversation_members cm2 JOIN users u2 ON u2.id = cm2.user_id
-             WHERE cm2.conversation_id = c.id AND cm2.user_id != ? LIMIT 1) AS peerAddress,
+             WHERE cm2.conversation_id = c.id AND cm2.user_id != mc.user_id LIMIT 1) AS peerAddress,
            (SELECT rt.token FROM routing_tokens rt
-             WHERE rt.conversation_id = c.id AND rt.user_id = cm.user_id LIMIT 1) AS token
-    FROM conversations c
-    JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = ?
+             WHERE rt.conversation_id = c.id AND rt.user_id = mc.user_id LIMIT 1) AS token
+    FROM my_convs mc
+    JOIN conversations c ON c.id = mc.conversation_id
+    LEFT JOIN member_counts mcnt ON mcnt.conversation_id = c.id
+    LEFT JOIN msg_stats ms ON ms.conversation_id = c.id
     -- الترتيب برقم آخر رسالة (متزايد حتميًا) لا بالطابع المضبّب ±5 أيام —
-    -- كان الترتيب يتقلب عند كل تحديث بسبب الإزاحة العشوائية؛ والمحادثات
-    -- بلا رسائل تأتي أخيرًا مرتبة بأقدم إنشاء.
-    ORDER BY COALESCE(lastMsgId, 0) DESC, c.created_at DESC
+    -- والمحادثات بلا رسائل تأتي أخيرًا مرتبة بأقدم إنشاء.
+    ORDER BY COALESCE(ms.lastMsgId, 0) DESC, c.created_at DESC
   `),
   membersOf: db.prepare(`
     SELECT u.id, u.username, u.public_key, u.address, cm.role, cm.joined_at
@@ -975,41 +1056,56 @@ const stmts = {
 // الأعمدة المشفرة: messages.ciphertext/iv، stories.ciphertext/iv،
 // story_keys.wrapped_key/iv، key_backups.ciphertext/iv،
 // group_keys.wrapped_key/iv، users.password_hash
-function encRow(row, fields) {
+// W3: توافق خلفي — convList كان يقبل 5 معاملات متطابقة (userId)؛ المعدّل الجديد
+// يحتاج واحدًا فقط، والمواضع الثلاثة في server.js تبقى كما هي بلا تعديل
+stmts.convList = { all: (uid) => stmts.convListV2.all(uid) };
+
+function encRow(row, fields, ctx) {
   if (!row || !atRest.enabled) return row;
-  for (const f of fields) row[f] = atRest.dec(row[f]);
+  // W3: ctx = «جدول[:مفتاح صف]» — dec يربط enc4 بالـAAD «yijeeb-col:ctx:field»،
+  // فلا تُفك قيمة خارج عمودها/جدولها/مستخدمها (نقل صامت مستحيل)
+  for (const f of fields) row[f] = atRest.dec(row[f], ctx ? ctx + ":" + f : undefined);
   return row;
 }
-function encRows(rows, fields) {
+function encRows(rows, fields, ctx) {
   if (!atRest.enabled) return rows;
-  for (const r of rows) encRow(r, fields);
+  for (const r of rows) encRow(r, fields, ctx);
   return rows;
 }
 
 const _insertMessage = stmts.insertMessage;
 stmts.insertMessage = {
-  run: (cid, uid, type, ct, iv, ...rest) => _insertMessage.run(cid, uid, type, atRest.enc(ct), atRest.enc(iv), ...rest),
+  run: (cid, uid, type, ct, iv, ...rest) => _insertMessage.run(cid, uid, type, atRest.enc(ct, "messages:ciphertext"), atRest.enc(iv, "messages:iv"), ...rest),
 };
 const _updateMessage = stmts.updateMessage;
-stmts.updateMessage = { run: (ct, iv, ...rest) => _updateMessage.run(atRest.enc(ct), atRest.enc(iv), ...rest) };
+stmts.updateMessage = { run: (ct, iv, ...rest) => _updateMessage.run(atRest.enc(ct, "messages:ciphertext"), atRest.enc(iv, "messages:iv"), ...rest) };
 const _getMessage = stmts.getMessage;
-stmts.getMessage = { get: (id) => encRow(_getMessage.get(id), ["ciphertext", "iv"]) };
+stmts.getMessage = { get: (id) => encRow(_getMessage.get(id), ["ciphertext", "iv"], "messages") };
 const _insertUser = stmts.insertUser;
-stmts.insertUser = { run: (u, hash, ...rest) => _insertUser.run(u, atRest.enc(hash), ...rest) };
+// enc4: الإدراج بسياق مؤقت ثم إعادة تشفير بالمعرف الفعلي — ارتباط «users:<id>» كامل
+const _reencryptUserHash = db.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`);
+stmts.insertUser = {
+  run: (u, hash, ...rest) => {
+    const r = _insertUser.run(u, atRest.enc(hash, "users:pending:password_hash"), ...rest);
+    const id = Number(r.lastInsertRowid);
+    _reencryptUserHash.run(atRest.enc(hash, `users:${id}:password_hash`), id);
+    return r;
+  },
+};
 const _updatePassword = stmts.updatePassword;
-stmts.updatePassword = { run: (hash, id) => _updatePassword.run(atRest.enc(hash), id) };
+stmts.updatePassword = { run: (hash, id) => _updatePassword.run(atRest.enc(hash, `users:${id}:password_hash`), id) };
 const _findUserByUsername = stmts.findUserByUsername;
-stmts.findUserByUsername = { get: (u) => encRow(_findUserByUsername.get(u), ["password_hash", "totp_secret"]) };
+stmts.findUserByUsername = { get: (u) => { const row = _findUserByUsername.get(u); return encRow(row, ["password_hash", "totp_secret"], row ? `users:${row.id}` : undefined); } };
 const _findTotpById = stmts.findTotpById;
-stmts.findTotpById = { get: (id) => encRow(_findTotpById.get(id), ["password_hash", "totp_secret"]) };
+stmts.findTotpById = { get: (id) => encRow(_findTotpById.get(id), ["password_hash", "totp_secret"], id ? `users:${id}` : undefined) };
 // P0 (مراجعة 2026-12-20): استعلاما حذف الحساب يقرآن password_hash — بلا الغلاف يستلم
 // bcrypt.compare نص "enc1:..." فيفشل DELETE /api/account دائمًا عند تفعيل YIJEEB_DB_PASSWORD،
 // وanonymizeUser كان يكتب تجزئة صريحة في عمود مشفر. لم يظهر الفشل في الاختبارات لأنها
 // تعمل بوضع passthrough — الاختبار الجديد يجري بالوضع المشفر فعليًا.
 const _findUserCredentialsById = stmts.findUserCredentialsById;
-stmts.findUserCredentialsById = { get: (id) => encRow(_findUserCredentialsById.get(id), ["password_hash"]) };
+stmts.findUserCredentialsById = { get: (id) => encRow(_findUserCredentialsById.get(id), ["password_hash"], id ? `users:${id}` : undefined) };
 const _anonymizeUser = stmts.anonymizeUser;
-stmts.anonymizeUser = { run: (anon, hash, id) => _anonymizeUser.run(anon, atRest.enc(hash), id) };
+stmts.anonymizeUser = { run: (anon, hash, id) => _anonymizeUser.run(anon, atRest.enc(hash, `users:${id}:password_hash`), id) };
 const _insertStory = stmts.insertStory;
 stmts.insertStory = { run: (uid, ct, iv, ...rest) => _insertStory.run(uid, atRest.enc(ct), atRest.enc(iv), ...rest) };
 const _insertStoryKey = stmts.insertStoryKey;
@@ -1017,20 +1113,20 @@ stmts.insertStoryKey = { run: (sid, uid, wk, iv, ...rest) => _insertStoryKey.run
 const _listStories = stmts.listStories;
 stmts.listStories = { all: (...args) => encRows(_listStories.all(...args), ["ciphertext", "iv", "wrappedKey", "keyIv"]) };
 const _upsertKeyBackup = stmts.upsertKeyBackup;
-stmts.upsertKeyBackup = { run: (uid, ct, iv, ...rest) => _upsertKeyBackup.run(uid, atRest.enc(ct), atRest.enc(iv), ...rest) };
+stmts.upsertKeyBackup = { run: (uid, ct, iv, ...rest) => _upsertKeyBackup.run(uid, atRest.enc(ct, `key_backups:${uid}:ciphertext`), atRest.enc(iv, `key_backups:${uid}:iv`), ...rest) };
 const _getKeyBackup = stmts.getKeyBackup;
-stmts.getKeyBackup = { get: (uid) => encRow(_getKeyBackup.get(uid), ["ciphertext", "iv"]) };
+stmts.getKeyBackup = { get: (uid) => encRow(_getKeyBackup.get(uid), ["ciphertext", "iv"], uid ? `key_backups:${uid}` : undefined) };
 const _upsertGroupKey = stmts.upsertGroupKey;
-stmts.upsertGroupKey = { run: (cid, uid, by, wk, iv, ...rest) => _upsertGroupKey.run(cid, uid, by, atRest.enc(wk), atRest.enc(iv), ...rest) };
+stmts.upsertGroupKey = { run: (cid, uid, by, wk, iv, ...rest) => _upsertGroupKey.run(cid, uid, by, atRest.enc(wk, `group_keys:${cid}:${uid}:wrapped_key`), atRest.enc(iv, `group_keys:${cid}:${uid}:iv`), ...rest) };
 const _getGroupKey = stmts.getGroupKey;
-stmts.getGroupKey = { get: (cid, uid) => encRow(_getGroupKey.get(cid, uid), ["wrapped_key", "iv"]) };
+stmts.getGroupKey = { get: (cid, uid) => encRow(_getGroupKey.get(cid, uid), ["wrapped_key", "iv"], cid != null && uid != null ? `group_keys:${cid}:${uid}` : undefined) };
 const _insertKeyVersion = stmts.insertKeyVersion;
 // variadic — اللقطة الجديدة (wrapper_pubkey) تمر عبر rest ولا تُسقط بصمت
-stmts.insertKeyVersion = { run: (cid, uid, by, wk, iv, ...rest) => _insertKeyVersion.run(cid, uid, by, atRest.enc(wk), atRest.enc(iv), ...rest) };
+stmts.insertKeyVersion = { run: (cid, uid, by, wk, iv, ...rest) => _insertKeyVersion.run(cid, uid, by, atRest.enc(wk, `group_key_versions:${cid}:${uid}:wrapped_key`), atRest.enc(iv, `group_key_versions:${cid}:${uid}:iv`), ...rest) };
 const _keyVersionsForUser = stmts.keyVersionsForUser;
-stmts.keyVersionsForUser = { all: (cid, uid, since) => (_keyVersionsForUser.all(cid, uid, since) || []).map((r) => encRow(r, ["wrapped_key", "iv"])) };
+stmts.keyVersionsForUser = { all: (cid, uid, since) => (_keyVersionsForUser.all(cid, uid, since) || []).map((r) => encRow(r, ["wrapped_key", "iv"], `group_key_versions:${cid}:${uid}`)) };
 const _setTotpSecret = stmts.setTotpSecret;
-stmts.setTotpSecret = { run: (secret, id) => _setTotpSecret.run(atRest.enc(secret), id) };
+stmts.setTotpSecret = { run: (secret, id) => _setTotpSecret.run(atRest.enc(secret, `users:${id}:totp_secret`), id) };
 
 // ===== التقنية 2: البحث بالعنوان — تطبيع الإدخال قبل البحث =====
 const _findUserByAddress = stmts.findUserByAddress;
@@ -1038,11 +1134,19 @@ stmts.findUserByAddress = { get: (a) => { const n = normalizeAddress(a); return 
 
 // ===== G-1: صفوف المستخدم في مسارات جوجل تحمل أعمدة حساسة تُفك عند القراءة (نفس نمط findUserByUsername) =====
 const _findUserByEmail = stmts.findUserByEmail;
-stmts.findUserByEmail = { get: (e) => encRow(_findUserByEmail.get(e), ["password_hash", "totp_secret"]) };
+stmts.findUserByEmail = { get: (e) => { const row = _findUserByEmail.get(e); return encRow(row, ["password_hash", "totp_secret"], row ? `users:${row.id}` : undefined); } };
 const _findUserByGoogleSub = stmts.findUserByGoogleSub;
-stmts.findUserByGoogleSub = { get: (s) => encRow(_findUserByGoogleSub.get(s), ["password_hash", "totp_secret"]) };
+stmts.findUserByGoogleSub = { get: (s) => { const row = _findUserByGoogleSub.get(s); return encRow(row, ["password_hash", "totp_secret"], row ? `users:${row.id}` : undefined); } };
 const _insertGoogleUser = stmts.insertGoogleUser;
-stmts.insertGoogleUser = { run: (u, email, sub, gemail, hash, ...rest) => _insertGoogleUser.run(u, email, sub, gemail, atRest.enc(hash), ...rest) };
+const _reencryptGoogleHash = db.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`);
+stmts.insertGoogleUser = {
+  run: (u, email, sub, gemail, hash, ...rest) => {
+    const r = _insertGoogleUser.run(u, email, sub, gemail, atRest.enc(hash, "users:pending:password_hash"), ...rest);
+    const id = Number(r.lastInsertRowid);
+    _reencryptGoogleHash.run(atRest.enc(hash, `users:${id}:password_hash`), id);
+    return r;
+  },
+};
 
 // ===== واجهات عامة =====
 // F4-ت4: رمز توجيه لكل (محادثة، مستخدم) — يُنشأ بكسل عند أول طلب، عشوائي 128 بت
@@ -1079,7 +1183,7 @@ function getHistory(conversationId, limit = 100, beforeId = null) {
     ? stmts.history.all(conversationId, Date.now(), limit + 1)
     : stmts.historyBefore.all(conversationId, Number(beforeId), Date.now(), limit + 1);
   const hasMore = rows.length > limit;
-  return { messages: encRows(rows.slice(0, limit).reverse(), ["ciphertext", "iv"]), hasMore };
+  return { messages: encRows(rows.slice(0, limit).reverse(), ["ciphertext", "iv"], "messages"), hasMore };
 }
 
 // ت9-ج (نمط TangSengDaoDao المُكيّف): باكفيل تصاعدي — الرسائل الأحدث من مؤشر،
@@ -1090,7 +1194,7 @@ function getHistoryAfter(conversationId, limit = 100, afterId = null) {
   // جلب حد + 1 لمعرفة وجود رسائل أحدث دون طلب إضافي — الترتيب تصاعدي فلا عكس
   const rows = stmts.historyAfter.all(conversationId, Number(afterId), Date.now(), limit + 1);
   const hasMore = rows.length > limit;
-  return { messages: encRows(rows.slice(0, limit), ["ciphertext", "iv"]), hasMore };
+  return { messages: encRows(rows.slice(0, limit), ["ciphertext", "iv"], "messages"), hasMore };
 }
 
 function stats() {
@@ -1102,8 +1206,19 @@ function stats() {
   };
 }
 
+// W3: خريطة سياقات enc4 — تُستخدم هنا وفي scripts/migrate-db-encryption.js
+// (مصدر واحد يحول دون انحراف الشكل بين الكتابة الحية والترحيل)
+function encCtx(table, row) {
+  if (table === "messages") return "messages";
+  if (table === "users") return row && row.id != null ? `users:${row.id}` : undefined;
+  if (table === "key_backups") return row && row.user_id != null ? `key_backups:${row.user_id}` : undefined;
+  if (table === "group_keys") return row && row.conversation_id != null && row.user_id != null ? `group_keys:${row.conversation_id}:${row.user_id}` : undefined;
+  if (table === "group_key_versions") return row && row.conversation_id != null && row.user_id != null ? `group_key_versions:${row.conversation_id}:${row.user_id}` : undefined;
+  return undefined; // stories/story_keys: legacy بلا سياق (توافق خلفي)
+}
+
 module.exports = {
-  db, dbPath, stmts, atRest,
+  db, dbPath, stmts, atRest, encCtx,
   saveMessage, getHistory, getHistoryAfter, stats, ensureRoutingToken,
   close: () => { try { db.close(); } catch { /* أُغلق سابقًا */ } },
 };

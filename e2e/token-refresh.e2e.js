@@ -32,6 +32,13 @@ async function waitHealth() {
   throw new Error("server did not start\n" + logs);
 }
 
+// W3 (FE-002): رمز التحديث الحقيقي في كوكي HttpOnly — يُقرأ عبر Playwright (CDP)
+// لا عبر سكربت الصفحة، وهذا بذاته هو التأكيد الأمني: الصفحة عاجزة عن قراءته
+async function refreshCookieOf(page) {
+  const cookies = await page.context().cookies(BASE);
+  return cookies.find((c) => c.name === "yijeeb_r") || null;
+}
+
 // فك حمولة JWT دون تحقق (رمزنا نحن على 127.0.0.1) — نقرأ iat/exp فقط للتأكد من الدوران
 function payloadOf(token) {
   const p = String(token || "").split(".");
@@ -82,11 +89,12 @@ async function register(page, uname) {
     const rts = "rr" + Date.now().toString(36);
     await register(page, uname);
     await register(pageB, rts);
-    const pair = await page.evaluate(() => ({
-      token: localStorage.getItem("yijeeb_token"),
-      refresh: localStorage.getItem("yijeeb_refresh"),
-    }));
-    ok("الزوج مُصدر عند التسجيل (توكن + تحديث)", !!pair.token && !!pair.refresh && pair.refresh.length >= 20);
+    const pair = await page.evaluate(() => ({ token: sessionStorage.getItem("yijeeb_token") }));
+    const rCookie = await refreshCookieOf(page);
+    ok("الزوج مُصدر عند التسجيل (توكن sessionStorage + كوكي HttpOnly)",
+      !!pair.token && !!rCookie && String(rCookie.value).length >= 20);
+    ok("خصائص الكوكي الأمنية صارمة (httpOnly+sameSite=Strict+path=/api/auth)",
+      rCookie && rCookie.httpOnly === true && rCookie.sameSite === "Strict" && rCookie.path === "/api/auth");
     const p0 = payloadOf(pair.token);
     ok("TTL توكن الوصول = 2ث كما ضُبط", (p0.exp - p0.iat) === 2);
 
@@ -115,17 +123,19 @@ async function register(page, uname) {
 
     /* (ب) إعادة تحميل برمز منتهٍ — التجديد الصامت بلا خروج زائف */
     await wait(2600); // التوكن (2ث) انتهى
-    const preTtl = await page.evaluate(() => localStorage.getItem("yijeeb_token"));
-    const preRef = await page.evaluate(() => localStorage.getItem("yijeeb_refresh"));
+    const preTtl = await page.evaluate(() => sessionStorage.getItem("yijeeb_token"));
+    const preCookie = await refreshCookieOf(page);
     await page.reload();
     await page.waitForSelector("#chat:not(.hidden)");
-    const after = await page.evaluate(() => ({
-      token: localStorage.getItem("yijeeb_token"),
-      refresh: localStorage.getItem("yijeeb_refresh"),
-    }));
-    ok("بقاء الجلسة بعد إعادة التحميل برمز منتهٍ", !!(after.token && after.refresh));
+    const after = await page.evaluate(() => ({ token: sessionStorage.getItem("yijeeb_token") }));
+    const afterCookie = await refreshCookieOf(page);
+    ok("بقاء الجلسة بعد إعادة التحميل برمز منتهٍ (كوكي HttpOnly + تجديد صامت)",
+      !!(after.token && afterCookie && afterCookie.value));
     ok("توكن الوصول دوّر (iat/القيمة تغيّرتا)", after.token !== preTtl);
-    ok("رمز التحديث دوّر (القديم استُخدم للتجديد)", after.refresh !== preRef && after.refresh !== pair.refresh);
+    ok("رمز التحديث دوّر في الكوكي (القديم استُخدم للتجديد)",
+      afterCookie.value !== preCookie.value && afterCookie.value !== rCookie.value);
+    ok("لا نسخة نصية لرمز التحديث يقرؤها سكربت الصفحة",
+      (await page.evaluate(() => localStorage.getItem("yijeeb_refresh"))) === null);
 
     /* (ج) التعافي الذاتي لـapi() بعد الانتهاء دون إعادة تحميل */
     // ملاحظة: إعادة التحميل في (ب) تغلق المحادثة النشطة — نعيد فتحها قبل الحكم على __ready
@@ -136,16 +146,16 @@ async function register(page, uname) {
     await wait(2600); // انتهى التوكن المُجدد أيضًا (2ث)
     const me = await page.evaluate(() => api("/api/auth/me"));
     ok("api() تجدد بصمت بعد الانتهاء ثم نجحت (401 token_expired → تجديد → 200)", !!me.user && me.user.username === uname);
-    const healed = await page.evaluate(() => localStorage.getItem("yijeeb_token"));
+    const healed = await page.evaluate(() => sessionStorage.getItem("yijeeb_token"));
     ok("الرمز بعد التعافي الذاتي جديد ومخزّن", healed && payloadOf(healed).iat > p0.iat);
-    const healedRef = await page.evaluate(() => localStorage.getItem("yijeeb_refresh"));
+    const healedRef = (await refreshCookieOf(page)).value;
 
     /* (د) رفع مرفق عبر المسار الحقيقي برمز منتهٍ — الوصية الجديدة (W-1) */
     await wait(2600); // انتهى مرة أخرى — الرفع القادم يمر على ensureFreshToken الداخلية
     await page.evaluate(() => sendFile(new File([new Uint8Array([9, 8, 7, 6])], "after-expiry.txt"), "file"));
     await page.waitForFunction(() => document.querySelectorAll("#messages .msg").length >= 2, { timeout: 20000 });
     ok("رفع مرفق ثانٍ برمز منتهٍ نجح (تجديد استباقي داخلي)", true);
-    const afterUploadRef = await page.evaluate(() => localStorage.getItem("yijeeb_refresh"));
+    const afterUploadRef = (await refreshCookieOf(page)).value;
 
     /* (هـ) كشف إعادة الاستخدام: رمز مدوَّر عاد ⇒ 401، والعائلة كلها تموت */
     // حتمية: نتجاوز سماحية السباق (200ms هنا) بوقت مريح — الدوران في (د) علّم

@@ -147,7 +147,9 @@
     try {
       const payload = await api(`/api/conversations/${conv.id}/group-key`);
       if (!payload.wrapped_key) return null;
-      return await window.YijCrypto.unwrapGroupKey(payload, h().myKeys.privateKey, payload.owner_public_key);
+      // W3 (CR-010): الفك بسياق المجموعة نفسه — (convId, الإصدار, المالك, أنا)
+      const aad = window.YijCrypto.groupKeyAAD(conv.id, payload.key_version, payload.owner_public_key, h().myKeys.publicKey);
+      return await window.YijCrypto.unwrapGroupKey(payload, h().myKeys.privateKey, payload.owner_public_key, aad);
     } catch { return null; }
   }
   async function convTexts(conv, limit = 100) {

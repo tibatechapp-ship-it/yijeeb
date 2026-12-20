@@ -171,8 +171,9 @@ test("رمز الاستعادة يعمل مرة واحدة — الإعادة ت
 test("الإعداد الثاني مرفوض وهو مفعّل، والإلغاء يتطلب كلمة مرور + عامل ثانٍ", async () => {
   const setup2 = await api("/api/auth/2fa/setup", { method: "POST", token });
   assert.equal(setup2.status, 401); // الرمز القديم أُبطل — لا جلسة
-  // دخول جديد للحصول على جلسة سارية
-  const relogin = await api("/api/auth/login", { body: { username: "mfa_user", password: PW, code: totp(secret) } });
+  // دخول جديد للحصول على جلسة سارية — برمز استعادة (W3: TOTP خطواته صاعدة
+  // داخل النافذة والاستدعاءات السابقة استهلكت 0/+1، والتالي خارج ±1 داخل الـ30ث)
+  const relogin = await api("/api/auth/login", { body: { username: "mfa_user", password: PW, code: recovery[2] } });
   assert.equal(relogin.status, 200);
   token = relogin.data.token;
 

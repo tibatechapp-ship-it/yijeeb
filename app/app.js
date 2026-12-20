@@ -101,18 +101,25 @@ async function idbDel(key) {
 // ت17: تخزين الجلسة حسب النطاق — الحقيقي في localStorage، والمخادع في قاعدته المستقلة
 // (لا تلامس بين الرموز — وإلا فسد الغرض)
 let appScope = null; // null = الحساب الحقيقي | "decoy" = الجلسة المخادعة
+// W3 (FE-002/P1-5 + مراجعة Gemini): الجلسة الحقيقية — رمز الوصول في sessionStorage
+// (يعيش مع التبويب لا للأبد)، ورمز التحديث في كوكي HttpOnly حصرًا (سكربت الصفحة
+// لا يقرؤه أبدًا؛ الخادم يفضّل رمز الجسم للجلسة المخادعة). النسخ النصية القديمة
+// في localStorage تُقرأ عند الإقلاع للترحيل أحادي الاستخدام ثم تُمحى.
 function saveSessionToken(tk) {
   if (appScope === "decoy") idbPut("decoyToken", tk).catch(() => {});
-  else localStorage.setItem("yijeeb_token", tk);
+  else {
+    try { sessionStorage.setItem("yijeeb_token", tk); } catch { /* وضع خصوصي */ }
+    localStorage.removeItem("yijeeb_token"); // ترحيل النسخة الدائمة القديمة
+  }
 }
 function clearSessionToken() {
   if (appScope === "decoy") idbDel("decoyToken").catch(() => {});
-  else localStorage.removeItem("yijeeb_token");
+  else { try { sessionStorage.removeItem("yijeeb_token"); } catch { /* */ } localStorage.removeItem("yijeeb_token"); }
 }
 // YJ-11 (ADR-008): رمز التحديث بنفس مبدأ النطاقين — لا تلامس بين الحقيقي والمخادع
 function saveRefreshToken(tk) {
   if (appScope === "decoy") idbPut("decoyRefresh", tk).catch(() => {});
-  else localStorage.setItem("yijeeb_refresh", tk);
+  else localStorage.removeItem("yijeeb_refresh"); // الكوكي يحمل الحقيقي — النسخة النصية تُمحى
 }
 function clearRefreshToken() {
   if (appScope === "decoy") idbDel("decoyRefresh").catch(() => {});
@@ -125,7 +132,8 @@ function clearRefreshToken() {
 // "transient" = خطأ شبكة/خادم عابر — يُحتفظ بالرمز لمحاولة لاحقة.
 let refreshInFlight = null;
 async function refreshAccessToken() {
-  if (!state.refresh) return "dead";
+  // W3: الجلسة المخادعة بلا رمز = ميتة؛ الحقيقية بلا رمز جسم = الكوكي HttpOnly يحملها
+  if (appScope === "decoy" && !state.refresh) return "dead";
   if (refreshInFlight) return refreshInFlight;
   refreshInFlight = (async () => {
     try {
@@ -230,28 +238,19 @@ async function emitWithOutbox(payload) {
 // يشفّره AES-256-GCM بمفتاح PBKDF2 (crypto.subtle) من عبارة القفل؛
 // عبارة القفل في الذاكرة فقط ولا تُخزن أبدًا.
 let identityLockPass = null;
-async function storeKeypair(kp) {
-  if (!identityLockPass) { await idbPut("myKeypair", kp); return; }
-  const saltB64 = YijCrypto.b64(crypto.getRandomValues(new Uint8Array(16)));
-  const key = await YijCrypto.derivePasswordKey(identityLockPass, saltB64);
-  const payload = await YijCrypto.encryptJson(key, kp);
-  await idbPut("myKeypair", { encrypted: true, salt: saltB64, iterations: 600000, ...payload });
-}
+// W3 (CR-009/P1-6): المنطق مستخرج إلى app/identity-store.js — قابل للاختبار
+// بعقد node يفشل على أي كتابة نصية صريحة للمسار الافتراضي (شرط قبول P1-6)
+const identityStore = YijIdentityStore.create({
+  idb: { get: idbGet, put: idbPut, del: idbDel },
+  vault: typeof YijVault !== "undefined" ? YijVault : null,
+  crypto: YijCrypto,
+  alert, prompt, t,
+});
+async function storeKeypair(kp) { return identityStore.store(kp); }
 async function loadKeypair() {
-  const blob = await idbGet("myKeypair");
-  if (!blob) return null;
-  if (!blob.encrypted) return blob;
-  for (let i = 0; i < 2; i++) {
-    const pass = prompt(t("lockAskPass"));
-    if (!pass) return null;
-    try {
-      const key = await YijCrypto.derivePasswordKey(pass, blob.salt, blob.iterations);
-      const kp = await YijCrypto.decryptJson(key, blob);
-      identityLockPass = pass;
-      return kp;
-    } catch { alert(t("lockBadPass")); }
-  }
-  return null;
+  const { kp } = await identityStore.load();
+  identityLockPass = identityStore.lockPass();
+  return kp;
 }
 function updateLockUi() {
   const en = $("lock-enable-btn"), dis = $("lock-disable-btn"), st = $("lock-status");
@@ -897,13 +896,21 @@ async function getPQDeviceKeypair() {
   if (pqKpCache) return pqKpCache;
   if (!YijCrypto.pqDeviceAvailable()) return null;
   try {
-    let kp = null;
-    try { kp = JSON.parse(localStorage.getItem("yijeeb_dpq") || "null"); } catch { /* تالفة — تجديد */ }
+    // W3 (CR-008 + مراجعة Gemini): مفتاح PQ لكل حساب على حدة في IndexedDB —
+    // كان مفتاحًا واحدًا في localStorage مشتركًا بين كل حسابات الجهاز، وأي XSS
+    // يسرق المفتاح الخاص ML-KEM بقراءة واحدة. ترحيل أحادي من القديم المشترك.
+    const key = "dpq:" + (state.user ? state.user.id : "anon");
+    let kp = await idbGet(key).catch(() => null);
     if (!kp || typeof kp.pqPub !== "string" || typeof kp.pqSk !== "string") {
+      try { kp = JSON.parse(localStorage.getItem("yijeeb_dpq") || "null"); } catch { kp = null; }
+      if (kp && (typeof kp.pqPub !== "string" || typeof kp.pqSk !== "string")) kp = null;
+    }
+    if (!kp) {
       kp = YijCrypto.generatePQDeviceKeypair();
-      localStorage.setItem("yijeeb_dpq", JSON.stringify(kp));
       localStorage.removeItem("yijeeb_dpq_pub"); // هوية جديدة — إعادة النشر مرة
     }
+    await idbPut(key, kp).catch(() => {});
+    localStorage.removeItem("yijeeb_dpq"); // القديم المشترك يُمسح دائمًا
     pqKpCache = kp;
     return kp;
   } catch { return null; }
@@ -1268,7 +1275,17 @@ async function decideRoomRequest(convId, reqId, decision) {
   renderRoomRequests();
 }
 
-function leaveApp() {
+async function leaveApp() {
+  // W3: الخروج يُبطل الجلسة خادميًا فعليًا (مصادقة عائلة التحديث + الكوكي) —
+  // كانت تبقى حية حتى انتهاء صلاحيتها ورمز مسروق قبل الخروج يبقى صالحًا بعده
+  try {
+    await fetch("/api/auth/logout", {
+      method: "POST",
+      keepalive: true,
+      headers: { "Content-Type": "application/json", ...(state.token ? { Authorization: "Bearer " + state.token } : {}) },
+      body: "{}",
+    });
+  } catch { /* أفضل جهد — الرموز تُمحى محليًا على كل حال */ }
   endCall(false);
   if (merchantTimerHandle) { clearInterval(merchantTimerHandle); merchantTimerHandle = null; merchantTimerStarted = false; }
   if (tokenRefreshTimer) { clearInterval(tokenRefreshTimer); tokenRefreshTimer = null; } // YJ-11
@@ -1780,7 +1797,9 @@ function connectSocket() {
       if (!me || !["owner", "admin"].includes(me.role) || !target || !(await peerKeyVerified(target.public_key, target.address))) return;
       const st = await api(`/api/conversations/${conversationId}/key-state`);
       if (st.mine !== st.current) return;
-      const w = await YijCrypto.wrapGroupKeyForMember(state.activeKey, state.myKeys.privateKey, target.public_key);
+      // W3 (CR-010): الغلاف مربوط بسياقه — (convId, الإصدار, مالك المفتاح, عضو المستقبل)
+      const aad = YijCrypto.groupKeyAAD(conversationId, st.current, state.myKeys.publicKey, target.public_key);
+      const w = await YijCrypto.wrapGroupKeyForMember(state.activeKey, state.myKeys.privateKey, target.public_key, aad);
       await api(`/api/conversations/${conversationId}/group-key/for-member`, { method: "POST", body: JSON.stringify({ userId, ...w }) });
     } catch { /* العلاج اختياري — من فاته سيعالج عند الفتح */ }
   });
@@ -3262,7 +3281,8 @@ async function keyForMessage(conv, keyVersion) {
   const entry = gkvLoad(conv.id).find((x) => x.keyVersion === v);
   if (!entry || !entry.owner_public_key) { state.keyCache.set(ck, null); return null; }
   try {
-    const key = await YijCrypto.unwrapGroupKey(entry, state.myKeys.privateKey, entry.owner_public_key);
+    const aad = YijCrypto.groupKeyAAD(conv.id, v, entry.owner_public_key, state.myKeys.publicKey);
+    const key = await YijCrypto.unwrapGroupKey(entry, state.myKeys.privateKey, entry.owner_public_key, aad);
     state.keyCache.set(ck, key);
     return key;
   } catch { state.keyCache.set(ck, null); return null; }
@@ -3273,7 +3293,8 @@ async function ensureGroupKey(conv) {
   try {
     const payload = await api(`/api/conversations/${conv.id}/group-key`);
     if (!payload.wrapped_key) return;
-    state.activeKey = await YijCrypto.unwrapGroupKey(payload, state.myKeys.privateKey, payload.owner_public_key);
+    const aad = YijCrypto.groupKeyAAD(conv.id, payload.key_version, payload.owner_public_key, state.myKeys.publicKey);
+    state.activeKey = await YijCrypto.unwrapGroupKey(payload, state.myKeys.privateKey, payload.owner_public_key, aad);
     state.activeKeyVersion = payload.key_version;
     // درس المراجعة 2026-12-16: عند الفتح تُزامن كاش الإصدارات — ما فاتني أثناء
     // الانقطاع يُجلَب دفعة واحدة فلا يفقد تاريخ نافذة التدوير الوسطى
@@ -4027,12 +4048,15 @@ $("group-form").addEventListener("submit", async (e) => {
     }
     const groupKey = await YijCrypto.generateGroupKey();
     const entries = [];
-    const selfEntry = await YijCrypto.wrapGroupKeyForMember(groupKey, state.myKeys.privateKey, state.myKeys.publicKey);
+    // W3 (CR-010): أغلفة الإنشاء مربوطة بسياقها — الإصدار 2 كما يعلن bulk أدناه
+    const selfAad = YijCrypto.groupKeyAAD(id, 2, state.myKeys.publicKey, state.myKeys.publicKey);
+    const selfEntry = await YijCrypto.wrapGroupKeyForMember(groupKey, state.myKeys.privateKey, state.myKeys.publicKey, selfAad);
     entries.push({ userId: state.user.id, ...selfEntry });
     for (const m of added) {
       // KWAEN-4 (CR-002): اللف لمفاتيح موثقة العنوان حصرًا — استبدال خادمي يُكشف ويُتخطى
       if (!(await peerKeyVerified(m.public_key, m.address))) { console.warn("[keys] skip wrap: address mismatch for member", m.id); continue; }
-      const w = await YijCrypto.wrapGroupKeyForMember(groupKey, state.myKeys.privateKey, m.public_key);
+      const aad = YijCrypto.groupKeyAAD(id, 2, state.myKeys.publicKey, m.public_key);
+      const w = await YijCrypto.wrapGroupKeyForMember(groupKey, state.myKeys.privateKey, m.public_key, aad);
       entries.push({ userId: m.id, ...w });
     }
     await api(`/api/conversations/${id}/group-key/bulk`, { method: "POST", body: JSON.stringify({ entries, key_version: 2 }) });
@@ -4065,7 +4089,8 @@ async function rotateGroupKey(conv) {
   for (const m of members) {
     // KWAEN-4 (CR-002): التدوير لا يلف لمفاتيح غير موثقة العنوان
     if (m.id === state.user.id || !(await peerKeyVerified(m.public_key, m.address))) continue;
-    const w = await YijCrypto.wrapGroupKeyForMember(newKey, state.myKeys.privateKey, m.public_key);
+    const aad = YijCrypto.groupKeyAAD(conv.id, st.current + 1, state.myKeys.publicKey, m.public_key);
+    const w = await YijCrypto.wrapGroupKeyForMember(newKey, state.myKeys.privateKey, m.public_key, aad);
     entries.push({ userId: m.id, ...w });
   }
   const v = st.current + 1;
@@ -4086,7 +4111,8 @@ async function healGroupKeys(conv) {
     for (const m of members) {
       if (m.id === state.user.id || !(await peerKeyVerified(m.public_key, m.address))) continue;
       try {
-        const w = await YijCrypto.wrapGroupKeyForMember(state.activeKey, state.myKeys.privateKey, m.public_key);
+        const aad = YijCrypto.groupKeyAAD(conv.id, st.current, state.myKeys.publicKey, m.public_key);
+        const w = await YijCrypto.wrapGroupKeyForMember(state.activeKey, state.myKeys.privateKey, m.public_key, aad);
         await api(`/api/conversations/${conv.id}/group-key/for-member`, { method: "POST", body: JSON.stringify({ userId: m.id, ...w }) });
       } catch { /* 409 = عنده الإصدار الحالي — سليم */ }
     }
@@ -4167,10 +4193,14 @@ async function openStories() {
       const p = document.createElement("p");
       try {
         if (!s.wrappedKey || !s.authorPublicKey || !state.myKeys) throw new Error("no key");
+        // W3 (CR-010): أغلفة القصص الجديدة مربوطة بسياق «story|المالك|المستقبل» —
+        // غلاف مجموعة لا يصلح قصةً ولا العكس؛ الأغلفة القديمة بلا بادئة تبقى مقروءة
+        const storyAad = YijCrypto.groupKeyAAD("story", "", s.authorPublicKey, state.myKeys.publicKey);
         const key = await YijCrypto.unwrapGroupKey(
           { wrapped_key: s.wrappedKey, iv: s.keyIv },
           state.myKeys.privateKey,
           s.authorPublicKey,
+          storyAad,
         );
         p.textContent = await YijCrypto.decrypt(key, s.ciphertext, s.iv);
       } catch { p.textContent = "🔒"; }
@@ -4191,7 +4221,8 @@ $("story-form").addEventListener("submit", async (e) => {
     const { ciphertext, iv } = await YijCrypto.encrypt(key, text);
     const seen = new Set([state.user.id]);
     const wrapped = [];
-    const selfW = await YijCrypto.wrapGroupKeyForMember(key, state.myKeys.privateKey, state.myKeys.publicKey);
+    const storySelfAad = YijCrypto.groupKeyAAD("story", "", state.myKeys.publicKey, state.myKeys.publicKey);
+    const selfW = await YijCrypto.wrapGroupKeyForMember(key, state.myKeys.privateKey, state.myKeys.publicKey, storySelfAad);
     wrapped.push({ userId: state.user.id, ...selfW });
     for (const c of state.convs) {
       if (c.type !== "dm" || !c.peerId || !c.peerPublicKey || seen.has(c.peerId)) continue;
@@ -4199,7 +4230,8 @@ $("story-form").addEventListener("submit", async (e) => {
       if (wrapped.length >= 50) break;
       // KWAEN-4 (CR-002): مفاتيح القصص تُلف لمفاتيح موثقة العنوان حصرًا
       if (!(await peerKeyVerified(c.peerPublicKey, c.peerAddress))) continue;
-      const w = await YijCrypto.wrapGroupKeyForMember(key, state.myKeys.privateKey, c.peerPublicKey);
+      const storyAad = YijCrypto.groupKeyAAD("story", "", state.myKeys.publicKey, c.peerPublicKey);
+      const w = await YijCrypto.wrapGroupKeyForMember(key, state.myKeys.privateKey, c.peerPublicKey, storyAad);
       wrapped.push({ userId: c.peerId, ...w });
     }
     await api("/api/stories", { method: "POST", body: JSON.stringify({ ciphertext, iv, type: "text", wrapped }) });
@@ -4503,6 +4535,7 @@ if (lockEnableBtn) lockEnableBtn.addEventListener("click", async () => {
   const p2 = prompt(t("lockConfirmPass"));
   if (p1 !== p2) { flashStatus(t("lockMismatch")); return; }
   identityLockPass = p1;
+  identityStore.setLockPass(p1);
   if (state.myKeys) await storeKeypair(state.myKeys);
   updateLockUi();
 });
@@ -4518,7 +4551,9 @@ if (lockDisableBtn) lockDisableBtn.addEventListener("click", async () => {
     } catch { alert(t("lockBadPass")); return; }
   }
   identityLockPass = null;
-  if (state.myKeys) await idbPut("myKeypair", state.myKeys);
+  identityStore.setLockPass(null);
+  // W3 (CR-009): بعد تعطيل العبارة تعود الهوية للخزنة (مفتاح الجهاز) لا لنص صريح
+  if (state.myKeys) await storeKeypair(state.myKeys);
   updateLockUi();
 });
 // ===== F5-ت13: الخزنة المشفرة — حالة الرتشة المحلية (yijeeb-dr:*) مشفرة على السكون =====
@@ -5210,10 +5245,24 @@ function appLockGate() {
     state.token = (await idbGet("decoyToken").catch(() => null)) || null;
     state.refresh = (await idbGet("decoyRefresh").catch(() => null)) || null; // YJ-11
   } else {
-    state.token = localStorage.getItem("yijeeb_token");
-    state.refresh = localStorage.getItem("yijeeb_refresh"); // YJ-11
+    // W3 (FE-002): الوصول من sessionStorage أولًا ثم بقايا localStorage للترحيل،
+    // والتحديث الحقيقي لم يعد يُقرأ نصًا — الكوكي HttpOnly يحمله والخادم يقبه
+    state.token = sessionStorage.getItem("yijeeb_token") || localStorage.getItem("yijeeb_token");
+    state.refresh = localStorage.getItem("yijeeb_refresh"); // ترحيل: يُستهلك مرة ثم يُمحى
   }
-  if (!state.token) { state.refresh = null; clearRefreshToken(); return; } // YJ-11: لا رمز وصول ⇒ لا رمز تحديث يتيم
+  if (!state.token) {
+    // W3: لا رمز وصول — الكوكي قد يحمل جلسة حية (عودة للتبويب الجديد) أو ترحيل قديم:
+    // تجديد صامت أحادي المحاولة قبل عرض شاشة الدخول
+    const legacy = appScope === "decoy" ? null : localStorage.getItem("yijeeb_refresh");
+    state.refresh = legacy;
+    const r = (legacy || appScope !== "decoy") ? await refreshAccessToken() : "dead";
+    if (r !== "ok" || !state.token) {
+      state.refresh = null;
+      clearSessionToken();
+      clearRefreshToken();
+      return; // شاشة الدخول
+    }
+  }
   try {
     const { user } = await api("/api/auth/me");
     state.user = user;

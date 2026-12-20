@@ -22,10 +22,11 @@ export default [
         clearInterval: "readonly", globalThis: "writable",
         performance: "readonly", fetch: "readonly", URL: "readonly",
         crypto: "readonly", TextEncoder: "readonly", TextDecoder: "readonly",
-        localStorage: "writable", atob: "readonly", btoa: "readonly",
+        localStorage: "writable", sessionStorage: "writable", atob: "readonly", btoa: "readonly",
         CustomEvent: "readonly", Event: "readonly", self: "writable",
         AbortController: "readonly", AbortSignal: "readonly", URLSearchParams: "readonly", // AbortSignal: مهلة JWKS (مراجعة 2026-12-20)
         indexedDB: "readonly", navigator: "readonly", window: "writable",
+        YijIdentityStore: "readonly", YijVault: "readonly", // W3: وحدات العميل العالمية (identity-store/vault)
         document: "readonly", location: "writable", history: "writable",
         alert: "writable", prompt: "writable",
         WebSocket: "readonly", io: "writable", undefined: "readonly",

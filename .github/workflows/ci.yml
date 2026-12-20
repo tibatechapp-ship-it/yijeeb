@@ -10,6 +10,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # W3 (مراجعة Gemini): جناح مشفر كامل — كل الحزمة تعمل فعليًا بتشفير أعمدة مفعّل
+  # + الوضع الصارم، لكشف أي استعلام غير مغلف أو قراءة enc4 بلا سياق قبل الوصول للإنتاج
+  server-encrypted:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - name: Install
+        run: cd server && npm ci
+      - name: Unit + integration tests (YIJEEB_DB_PASSWORD + REQUIRE_ENCRYPTED_DB)
+        env:
+          YIJEEB_DB_PASSWORD: ci-encrypted-suite-password-w3
+          REQUIRE_ENCRYPTED_DB: "1"
+        run: |
+          set -o pipefail
+          cd server && npm test 2>&1 | tee /tmp/test-out-enc.txt
+      - name: README test count matches this run (P0-05)
+        run: |
+          node scripts/update-test-count.mjs /tmp/test-out-enc.txt
+          git diff --exit-code README.md || { echo "FAIL: عدد الاختبارات في README لا يطابق تشغيل CI"; exit 1; }
+
   server:
     # مراجعة 2026-12 (ن8): مصفوفة نسخ — engines يتطلب >=24، و26 يكشف الانكسارات القادمة مبكرًا
     runs-on: ubuntu-24.04

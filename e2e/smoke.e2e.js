@@ -72,7 +72,7 @@ function totp(secret) {
     await page.click("#confirm-recovery");
     await page.waitForSelector("#chat:not(.hidden)");
 
-    const tokenA = await page.evaluate(() => localStorage.getItem("yijeeb_token"));
+    const tokenA = await page.evaluate(() => sessionStorage.getItem("yijeeb_token"));
     if (!tokenA) throw new Error("no token after register");
 
     // مستخدم ثانٍ بمفتاح P-256 حقيقي + محادثة خاصة
@@ -151,7 +151,7 @@ function totp(secret) {
 
     // الجهاز الثاني يفقد هوية الحساب المحلية ثم يدخل من جديد — هذه المرة بالنقل المشفّر
     // (مفتاح الجهاز نفسه يبقى، فالتغليفة الموجهة لمفتاحه العام تُفك عنده فعلاً)
-    await pageB.evaluate(() => localStorage.removeItem("yijeeb_token"));
+    await pageB.evaluate(() => sessionStorage.removeItem("yijeeb_token"));
     await pageB.evaluate(() => new Promise((res, rej) => {
       const req = indexedDB.open("yijeeb", 1);
       req.onupgradeneeded = () => req.result.createObjectStore("kv");
@@ -193,7 +193,7 @@ function totp(secret) {
     await page2.check("#ack-recovery");
     await page2.click("#confirm-recovery");
     await page2.waitForSelector("#chat:not(.hidden)");
-    const tokenB = await page2.evaluate(() => localStorage.getItem("yijeeb_token"));
+    const tokenB = await page2.evaluate(() => sessionStorage.getItem("yijeeb_token"));
     if (!tokenB) throw new Error("no token B for ratchet test");
 
     // محادثة DM من A إلى B — الطرفان بمفاتيح WebCrypto حقيقية
@@ -390,7 +390,7 @@ function totp(secret) {
         const srv = await page.evaluate(async () => {
           const c = state.activeConv;
           if (!c) return null;
-          const r = await fetch(`/api/conversations/${c.id}/messages`, { headers: { Authorization: "Bearer " + localStorage.getItem("yijeeb_token") } });
+          const r = await fetch(`/api/conversations/${c.id}/messages`, { headers: { Authorization: "Bearer " + sessionStorage.getItem("yijeeb_token") } });
           const d = await r.json();
           return (d.messages || []).slice(-8).map((m) => m.id + ":" + (m.ciphertext || "").length + "b");
         });

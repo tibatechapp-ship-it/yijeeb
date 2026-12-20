@@ -19,8 +19,21 @@
 const crypto = require("crypto");
 
 const PREFIX = "enc1:";
+// W3 (مراجعة Gemini 2026-12-21): enc4 تربط القيمة بسياقها (جدول:عمود[:مفتاح صف])
+// عبر AAD — نقل قيمة مشفرة بين عمودين/جدولين/مستخدمين مختلفين يكسر البصمة فورًا
+// بدل أن يُفك بصمت. enc1 يبقى مقروءًا (توافق خلفي) ولا يُكتب جديدًا إلا بلا سياق.
+const PREFIX_V4 = "enc4:";
 const DEFAULT_ITERATIONS = 600000;
 const MARKER_PLAINTEXT = "yijeeb-db-encryption-check-v1";
+// W3: وضع صارم اختياري — يرفض أي قيمة نصية غير مشفرة تمر عبر فك الأعمدة الحساسة
+// («تراجع صامت» لنص صريح عند كتابة استعلام غير مغلف). يُفعّل بعد إكمال إعادة
+// التشفير: REQUIRE_ENCRYPTED_DB=1. القراءة ديناميكية من البيئة — عزل الاختبارات
+// التي تعقد عقد التوافق غير الصارم داخل العملية نفسها ممكن بمسح المتغير.
+function strictMode() { return process.env.REQUIRE_ENCRYPTED_DB === "1"; }
+
+function colAAD(context) {
+  return Buffer.from("yijeeb-col:" + String(context), "utf8");
+}
 
 /** اشتقاق مفتاح 256-بت من كلمة المرور — PBKDF2-SHA256 (مواصفة المهمة: 600k دورة) */
 function deriveKey(password, saltB64, iterations = DEFAULT_ITERATIONS) {
@@ -34,20 +47,32 @@ function deriveKey(password, saltB64, iterations = DEFAULT_ITERATIONS) {
   return crypto.pbkdf2Sync(password, salt, iterations, 32, "sha256");
 }
 
-/** شفّر قيمة نصية → enc1:iv:ct:tag */
-function encryptValue(key, plaintext) {
+/** شفّر قيمة نصية — مع سياق يُكتب enc4 مربوطًا بالـAAD، وبلا سياق enc1 للتوافق */
+function encryptValue(key, plaintext, context) {
   const iv = crypto.randomBytes(12);
   const c = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const hasCtx = typeof context === "string" && context.length > 0;
+  if (hasCtx) c.setAAD(colAAD(context));
   const ct = Buffer.concat([c.update(String(plaintext), "utf8"), c.final()]);
-  return PREFIX
+  return (hasCtx ? PREFIX_V4 : PREFIX)
     + iv.toString("base64url") + ":"
     + ct.toString("base64url") + ":"
     + c.getAuthTag().toString("base64url");
 }
 
-/** فك قيمة؛ القيم بلا بادئة enc1: تُعاد كما هي (توافق مع الصفوف القديمة) */
-function decryptValue(key, stored) {
-  if (typeof stored !== "string" || !stored.startsWith(PREFIX)) return stored;
+/** فك قيمة enc1:/enc4: — enc4 بلا سياق المستدعي يُرفض؛ بلا بادئة تعاد كما هي
+    (توافق مع الصفوف القديمة) ما لم يُفعّل الوضع الصارم REQUIRE_ENCRYPTED_DB=1 */
+function decryptValue(key, stored, context) {
+  if (typeof stored !== "string") return stored;
+  const isV4 = stored.startsWith(PREFIX_V4);
+  const isV1 = stored.startsWith(PREFIX);
+  if (!isV4 && !isV1) {
+    if (strictMode()) throw new Error("قيمة غير مشفرة في الوضع الصارم (REQUIRE_ENCRYPTED_DB=1) — استعلام غير مغلف؟");
+    return stored;
+  }
+  if (isV4 && !(typeof context === "string" && context.length > 0)) {
+    throw new Error("قيمة enc4 مربوطة بسياق — فك بلا سياق المستدعي مرفوض");
+  }
   const parts = stored.split(":");
   if (parts.length !== 4) throw new Error("قيمة مشفرة تالفة");
   try {
@@ -55,26 +80,29 @@ function decryptValue(key, stored) {
     // البصمة الحقيقية فيُمرّ العبث! تثبيت 16 يرفض أي tag أقصر فورًا
     const d = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(parts[1], "base64url"), { authTagLength: 16 });
     d.setAuthTag(Buffer.from(parts[3], "base64url"));
+    // enc4: AAD = سياق المستدعي — نقل القيمة بين عمود/جدول/مستخدم آخر يكسر البصمة
+    if (isV4) d.setAAD(colAAD(context));
     return Buffer.concat([d.update(Buffer.from(parts[2], "base64url")), d.final()]).toString("utf8");
   } catch {
-    throw new Error("تعذر فك التشفير — المفتاح لا يطابق القيمة (قيمة معدّلة أو كلمة مرور خاطئة)");
+    throw new Error("تعذر فك التشفير — المفتاح أو السياق لا يطابق القيمة (قيمة معدّلة/منقولة أو كلمة مرور خاطئة)");
   }
 }
 
 /** هل القيمة مخزنة مشفرة؟ (للترحيل: نعيد تشفير ما لم يُشفّر بعد) */
 function isEncrypted(stored) {
-  return typeof stored === "string" && stored.startsWith(PREFIX);
+  return typeof stored === "string" && (stored.startsWith(PREFIX) || stored.startsWith(PREFIX_V4));
 }
 
-/** غلاف حقول: enc/dec — يعمل كمرور مباشر عندما يكون المفتاح null (وضع غير مشفر) */
+/** غلاف حقول: enc(v, ctx)/dec(v, ctx) — السياق يربط enc4 بالـAAD؛
+    يعمل كمرور مباشر عندما يكون المفتاح null (وضع غير مشفر) */
 function makeFieldCipher(key) {
   if (!key) {
     return { enc: (v) => v, dec: (v) => v, enabled: false };
   }
   return {
     enabled: true,
-    enc: (v) => (v == null ? v : encryptValue(key, v)),
-    dec: (v) => (v == null ? v : decryptValue(key, v)),
+    enc: (v, ctx) => (v == null ? v : encryptValue(key, v, ctx)),
+    dec: (v, ctx) => (v == null ? v : decryptValue(key, v, ctx)),
   };
 }
 
@@ -140,7 +168,7 @@ function decryptBuffer(key, stored, name) {
 function newSaltB64() { return crypto.randomBytes(16).toString("base64"); }
 
 module.exports = {
-  PREFIX, DEFAULT_ITERATIONS, MARKER_PLAINTEXT, FILE_PREFIX,
+  PREFIX, PREFIX_V4, DEFAULT_ITERATIONS, MARKER_PLAINTEXT, FILE_PREFIX,
   deriveKey, encryptValue, decryptValue, isEncrypted,
   makeFieldCipher, passthrough, newSaltB64,
   encryptBuffer, decryptBuffer,

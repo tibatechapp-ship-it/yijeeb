@@ -72,18 +72,44 @@
   async function exportAesKey(key) { return b64(await crypto.subtle.exportKey("raw", key)); }
   async function importAesKey(rawB64) { return crypto.subtle.importKey("raw", unb64(rawB64), { name: "AES-GCM" }, true, ["encrypt", "decrypt"]); }
 
-  async function wrapGroupKeyForMember(groupAesKey, ownerPrivB64, memberPubB64) {
+  // W3 (CR-010 + مراجعة Gemini): غلاف مفاتيح المجموعات مربوط بسياقه —
+  // (convId, keyVersion, ownerPub, memberPub) تدخل AAD، والبادئة gk2: داخل
+  // wrapped_key نفسه تميز الصيغة الجديدة. الخادم (أو أي وسيط) لا يستطيع
+  // نقل غلاف عضو بين محادثتين/إصدارين/عضوين دون كسر بصمة AES-GCM.
+  // الأغلفة القديمة بلا بادئة تبقى مقروءة (توافق خلفي كامل).
+  const GK_V2_PREFIX = "gk2:";
+  function groupKeyAAD(convId, keyVersion, ownerPubB64, memberPubB64) {
+    return enc.encode(
+      "yijeeb-gk-v2|" + String(convId) + "|" + String(keyVersion) + "|" + String(ownerPubB64) + "|" + String(memberPubB64)
+    );
+  }
+  async function wrapGroupKeyForMember(groupAesKey, ownerPrivB64, memberPubB64, aadBytes) {
     const shared = await deriveShared(ownerPrivB64, memberPubB64);
     const raw = await crypto.subtle.exportKey("raw", groupAesKey);
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, shared, raw);
-    return { wrapped_key: b64(ct), iv: b64(iv) };
+    const hasAad = aadBytes instanceof Uint8Array && aadBytes.byteLength > 0;
+    const opts = hasAad
+      ? { name: "AES-GCM", iv, additionalData: aadBytes }
+      : { name: "AES-GCM", iv };
+    const ct = await crypto.subtle.encrypt(opts, shared, raw);
+    // gk2: يحمل السياق داخل الحمولة نفسها — نزع البادئة عند فكها يتطلب السياق المطابق
+    return { wrapped_key: (hasAad ? GK_V2_PREFIX : "") + b64(ct), iv: b64(iv) };
   }
-  async function unwrapGroupKey(payload, memberPrivB64, ownerPubB64) {
+  async function unwrapGroupKey(payload, memberPrivB64, ownerPubB64, aadBytes) {
+    if (!payload || typeof payload.wrapped_key !== "string" || typeof payload.iv !== "string") {
+      throw new Error("bad group key wrap");
+    }
+    const isV2 = payload.wrapped_key.startsWith(GK_V2_PREFIX);
+    // gk2 بلا سياق المستدعي يُرفض — غلاف مربوط بسياق لا يُفك بلا سياقه
+    if (isV2 && !(aadBytes instanceof Uint8Array && aadBytes.byteLength > 0)) {
+      throw new Error("gk2 wrap requires AAD context");
+    }
+    const ctB64 = isV2 ? payload.wrapped_key.slice(GK_V2_PREFIX.length) : payload.wrapped_key;
     const shared = await deriveShared(memberPrivB64, ownerPubB64);
-    const raw = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: unb64(payload.iv) }, shared, unb64(payload.wrapped_key)
-    );
+    const opts = isV2
+      ? { name: "AES-GCM", iv: unb64(payload.iv), additionalData: aadBytes }
+      : { name: "AES-GCM", iv: unb64(payload.iv) };
+    const raw = await crypto.subtle.decrypt(opts, shared, unb64(ctB64));
     return importAesKey(b64(raw));
   }
 
@@ -414,7 +440,7 @@
   return {
     genKeypair, deriveShared, deriveSharedBits, encrypt, decrypt,
     generateGroupKey, exportAesKey, importAesKey,
-    wrapGroupKeyForMember, unwrapGroupKey,
+    wrapGroupKeyForMember, unwrapGroupKey, groupKeyAAD, GK_V2_PREFIX,
     wrapForDevice, unwrapFromDevice,
     pqDeviceAvailable, generatePQDeviceKeypair, pickWrapPath,
     wrapForDevicePQ, unwrapFromDevicePQ, hybridKey,
