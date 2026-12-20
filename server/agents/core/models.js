@@ -96,9 +96,11 @@ function AssistantResponse({ reply, agent = "", proposed_actions = [], pending_a
 
 /* ----------------------------- العقود والنتائج ----------------------------- */
 // عقد الأداة: مصدر الحقيقة الوحيد للصلاحية والموافقة — الوكيل لا يستطيع تجاوزه
+// required_evidence (YJ4-002 — مراجعة KWAEN-4): الأدلة الواجبة للتحقق — مصفوفة
+// أسماء أنواع أو كائنات {kind, min_rows}؛ المدقق يرفض النتيجة إن غاب أي متطلب
 function ToolContract({ name, description, permission = null, requires_approval = false,
-                        input_schema = {}, result_display = [] }) {
-  return Object.freeze({ name, description, permission, requires_approval, input_schema, result_display });
+                        input_schema = {}, result_display = [], required_evidence = null }) {
+  return Object.freeze({ name, description, permission, requires_approval, input_schema, result_display, required_evidence });
 }
 
 // دليل مستقل ينتجه probe لكل أداة ليُحكم عليه من المدقق
