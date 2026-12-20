@@ -24,7 +24,7 @@ export default [
         crypto: "readonly", TextEncoder: "readonly", TextDecoder: "readonly",
         localStorage: "writable", atob: "readonly", btoa: "readonly",
         CustomEvent: "readonly", Event: "readonly", self: "writable",
-        AbortController: "readonly", URLSearchParams: "readonly",
+        AbortController: "readonly", AbortSignal: "readonly", URLSearchParams: "readonly", // AbortSignal: مهلة JWKS (مراجعة 2026-12-20)
         indexedDB: "readonly", navigator: "readonly", window: "writable",
         document: "readonly", location: "writable", history: "writable",
         alert: "writable", prompt: "writable",

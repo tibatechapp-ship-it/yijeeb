@@ -220,7 +220,10 @@ function build_runtime({ dataDir, io = null, pushModule = null, yijeebDbPath = n
 
   startSweep();
 
-  return { orchestrator, engine, router, registry, ledger, store, memory, attach, sweep, stop, emitToUser: ctx.emitToUser, catalog: AGENTS_CATALOG };
+  // P0 (مراجعة 2026-12-20): محو بيانات المستخدم من agents.db وملفاته عند حذف الحساب
+  const purgeUser = (userId) => store.purgeUser(userId);
+
+  return { orchestrator, engine, router, registry, ledger, store, memory, attach, sweep, stop, purgeUser, emitToUser: ctx.emitToUser, catalog: AGENTS_CATALOG };
 }
 
 module.exports = { build_runtime, HELP_TEXT };

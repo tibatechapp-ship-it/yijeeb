@@ -78,8 +78,13 @@ function scenario(name, code) {
 
 function runScenario(file, env = {}) {
   try {
+    // P0 (مراجعة 2026-12-20): عزل السيناريو عن البيئة الموروثة — تشغيل الحزمة كاملة
+    // بـYIJEEB_DB_PASSWORD (الممارسة المعتمدة من المراجعة الخارجية) كان يسرق كلمة
+    // المرور إلى سيناريوهات تختبر وضع النص الصريح أو رفض الفتح الناقص
+    const childEnv = { ...process.env, ...env };
+    if (!("YIJEEB_DB_PASSWORD" in env)) delete childEnv.YIJEEB_DB_PASSWORD;
     const out = execFileSync(process.execPath, [file], {
-      env: { ...process.env, ...env },
+      env: childEnv,
       encoding: "utf8",
       timeout: 60000,
     });

@@ -267,19 +267,30 @@
     if (!rh || typeof rh.dh !== "string" || !Number.isInteger(rh.n) || !Number.isInteger(rh.pn))
       throw new Error("bad ratchet header");
     const aad = String(aadStr);
-    const skipped = await trySkipped(st, rh, ctB64, ivB64, aad, out);
-    if (skipped !== null) return skipped;
-    if (rh.dh !== st.DHr) {
-      await skipMessageKeys(st, rh.pn);
-      await dhRatchet(st, rh);
+    // P0 (مراجعة 2026-12-20): العمل على نسخة معزولة — skipMessageKeys وdhRatchet كانا
+    // يعدلان st قبل التحقق من وسم الفك رغم تعهد التعليق، فرسالة مزوّرة واحدة تدمّر
+    // جلسة أي مستدعٍ يمرر مرجعًا حيًا. الحالة كلها سلاسل b64 وأرقام فالنسخ آمنة،
+    // والالتصاق بنسخة الأصل فقط بعد نجاح الفك (commit-on-success فعليًا).
+    const work = (typeof structuredClone === "function")
+      ? structuredClone(st)
+      : JSON.parse(JSON.stringify(st));
+    const skipped = await trySkipped(work, rh, ctB64, ivB64, aad, out);
+    if (skipped !== null) {
+      Object.assign(st, work);
+      return skipped;
     }
-    await skipMessageKeys(st, rh.n);
-    const { ck, mk } = await kdfCK(st.CKr);
+    if (rh.dh !== work.DHr) {
+      await skipMessageKeys(work, rh.pn);
+      await dhRatchet(work, rh);
+    }
+    await skipMessageKeys(work, rh.n);
+    const { ck, mk } = await kdfCK(work.CKr);
     const aadBytes = te.encode(aad + "|" + JSON.stringify(rh));
     const pt = await decryptWithMk(mk, ctB64, ivB64, aadBytes);
-    st.CKr = ck;
-    st.Nr += 1;
-    st.used = Date.now();
+    work.CKr = ck;
+    work.Nr += 1;
+    work.used = Date.now();
+    Object.assign(st, work);
     if (out) out.mk = mk;
     return pt;
   }

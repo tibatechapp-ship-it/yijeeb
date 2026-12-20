@@ -17,8 +17,81 @@ const SENSITIVE_COLS = new Set([
   "action_json",  // schedules.action_json — v4-و4: النص المجدول (إشعار/ملاحظة/مهمة) كان نصًا صريحًا
 ]);
 
-// INSERT INTO <table> (col, ...) VALUES (...) — استخراج قائمة الأعمدة لمواضع المعاملات
-const INSERT_RE = /^\s*(INSERT|REPLACE)\s+(OR\s+\w+\s+)?INTO\s+"?(\w+)"?\s*\(([^)]*)\)/i;
+// INSERT INTO <table> (col, ...) VALUES (...) و UPDATE <table> SET col = ? —
+// P1 (مراجعة 2026-12-20): كان الغلاف يغطي INSERT فقط ويفترض تطابقًا ترتيبيًا 1:1 بين
+// الأعمدة ومواضع ?؛ أي قيمة ثابتة قبل عمود حساس كانت تشفر العمود الخطأ بصمت،
+// وUPDATE كان يكتب نصًا صريحًا في عمود حساس. الحساب الآن بمواضع ? الفعلية مع
+// تجاهل النصوص الثابتة، وUPDATE ... SET مدعوم.
+const INSERT_RE = /^\s*(?:INSERT|REPLACE)\s+(?:OR\s+\w+\s+)?INTO\s+"?(\w+)"?\s*\(([^)]*)\)\s*VALUES\s*\(([^;]*)\)/i;
+const UPDATE_SET_RE = /^\s*UPDATE\s+"?(\w+)"?\s+SET\s+([\s\S]+?)(?:\s+WHERE\b|$)/i;
+
+// تقسيم قائمة أعمدة/قيم/تعيينات مع احترام النصوص المحاطة بـ '...'
+function splitSqlList(segment) {
+  const out = [];
+  let cur = "", inStr = false, depth = 0;
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i];
+    if (ch === "'") {
+      cur += ch;
+      if (inStr && segment[i + 1] === "'") { cur += "'"; i++; }
+      else inStr = !inStr;
+      continue;
+    }
+    if (!inStr) {
+      if (ch === "(") depth++;
+      else if (ch === ")") {
+        if (depth === 0) { out.push(cur.trim()); return out; }
+        depth--;
+      } else if (ch === "," && depth === 0) {
+        out.push(cur.trim()); cur = ""; continue;
+      }
+    }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+// مواضع المعاملات الحساسة (0-أساس) من SQL نفسه — علامات ? داخل نصوص ثابتة لا تُحسب
+function sensitiveParamPositions(sql) {
+  const positions = new Set();
+  const ins = INSERT_RE.exec(sql);
+  if (ins) {
+    const cols = splitSqlList(ins[2]).map((c) => c.replace(/^"|"$/g, ""));
+    const vals = splitSqlList(ins[3]);
+    let pIdx = 0;
+    for (let i = 0; i < Math.min(cols.length, vals.length); i++) {
+      const expr = vals[i];
+      if (expr === "?") {
+        if (SENSITIVE_COLS.has(cols[i])) positions.add(pIdx);
+        pIdx++;
+      } else {
+        const stripped = expr.replace(/'(?:''|[^'])*'/g, "");
+        pIdx += (stripped.match(/\?/g) || []).length;
+      }
+    }
+    return positions;
+  }
+  const upd = UPDATE_SET_RE.exec(sql);
+  if (upd) {
+    const assigns = splitSqlList(upd[2]);
+    let pIdx = 0;
+    for (const a of assigns) {
+      const eq = a.indexOf("=");
+      if (eq < 0) continue;
+      const col = a.slice(0, eq).trim().replace(/^"|"$/g, "");
+      const expr = a.slice(eq + 1).trim();
+      if (expr === "?") {
+        if (SENSITIVE_COLS.has(col)) positions.add(pIdx);
+        pIdx++;
+      } else {
+        const stripped = expr.replace(/'(?:''|[^'])*'/g, "");
+        pIdx += (stripped.match(/\?/g) || []).length;
+      }
+    }
+  }
+  return positions;
+}
 
 function wrapDb(db, cipher) {
   if (!cipher || !cipher.enabled) return db; // وضع غير مشفر — مرور مباشر
@@ -35,16 +108,11 @@ function wrapDb(db, cipher) {
   }
   function wrappedPrepare(sql) {
     const stmt = basePrepare(sql);
-    const m = INSERT_RE.exec(String(sql));
-    let encIdx = null; // مواضع المعاملات الحساسة (1-أساس) من قائمة أعمدة INSERT
-    if (m) {
-      const cols = m[4].split(",").map((c) => c.trim().replace(/^"|"$/g, ""));
-      encIdx = cols.map((c, i) => (SENSITIVE_COLS.has(c) ? i + 1 : 0)).filter(Boolean);
-    }
+    const encPos = sensitiveParamPositions(String(sql));
     const origRun = stmt.run.bind(stmt);
     stmt.run = (...args) => {
-      if (encIdx && encIdx.length) {
-        args = args.map((v, i) => (encIdx.includes(i + 1) && typeof v === "string" ? cipher.enc(v) : v));
+      if (encPos.size) {
+        args = args.map((v, i) => (encPos.has(i) && typeof v === "string" ? cipher.enc(v) : v));
       }
       return origRun(...args);
     };

@@ -5,6 +5,12 @@
    ============================================================ */
 const { test, describe } = require("node:test");
 const assert = require("node:assert/strict");
+const os = require("node:os");
+const fs = require("node:fs");
+const path = require("node:path");
+// P0 (مراجعة 2026-12-20): عزل بيانات الاختبار — push.js يحمل db.js بـDATA_DIR
+// الافتراضي فكان التشغيل المتعاقب بالوضعين (عادي ثم مشفر) يلوث server/data
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "yijeeb-push-unit-"));
 const push = require("../push.js");
 
 function makeHarness() {
