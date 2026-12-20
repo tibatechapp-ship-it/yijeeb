@@ -13,6 +13,7 @@ const aw = require("./aw"); // hardening-r2 م3: كل معالج async يُغل�
 const { normalizeAddress, verifyEcdsaP256Raw, isValidP256PublicKey } = require("./address");
 const security = require("./security");
 const { allowOpkIssue } = require("./prekey-guard"); // KWAEN-4 W4 (YJ4-003): حارس استنزاف OPK — نوافذ (زوج/طالب/هدف)
+const { acquireInstanceLease } = require("./instance-lease"); // KWAEN-4 W4 (P1-11): إيجار النسخة الواحدة
 const mfaGuard = require("./mfa-guard"); // تنظيف دوري لخريطة محاولات 2FA (ث2: clearExpired كان بلا مستدعٍ)
 const push = require("./push");
 const metrics = require("./metrics");

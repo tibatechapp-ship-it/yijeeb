@@ -132,3 +132,13 @@
 | W4-E4 | **تحقق سلبي موثق**: نفس الاختبارات على كود ما قبل W4 (e70e0f3): المقابس 0/3 فشل كامل، وحارس OPK غائب يفشل تحميلًا — والسلوك القديم لوحظ حيًا (خادم بلا حارس صدر 5/5 OPKs) | نسخ الاختبارات على شجرة ما قبل الموجة وتشغيلها |
 | W4-E5 | عقد الأنواع: `listTasks(…, true, …)` يرمي TypeError؛ الاختبار يستخدم null — يعالج فشل 24.11 ضمن مدى engines رغم CI الأخضر على 24.23 | `node --test tests/account-delete-hygiene.test.js` |
 | W4-E6 | عبارة الخزنة ≥10: enable/upgrade برفض «weak passphrase (min 10)»، والفتح بعبارات قصيرة خاطئة يبقى «bad passphrase» — عدد الاختبارات في README مُزامن آليًا (850) | `node --test tests/vault.test.js tests/vault-strength.test.js tests/hardening-f5f7.test.js` |
+
+## أدلة الموجة الرابعة — الجزء التشغيلي (W4-C — 2026-12-21)
+
+| الدليل | ما يثبته | أمر إعادة التشغيل |
+|---|---|---|
+| W4-C1 | إيجار النسخة الواحدة: نسخة ثانية بنفس القاعدة exit 78 برسالة عربية وهوية الحامل؛ الإيجار الميت قابل للاستحواذ؛ SIGTERM يحرر فتقبل إعادة الإقلاع؛ opt-in محفوظ (نسخة بلا متغير تعمل كالسابق) | `node --test tests/w4-instance-lease.test.js` |
+| W4-C2 | رفض الإقلاع بلا قرص مثبت: بلا علامة exit 78 برسالة تشرح الخطر والعلاج؛ بعلامة إقلاع طبيعي؛ بلا متغير سلوك قديم | `node --test tests/w4-persistent-disk.test.js` |
+| W4-C3 | تمرين الاستعادة الموثق: نسخة كاملة → فك معزول → integrity_check + جداول حرجة → PASS — جُري فعليًا على قاعدة معزولة | `bash scripts/restore-drill.sh "" /path/to/data` |
+| W4-C4 | compose يصح إلزاميًا مع خدمة الوكيل الجديدة + حراس الإقلاع في بيئة الخدمة، و.env.example وdeploy.md يشرحان التشغيل خطوة بخطوة | `docker compose config` (على جهاز بـdocker) — مراجعة الملفين مباشرة |
+| W4-C5 | إصدار شهادة TLS حقيقية على نطاق حي — **NOT_VERIFIED** بلا بيئة نشر في هذه الجولة (الجانب البرمجي كامل: Caddyfile + FORCE_TLS W3 + docs) | `docker compose --profile tls up` على نطاق حي |
