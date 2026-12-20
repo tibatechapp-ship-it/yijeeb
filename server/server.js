@@ -1709,6 +1709,41 @@ io.on("connection", (socket) => {
   });
 });
 
+// ===== W4: حراس الإقلاع التشغيلية — opt-in، السلوك الافتراضي محفوظ كما هو =====
+// P0-9 (OP-002): رفض إقلاع بلا قرص مثبت — القرص الرقيق يفقد كل شيء عند إعادة
+// النشر وكان يحدث بصمت. المشرف يضع علامة مرة واحدة على القرص الدائم:
+//   touch "$DATA_DIR/.yijeeb-persistent-disk"
+if (process.env.YIJEEB_REQUIRE_PERSISTENT_DISK === "1") {
+  const marker = path.join(path.dirname(dbPath), ".yijeeb-persistent-disk");
+  if (!fs.existsSync(marker)) {
+    console.error(JSON.stringify({
+      t: new Date().toISOString(), lvl: "fatal", src: "boot-guard",
+      msg: "persistent disk marker missing: " + marker,
+      hint: "mount a persistent disk at DATA_DIR then create the marker file, or unset YIJEEB_REQUIRE_PERSISTENT_DISK after understanding the data-loss risk",
+    }));
+    process.exit(78);
+  }
+}
+// P1-11 (OP-013/AR-1): إيجار النسخة الواحدة — الحالة الذاكرية (المحددات، حارس OPK،
+// حجوزات المكالمات، توقيعات TOTP) تكسر صمتًا مع نسخة ثانية على نفس القاعدة (ADR-010)
+if (process.env.YIJEEB_INSTANCE_LEASE === "1") {
+  const lease = acquireInstanceLease({ db, ttlMs: 90000 });
+  if (!lease.ok) {
+    console.error(JSON.stringify({
+      t: new Date().toISOString(), lvl: "fatal", src: "instance-lease",
+      msg: "refusing to start: another instance holds the lease on this database",
+      holder: lease.holder || null, reason: lease.reason,
+    }));
+    console.error("رفض الإقلاع: نسخة أخرى تحمل إيجار هذه القاعدة (P1-11). أوقف النسخة الأولى، أو انتظر انتهاء مهلة الإيجار إن كانت العملية ماتت، أو أزل YIJEEB_INSTANCE_LEASE بعد فهم مخاطرة الحالة الذاكرية.");
+    process.exit(78);
+  }
+  lease.heartbeatStart(30000);
+  const releaseLease = () => lease.release();
+  process.on("SIGTERM", releaseLease);
+  process.on("SIGINT", releaseLease);
+  process.on("exit", releaseLease);
+}
+
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => {
   console.log(`Yijeeb chat on http://localhost:${PORT}`);
