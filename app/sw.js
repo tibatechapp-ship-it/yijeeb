@@ -1,4 +1,4 @@
-const CACHE = "yijeeb-v26"; // مراجعة 2026-12: سجل webxdc موقّع في التخزين المسبق (تحقق وقت التشغيل) — v4-د1
+const CACHE = "yijeeb-v27"; // W4: الوحدات التمييزية الخمس في التخزين المسبق (tab-lock/offer-card/sticker-env/chat-basics/ai-assist)
 // أصول التطبيق تُسبق التخزين عند التثبيت — TYB-7: كانت القائمة ناقصة 8 ملفات (identity،
 // media-e2ee، fanout، webxdc، vault، applock، local-rules، words-ar) وتطبيقات webxdc
 // نفسها، فكان أول تحميل أوفلاين يفشل. الطلبات ذات ?v= تُخزَّن بمفتاحها الكامل.
@@ -15,6 +15,7 @@ const ASSETS = [
   "/fonts/fonts.css", "/fonts/cairo-arabic.woff2", "/fonts/cairo-latin.woff2", "/fonts/cairo-latin--ext.woff2", "/fonts/inter-latin.woff2", "/fonts/inter-latin--ext.woff2", // مراجعة 2026-12: الخطوط محلية — أوفلاين كامل بلا طرف ثالث
   "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png",
   "/xdc-registry.json", // v4-د1: تحقق التوقيع وقت التشغيل يحتاج السجل أوفلاين أيضًا
+  "/tab-lock.js", "/offer-card.js", "/sticker-env.js", "/chat-basics.js", "/ai-assist.js", // W4: الموجة الأولى التمييزية — كلها {k} محلية
   "/webxdc/xdc-bridge.js", "/webxdc/poll/index.html", "/webxdc/poll/app.js",
   "/webxdc/list/index.html", "/webxdc/list/app.js",
 ];

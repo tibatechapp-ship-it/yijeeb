@@ -50,10 +50,12 @@ export default [
         YijListFilters: "writable", YijLocalRules: "writable", YijMerchant: "writable",
         YijReactions: "writable", YijVSearch: "writable", YijAssistant: "writable",
         YijUtil: "writable", // الحزمة النقية المستخرجة (ADR-010 م2) — util-core.js
+        YijTabLock: "writable", YijOfferCard: "writable", YijSticker: "writable", // W4: الوحدات التمييزية
+        YijChatBasics: "writable", YijAiAssist: "writable",
         YijAgents: "writable", YijAudio: "writable", YijXDC: "writable",
         t: "writable", applyI18n: "writable", qrcode: "readonly",
         caches: "readonly", clients: "readonly", confirm: "readonly",
-        Audio: "readonly", BarcodeDetector: "readonly", File: "readonly",
+        Audio: "readonly", BarcodeDetector: "readonly", File: "readonly", BroadcastChannel: "readonly",
         MediaRecorder: "readonly", MessageChannel: "readonly", Notification: "readonly",
         Option: "readonly", RTCPeerConnection: "readonly", TransformStream: "readonly",
         XMLHttpRequest: "readonly", addEventListener: "writable", removeEventListener: "writable",
