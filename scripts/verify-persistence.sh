@@ -26,7 +26,8 @@ for _ in $(seq 1 60); do
   curl -sf "$BASE/health" >/dev/null 2>&1 && break
   sleep 0.5
 done
-curl -sf "$BASE/health" | grep -q '"ok":true' || fail "الحاوية الأولى لم تقم"
+H1=$(curl -sf "$BASE/health") || fail "الحاوية الأولى لم تقم"
+[[ "$H1" == *'"ok":true'* ]] || fail "الحاوية الأولى لم تقم"
 
 echo "--- 1) إنشاء بيانات حقيقية: مستخدمان + محادثة + مرفق"
 PK_A=$(gen_pk); PK_B=$(gen_pk)
@@ -48,11 +49,12 @@ for _ in $(seq 1 60); do
   curl -sf "$BASE/health" >/dev/null 2>&1 && break
   sleep 0.5
 done
-curl -sf "$BASE/health" | grep -q '"ok":true' || fail "الحاوية بعد إعادة النشر لم تقم"
+H2=$(curl -sf "$BASE/health") || fail "الحاوية بعد إعادة النشر لم تقم"
+[[ "$H2" == *'"ok":true'* ]] || fail "الحاوية بعد إعادة النشر لم تقم"
 
 echo "--- 3) التحقق من البقاء"
-curl -sf "$BASE/api/auth/me" -H "Authorization: Bearer $TA" | grep -q '"id"' \
-  || fail "الرمز القديم بات غير صالح — سر التوقيع (.jwt_secret) لم يبقَ على القرص المسمى"
+ME=$(curl -sf "$BASE/api/auth/me" -H "Authorization: Bearer $TA") || fail "الرمز القديم بات غير صالح — سر التوقيع (.jwt_secret) لم يبقَ على القرص المسمى"
+[[ "$ME" == *'"id"'* ]] || fail "الرمز القديم بات غير صالح — سر التوقيع (.jwt_secret) لم يبقَ على القرص المسمى"
 echo "PASS: الرمز القديم ما زال صالحًا — سر التوقيع بقي على القرص"
 TA2=$(curl -sf -X POST "$BASE/api/auth/login" -H 'Content-Type: application/json' \
   -d '{"username":"persist_a","password":"secret123"}' | tok token) || fail "الدخول بعد إعادة النشر فشل — المستخدم لم يبقَ"

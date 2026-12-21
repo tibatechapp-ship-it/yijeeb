@@ -26,7 +26,8 @@ for _ in $(seq 1 60); do
 done
 
 echo "--- 1) الصحة من الصورة"
-curl -sf "$BASE/health" | grep -q '"ok":true' || fail "/health لا يرجع ok:true من الصورة المبنية"
+H1=$(curl -sf "$BASE/health") || fail "لم أستلم /health من الصورة المبنية"
+[[ "$H1" == *'"ok":true'* ]] || fail "/health لا يرجع ok:true من الصورة المبنية"
 echo "PASS: /health"
 
 echo "--- 2) الخطوط عبر HTTP (م3 — كانت تعيد 404 قبل COPY fonts)"
@@ -36,33 +37,36 @@ grep -q "font-face" /tmp/fonts-verify.css || fail "fonts.css المُخدم بل
 FONT_REL=$(grep -o "url('[^']*')" /tmp/fonts-verify.css | head -1 | sed "s|url('\./||;s|')||")
 [ -n "$FONT_REL" ] || fail "لم أستخرج اسم ملف خط من fonts.css المُخدم"
 FONT_OUT=$(curl -s -o /dev/null -w "%{http_code} %{content_type}" "$BASE/fonts/$FONT_REL")
-echo "$FONT_OUT" | grep -q "^200" || fail "ملف الخط $FONT_REL رمز $FONT_OUT"
+[[ "$FONT_OUT" == 200\ * ]] || fail "ملف الخط $FONT_REL رمز $FONT_OUT"
 echo "PASS: fonts.css + $FONT_REL عبر HTTP ($FONT_OUT)"
 
 echo "--- 3) تسميات الوصول تُخدم من الصورة (م4)"
 HTML=$(curl -sf "$BASE/")
-echo "$HTML" | grep -q 'aria-label="إرسال الرسالة"' || fail "زر إرسال الدردشة بلا تسمية في HTML المُخدم من الصورة"
-echo "$HTML" | grep -q 'data-i18n-aria="a11yAsstSend"' || fail "زر إرسال المساعد بلا مفتاح i18n في HTML المُخدم"
+# مطابقة bash لا أنبوب: grep -q يغلق الأنبوب مبكرًا فيكسر echo تحت pipefail
+[[ "$HTML" == *'aria-label="إرسال الرسالة"'* ]] || fail "زر إرسال الدردشة بلا تسمية في HTML المُخدم من الصورة"
+[[ "$HTML" == *'data-i18n-aria="a11yAsstSend"'* ]] || fail "زر إرسال المساعد بلا مفتاح i18n في HTML المُخدم"
 echo "PASS: تسميات الإرسال في HTML المُخدم"
 
 echo "--- 4) الربط على حلقة المضيف حصرًا (م2)"
 BINDING=$(docker port "$NAME" 3000/tcp)
 echo "binding: $BINDING"
-echo "$BINDING" | grep -q "^127\.0\.0\.1:" || fail "المنفذ منشور على كل الواجهات بدل حلقة المضيف"
+[[ "$BINDING" == 127.0.0.1:* ]] || fail "المنفذ منشور على كل الواجهات بدل حلقة المضيف"
 echo "PASS: الربط 127.0.0.1 حصرًا — لا وصول مباشر يتجاوز الوكيل"
 
 echo "--- 5) بوابة TLS عبر المتغير الممرر (م2) — 308 من http"
 docker rm -f "${NAME}-tls" >/dev/null 2>&1 || true
+# سر عشوائي مولّد وقت التشغيل — لا قيم سرية ثابتة في المستودع (بوابة فحص الأسرار)
+TLS_SECRET=$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")
 docker run -d --name "${NAME}-tls" -p "127.0.0.1:3202:3000" \
-  -e YIJEEB_FORCE_TLS=1 -e TRUST_PROXY=1 -e JWT_SECRET=verify-tls-secret "$IMG" >/dev/null
+  -e YIJEEB_FORCE_TLS=1 -e TRUST_PROXY=1 -e JWT_SECRET="$TLS_SECRET" "$IMG" >/dev/null
 for _ in $(seq 1 40); do
   curl -s -o /dev/null "http://127.0.0.1:3202/health" && break
   sleep 0.5
 done
 TLS_OUT=$(curl -s -o /dev/null -w "%{http_code} %{redirect_url}" "http://127.0.0.1:3202/health")
 echo "tls: $TLS_OUT"
-echo "$TLS_OUT" | grep -q "^308" || fail "YIJEEB_FORCE_TLS=1 لم يوجّه 308 — التمرير للحاوية لا يعمل"
-echo "$TLS_OUT" | grep -q "https://" || fail "التوجيه 308 بلا هدف https"
+[[ "$TLS_OUT" == 308* ]] || fail "YIJEEB_FORCE_TLS=1 لم يوجّه 308 — التمرير للحاوية لا يعمل"
+[[ "$TLS_OUT" == *"https://"* ]] || fail "التوجيه 308 بلا هدف https"
 echo "PASS: 308 إلى https عبر YIJEEB_FORCE_TLS الممرر من البيئة"
 
 docker rm -f "${NAME}-tls" >/dev/null 2>&1 || true
