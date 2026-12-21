@@ -597,6 +597,53 @@ if (encMarker) {
 }
 
 // ===== استعلامات جاهزة =====
+// مراجعة 2026-12-21 (فتح الرمز): قالب SQL واحد لقائمة المحادثات كاملة أو محادثة
+// واحدة محصورة بالعضوية — المعاملان بنفس الترتيب (user_id ثم conversation_id).
+function convListSql(single) {
+  return `
+    WITH my_convs AS (
+      SELECT conversation_id, user_id, last_read_id FROM conversation_members WHERE user_id = ?${single ? " AND conversation_id = ?" : ""}
+    ),
+    member_counts AS (
+      SELECT cm.conversation_id, COUNT(*) AS members
+      FROM conversation_members cm
+      JOIN my_convs mc ON mc.conversation_id = cm.conversation_id
+      GROUP BY cm.conversation_id
+    ),
+    msg_stats AS (
+      SELECT m.conversation_id,
+             MAX(m.time) AS lastTime,
+             MAX(m.id) AS lastMsgId,
+             SUM(CASE WHEN m.id > mc.last_read_id AND m.sender_id != mc.user_id THEN 1 ELSE 0 END) AS unread
+      FROM messages m
+      JOIN my_convs mc ON mc.conversation_id = m.conversation_id
+      GROUP BY m.conversation_id
+    )
+    SELECT c.id, c.type, c.name, c.owner_id AS ownerId, c.created_at AS createdAt, c.current_key_version AS keyVersion,
+           COALESCE(mcnt.members, 0) AS members,
+           ms.lastTime,
+           ms.lastMsgId,
+           COALESCE(ms.unread, 0) AS unread,
+           (SELECT u2.id FROM conversation_members cm2 JOIN users u2 ON u2.id = cm2.user_id
+             WHERE cm2.conversation_id = c.id AND cm2.user_id != mc.user_id LIMIT 1) AS peerId,
+           (SELECT u2.username FROM conversation_members cm2 JOIN users u2 ON u2.id = cm2.user_id
+             WHERE cm2.conversation_id = c.id AND cm2.user_id != mc.user_id LIMIT 1) AS peerUsername,
+           (SELECT u2.public_key FROM conversation_members cm2 JOIN users u2 ON u2.id = cm2.user_id
+             WHERE cm2.conversation_id = c.id AND cm2.user_id != mc.user_id LIMIT 1) AS peerPublicKey,
+           (SELECT u2.address FROM conversation_members cm2 JOIN users u2 ON u2.id = cm2.user_id
+             WHERE cm2.conversation_id = c.id AND cm2.user_id != mc.user_id LIMIT 1) AS peerAddress,
+           (SELECT rt.token FROM routing_tokens rt
+             WHERE rt.conversation_id = c.id AND rt.user_id = mc.user_id LIMIT 1) AS token
+    FROM my_convs mc
+    JOIN conversations c ON c.id = mc.conversation_id
+    LEFT JOIN member_counts mcnt ON mcnt.conversation_id = c.id
+    LEFT JOIN msg_stats ms ON ms.conversation_id = c.id
+    -- الترتيب برقم آخر رسالة (متزايد حتميًا) لا بالطابع المضبّب ±5 أيام —
+    -- والمحادثات بلا رسائل تأتي أخيرًا مرتبة بأقدم إنشاء.
+    ORDER BY COALESCE(ms.lastMsgId, 0) DESC, c.created_at DESC
+  `;
+}
+
 const stmts = {
   insertMessage: db.prepare(
     `INSERT INTO messages (conversation_id, sender_id, type, ciphertext, iv, ephemeral_ttl, time, key_version, attachment_id, local_id, expires_at)
@@ -710,52 +757,16 @@ const stmts = {
   // المرحلة 2 (تقييم) — حصة التخزين لكل مستخدم
   userUsage: db.prepare(`SELECT COALESCE(SUM(size_bytes), 0) AS used FROM attachments WHERE uploader_id = ?`),
   // قائمة المحادثات مع عدّاد غير المقروء + آخر نشاط + بيانات الطرف في DM
-  convListV2: db.prepare(`
-    -- W3 (مراجعة Gemini 2026-12-21): بديل convList الثقيل — 9 استعلامات فرعية
-    -- مترابطة لكل صف تحولت لتجميع CTE بتمريرة واحدة (المعدّلات/غير المقروء/آخر
-    -- رسالة مرة واحدة لكل محادثة لا لكل عمود)، والطرف الآخر استعلام فرعي واحد
-    -- يحفظ دلالة الصف الأصلية حرفيًا (نفس أسماء الأعمدة والترتيب).
-    WITH my_convs AS (
-      SELECT conversation_id, user_id, last_read_id FROM conversation_members WHERE user_id = ?
-    ),
-    member_counts AS (
-      SELECT cm.conversation_id, COUNT(*) AS members
-      FROM conversation_members cm
-      JOIN my_convs mc ON mc.conversation_id = cm.conversation_id
-      GROUP BY cm.conversation_id
-    ),
-    msg_stats AS (
-      SELECT m.conversation_id,
-             MAX(m.time) AS lastTime,
-             MAX(m.id) AS lastMsgId,
-             SUM(CASE WHEN m.id > mc.last_read_id AND m.sender_id != mc.user_id THEN 1 ELSE 0 END) AS unread
-      FROM messages m
-      JOIN my_convs mc ON mc.conversation_id = m.conversation_id
-      GROUP BY m.conversation_id
-    )
-    SELECT c.id, c.type, c.name, c.owner_id AS ownerId, c.created_at AS createdAt, c.current_key_version AS keyVersion,
-           COALESCE(mcnt.members, 0) AS members,
-           ms.lastTime,
-           ms.lastMsgId,
-           COALESCE(ms.unread, 0) AS unread,
-           (SELECT u2.id FROM conversation_members cm2 JOIN users u2 ON u2.id = cm2.user_id
-             WHERE cm2.conversation_id = c.id AND cm2.user_id != mc.user_id LIMIT 1) AS peerId,
-           (SELECT u2.username FROM conversation_members cm2 JOIN users u2 ON u2.id = cm2.user_id
-             WHERE cm2.conversation_id = c.id AND cm2.user_id != mc.user_id LIMIT 1) AS peerUsername,
-           (SELECT u2.public_key FROM conversation_members cm2 JOIN users u2 ON u2.id = cm2.user_id
-             WHERE cm2.conversation_id = c.id AND cm2.user_id != mc.user_id LIMIT 1) AS peerPublicKey,
-           (SELECT u2.address FROM conversation_members cm2 JOIN users u2 ON u2.id = cm2.user_id
-             WHERE cm2.conversation_id = c.id AND cm2.user_id != mc.user_id LIMIT 1) AS peerAddress,
-           (SELECT rt.token FROM routing_tokens rt
-             WHERE rt.conversation_id = c.id AND rt.user_id = mc.user_id LIMIT 1) AS token
-    FROM my_convs mc
-    JOIN conversations c ON c.id = mc.conversation_id
-    LEFT JOIN member_counts mcnt ON mcnt.conversation_id = c.id
-    LEFT JOIN msg_stats ms ON ms.conversation_id = c.id
-    -- الترتيب برقم آخر رسالة (متزايد حتميًا) لا بالطابع المضبّب ±5 أيام —
-    -- والمحادثات بلا رسائل تأتي أخيرًا مرتبة بأقدم إنشاء.
-    ORDER BY COALESCE(ms.lastMsgId, 0) DESC, c.created_at DESC
-  `),
+  // W3 (مراجعة Gemini 2026-12-21): بديل convList الثقيل — 9 استعلامات فرعية
+  // مترابطة لكل صف تحولت لتجميع CTE بتمريرة واحدة (المعدّلات/غير المقروء/آخر
+  // رسالة مرة واحدة لكل محادثة لا لكل عمود)، والطرف الآخر استعلام فرعي واحد
+  // يحفظ دلالة الصف الأصلية حرفيًا (نفس أسماء الأعمدة والترتيب).
+  // مراجعة 2026-12-21 (فتح الرمز): قالب واحد convListSql للمسارين — القائمة
+  // الكاملة (single=false) وصف واحد محصور بالعضوية (single=true) يخدم
+  // /api/conversations/by-token — أي حقل أو حساب جديد في القائمة يصل المسارين
+  // معًا، فلا يمكن أن يتباينا. محددان فقط: user_id ثم conversation_id عند single.
+  convListV2: db.prepare(convListSql(false)),
+  convListOne: db.prepare(convListSql(true)),
   membersOf: db.prepare(`
     SELECT u.id, u.username, u.public_key, u.address, cm.role, cm.joined_at
     FROM conversation_members cm JOIN users u ON u.id = cm.user_id
