@@ -414,3 +414,5 @@ header{display:flex;align-items:center;padding:10px 14px;background:var(--panel-
 .msg.bcast .bc-tag{display:inline-block;font-size:.68rem;font-weight:700;color:#0d9488;background:rgba(13,148,136,.12);border:1px solid rgba(13,148,136,.3);border-radius:999px;padding:1px 8px;margin-bottom:4px}
 .msg.bcast .bc-stop{margin-top:6px;font-size:.75rem;padding:4px 10px;border-radius:8px}
 .msg.bcast .bc-stop:disabled{opacity:.7;cursor:default}
+/* مراجعة 2026-12-21: منطقة الإعلان لقارئ الشاشة — خارج الشاشة بصريًا، حية للقارئ */
+.sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}

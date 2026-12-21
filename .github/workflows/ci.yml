@@ -143,6 +143,12 @@ jobs:
         run: cd e2e && npx playwright install --with-deps chromium
       - name: Browser E2E (register, sessions, safety/QR, agents, 2FA)
         run: cd e2e && npm test
+      # مراجعة 2026-12-21: مسار WebKit (محرك Safari/iPhone) — كان التحقيق
+      # على Chromium حصرًا: تسجيل + دخول + رسالة E2EE بين مستخدمين + إعلان SR
+      - name: Install WebKit
+        run: cd e2e && npx playwright install --with-deps webkit
+      - name: WebKit path (register, E2EE message, screen-reader announce)
+        run: cd e2e && node webkit-smoke.e2e.js
 
   # مراجعة 2026-12-21: التحقق التشغيلي من مخرجات النشر — تشغيل الصورة المبنية
   # نفسها. نجاح تشغيل المصدر وحده لا يكشف نقص COPY fonts ولا فقدان البيانات
