@@ -70,7 +70,10 @@ function makeLimiterStore(prefix, log = console) {
   const { RedisStore } = require("rate-limit-redis");
   return new RedisStore({
     prefix: `yijeeb:rl:${prefix}:`,
-    sendCommand: (...args) => limiterClient.sendCommand(...args),
+    // rate-limit-redis يستدعي sendCommand بوسائط متفاطعة (نمط callback/ioredis)،
+    // بينما node-redis v4 يتوقع مصفوفة واحدة — كان الانتشار ...args يفتّت الأمر
+    // أحرفًا (ERR unknown command 'S' args 'C' 'R' 'I' 'P' 'T') فينهار الحاجب 500.
+    sendCommand: (...args) => limiterClient.sendCommand(args),
   });
 }
 

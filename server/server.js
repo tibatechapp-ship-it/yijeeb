@@ -1831,10 +1831,21 @@ if (process.env.YIJEEB_INSTANCE_LEASE === "1") {
 }
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => {
-  console.log(`Yijeeb chat on http://localhost:${PORT}`);
-  console.log(`DB: ${dbPath}`);
-});
+// ADR-010 ت1: إرفاق محول المقابس عبر Redis **قبل الاستماع** — بحيث لا يجيب /health
+// قبل اكتمال الإرفاق (كان الغياب يجعل المحول كودًا ميتًا واختبار البوابة يفشل على
+// أول تشغيل حقيقي). بلا REDIS_URL يعلن الحفظ ويمر فورًا؛ فشل الاتصال بعد محاولاته
+// المحدودة يُسجل ويتابع بلا محول — ومخزن العدّادات (ت2) fail-closed مستقل عنه.
+(async () => {
+  try {
+    await scaling.attachAdapter(io);
+  } catch (e) {
+    console.error("[scaling] تعذر إرفاق محول المقابس — تتابع بلا محول:", (e && e.message) || e);
+  }
+  server.listen(PORT, () => {
+    console.log(`Yijeeb chat on http://localhost:${PORT}`);
+    console.log(`DB: ${dbPath}`);
+  });
+})();
 
 // P1-5: حلقة المراقبة الدورية — فحص DB/ذاكرة/مساحة/أخطاء + تنبيهات (webhook أو سجل)
 if ((process.env.ALERTS_ENABLED || "1") !== "0") {
