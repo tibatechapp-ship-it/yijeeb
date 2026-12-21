@@ -9,7 +9,7 @@
    6) تعقيم استثناءات الأدوات: العميل يرى معرف الحادثة لا التفاصيل.
    7) الأعمدة الحساسة الجديدة (title/description/name/reason) مشفرة على القرص.
    ============================================================ */
-const { test, describe, before } = require("node:test");
+const { test, describe, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
 const os = require("os");
@@ -267,7 +267,8 @@ describe("تغطية التشفير الجديدة: tasks.title وdocs.title وa
     assert.equal(row.name, "سر الأرشيف");
     assert.equal(row.reason, "سبب سري");
   });
-  st2 && test.after?.(() => { try { st2.close(); } catch { /* */ } });
 });
+
+after(() => { try { st2 && st2.close(); } catch { /* */ } });
 
 test.after(() => { rt.stop(); try { fs.rmSync(TMP, { recursive: true, force: true }); } catch { /* */ } });
