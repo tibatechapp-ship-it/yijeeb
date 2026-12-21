@@ -40,4 +40,25 @@ if (missing.length || unregistered.length) {
   process.exit(1);
 }
 
+// الاتجاه الثالث (مراجعة 2026-12-21): اختبارات الوكلاء — كان الحارس يغطي
+// server/tests حصرًا ويترك agents/tests خارج الحصانة. كل .js في agents/tests
+// (باستثناء المساعدة التي تبدأ بـ_) يجب أن يكون مرجعًا في package.json:test،
+// وكل مرجع وكلاء في القائمة يجب أن يوجد على القرص فعلاً.
+const agentsDir = join(root, "agents", "tests");
+if (existsSync(agentsDir)) {
+  const agentRefs = cmd.match(/agents\/tests\/[\w.-]+\.js/g) || [];
+  const agentsMissing = agentRefs.filter((ref) => !existsSync(join(root, ref)));
+  const agentsOnDisk = readdirSync(agentsDir)
+    .filter((f) => f.endsWith(".js") && !f.startsWith("_"))
+    .map((f) => "agents/tests/" + f);
+  const agentsUnregistered = agentsOnDisk.filter((f) => !cmd.includes(f));
+  if (agentsMissing.length || agentsUnregistered.length) {
+    console.error("FAIL (P0-10): حارس اختبارات الوكلاء — تخطٍ صامت في agents/tests:");
+    for (const m of agentsMissing) console.error("  - missing agent ref: " + m);
+    for (const u of agentsUnregistered) console.error("  - unregistered agent test: " + u);
+    process.exit(1);
+  }
+  console.log(`check-test-files (P0-10): اختبارات الوكلاء ${agentsOnDisk.length} ملفًا ↔ مرجعية كاملة`);
+}
+
 console.log(`check-test-files (P0-10): ${seen.size} ملفًا مرجعيًا ↔ ${onDisk.length} ملفًا على القرص — مطابقة كاملة، لا تخطٍ صامت ممكن`);

@@ -4,7 +4,13 @@ services:
   - type: web
     name: yijeeb-chat
     runtime: node
-    plan: free
+    plan: starter
+    # مراجعة 2026-12-21 (م1): قرص دائم — القاعدة والمرفقات والوكلاء في DATA_DIR
+    # تصمد عبر إعادة النشر بدل الفقد عند كل deploy. القرص يتطلب خطة مدفوعة (starter).
+    disk:
+      name: yijeeb-data
+      mountPath: /var/data
+      sizeGB: 1
     # KWAEN-4 (OP-001): النشر اليدوي بعد نجاح CI حصرًا — كان كل push إلى main
     # ينشر تلقائيًا حتى لو فشلت كل بوابات الجودة فيخترق الإنتاج كود أحمر
     autoDeploy: false
@@ -18,6 +24,9 @@ services:
         value: "24.23.0"
       - key: NODE_ENV
         value: production
+      # مراجعة 2026-12-21 (م1): القاعدة والمرفقات على القرص الدائم أعلاه
+      - key: DATA_DIR
+        value: /var/data
       - key: JWT_SECRET
         generateValue: true
       - key: STATS_KEY
@@ -34,22 +43,6 @@ services:
       - key: REFRESH_GRACE_MS
         value: "5000"
 
-# ⚠️ الخطة المجانية تفقد البيانات عند كل إعادة نشر (للاختبار فقط)
-# للاستخدام الحقيقي: بدّل plan إلى starter وأضف قرصًا دائمًا:
-#
-#    plan: starter
-#    disk:
-#      name: yijeeb-data
-#      mountPath: /var/data
-#      sizeGB: 1
-#    envVars:
-#      - key: DATA_DIR
-#        value: /var/data
-#      - key: NODE_VERSION
-#        value: "24.23.0"
-#      - key: NODE_ENV
-#        value: production
-#      - key: JWT_SECRET
-#        generateValue: true
-#      - key: STATS_KEY
-#        generateValue: true
+# ملاحظة (مراجعة 2026-12-21): القرص الدائم مفعّل أعلاه — البيانات تصمد عبر إعادة
+# النشر. لنسخة تجريبية مؤقتة بلا كلفة: احذف كتلة disk ومفتاح DATA_DIR وأعد
+# plan: free مع العلم أن الخطة المجانية تفقد كل البيانات عند كل إعادة نشر.

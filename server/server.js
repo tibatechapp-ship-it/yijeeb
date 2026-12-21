@@ -409,8 +409,11 @@ app.get("/api/conversations/by-token/:tk", authRequired, (req, res) => {
   if (!hit) return res.status(404).json({ error: "not found" });
   const conv = stmts.convById.get(hit.conversation_id);
   if (!conv) return res.status(404).json({ error: "not found" });
-  const row = stmts.convList.all(req.user.id, req.user.id, req.user.id, req.user.id, req.user.id)
-    .find((c) => c.id === conv.id) || null;
+  // مراجعة 2026-12-21 (فتح الرمز): استعلام محادثة واحدة محصور بالعضوية — كان
+  // يجلب القائمة كاملة (CTE تجميعي على كل محادثات المستخدم) ثم يصفّيها في JS
+  // لصف واحد. convListOne من القالب نفسه (convListSql) فلا يمكن أن يتباين شكل
+  // الصف مع القائمة، والحالة اليتيمة (رمز محفوظ لعضو أُزيل) تعود {conversation: null} كالسابق
+  const row = stmts.convListOne.get(req.user.id, conv.id) || null;
   res.json({ conversation: row });
 });
 

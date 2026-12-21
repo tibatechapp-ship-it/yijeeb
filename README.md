@@ -60,7 +60,7 @@ cd server && npm ci && npm start    # http://localhost:3000
 ```
 
 ```bash
-# الاختبارات (869 اختبارًا)
+# الاختبارات (883 اختبارًا)
 cd server && npm ci && npm test
 ```
 
