@@ -67,10 +67,12 @@ echo "PASS: المرفق عاد ببايته نفسها (md5 مطابق)"
 
 echo "--- 4) تصدير قرص الحاوية لتمرين الاستعادة (P0-9)"
 EXPORT_DIR="$(mktemp -d /tmp/yijeeb-vol-export-XXXXXX)"
-docker create --name yijeeb-verify-export "$IMG" true >/dev/null
-docker cp "yijeeb-verify-export:/data" "$EXPORT_DIR/data" >/dev/null
-docker rm yijeeb-verify-export >/dev/null
-ls "$EXPORT_DIR/data" | head -5
+mkdir -p "$EXPORT_DIR/data"
+# docker cp من حاوية مُنشأة فقط يصدّر /data الفارغة في الصورة — الوسيط المسمى
+# لا يُثبَّت إلا وقت التشغيل؛ التصدير الصحيح بحاوية عابرة مثبتة على القرص نفسه
+docker run --rm --user root -v "${VOL}:/src:ro" -v "${EXPORT_DIR}:/out" "$IMG" \
+  sh -c "cp -a /src/. /out/data/"
+ls "$EXPORT_DIR/data"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 bash "$ROOT/scripts/restore-drill.sh" "$EXPORT_DIR/drill" "$EXPORT_DIR/data"
 rm -rf "$EXPORT_DIR"
