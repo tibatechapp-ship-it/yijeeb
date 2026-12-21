@@ -3585,7 +3585,9 @@ function appendViewOnce(m, env, prepend = false) {
     const span = document.createElement("span");
     span.className = "text";
     span.textContent = o.ty === "text" ? String(o.v || "") : t("voMediaPending");
-    if (o.ty === "text") gidxFeed(m, "text", String(o.v || "")); // N9: المكشوف يفهرس محليًا
+    // W6-01 (مراجعة 2026-12-21): محتوى «عرض مرة واحدة» لا يُفهرس في البحث المحلي
+    // الدائم — كان النص المكشوف يبقى في gidx بعد استهلاك الرسالة بما يناقض
+    // معنى الميزة نفسها (خصوصية). البحث عن هذا النص يعود بصفر كما يجب.
     return span;
   };
   if (!already.allowed) {

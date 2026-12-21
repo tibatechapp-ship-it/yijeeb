@@ -25,7 +25,33 @@ echo "== 1) عناصر النطاق ومعرّف الحزمة =="
 # نسخ احتياطية قبل أي تعديل — تُستعاد بالعناصر النائبة عند خروج السكربت
 # (حتى لا تُلزَم ملفات بنطاق إنتاجي داخل المستودع)
 TMPBACKUP="$(mktemp -d)"
-trap 'cp "$TMPBACKUP"/AndroidManifest.xml "$ROOT/android/app/src/main/AndroidManifest.xml" 2>/dev/null; cp "$TMPBACKUP"/strings.xml "$ROOT/android/app/src/main/res/values/strings.xml" 2>/dev/null; cp "$TMPBACKUP"/twa-manifest.json "$ROOT/android/twa-manifest.json" 2>/dev/null; if [[ -n "${SECURE_COPIED:-}" ]]; then rm -f "$SECURE_COPIED/SecureLauncherActivity.java"; rmdir "$SECURE_COPIED" 2>/dev/null; fi; rm -rf "$TMPBACKUP"' EXIT
+# W5.1 (W6-03): build.gradle كان يُعدّل بـsed -i عند ANDROID_PACKAGE_NAME مخصص
+# دون نسخ احتياطي/استعادة — تبقى الشجرة متغيّرة بعد كل بناء مخصص. الآن يُستعاد
+# مع البقية، وسلسلة مجلدات الحزمة المنشأة بـmkdir -p للصنف الآمن تُنظَّف حتى
+# جذر java (جذر java نفسه موجود في المستودع فلا يُمسّ).
+cleanup_android() {
+  cp "$TMPBACKUP"/build.gradle "$ROOT/android/app/build.gradle" 2>/dev/null
+  cp "$TMPBACKUP"/AndroidManifest.xml "$ROOT/android/app/src/main/AndroidManifest.xml" 2>/dev/null
+  cp "$TMPBACKUP"/strings.xml "$ROOT/android/app/src/main/res/values/strings.xml" 2>/dev/null
+  cp "$TMPBACKUP"/twa-manifest.json "$ROOT/android/twa-manifest.json" 2>/dev/null
+  if [[ -n "${SECURE_COPIED:-}" ]]; then
+    rm -f "$SECURE_COPIED/SecureLauncherActivity.java"
+    rmdir "$SECURE_COPIED" 2>/dev/null || true
+    local d
+    d="$(dirname "$SECURE_COPIED")"
+    while [[ "$d" == */java/* ]]; do
+      if [[ -d "$d" && -z "$(ls -A "$d" 2>/dev/null)" ]]; then
+        rmdir "$d" 2>/dev/null || break
+        d="$(dirname "$d")"
+      else
+        break
+      fi
+    done
+  fi
+  rm -rf "$TMPBACKUP"
+}
+trap cleanup_android EXIT
+cp android/app/build.gradle "$TMPBACKUP/" 2>/dev/null
 cp android/app/src/main/AndroidManifest.xml "$TMPBACKUP/" 2>/dev/null
 cp android/app/src/main/res/values/strings.xml "$TMPBACKUP/" 2>/dev/null
 cp android/twa-manifest.json "$TMPBACKUP/" 2>/dev/null

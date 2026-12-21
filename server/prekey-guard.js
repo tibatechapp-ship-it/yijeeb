@@ -31,6 +31,12 @@ const PER_TARGET_MAX = 120;               // 120 إصدارًا إجماليًا
 // يبقى متاحًا) بلا إخلاء سجلات الضحايا الموجودين.
 const SWEEP_INTERVAL_MS = 10 * 60 * 1000; // تنظيف دوري كل 10 دقائق عند أول طلب
 const MAX_MAP_KEYS = 50000;               // سقف أمان لعدد مفاتيح كل خريطة
+// W5.1 (مراجعة 2026-12-21): عند الامتلاء بمفاتيح نشطة كان overCap يُجبر مسحًا
+// كاملًا في كل طلب — تحويل التكلفة من O(1) إلى O(السقف) لكل مصافحة واستنزاف CPU
+// متعمد. التهدئة تُبقي المسح الإجباري فعّالًا (مرة كل 5 ثوان على الأكثر) — الأثر
+// الأمني صفر: keys نشطة لا يمسحها sweep أصلًا، وfail-closed يبقى يرفض الجديد
+// أثناء التهدئة بلا أي إسقاط لسجلات الضحايا الموجودين.
+const OVERCAP_SWEEP_COOLDOWN_MS = 5 * 1000;
 
 const pairHits = new Map();
 const requesterHits = new Map();
@@ -60,11 +66,13 @@ function maybeSweep(now) {
     pairHits.size >= MAX_MAP_KEYS ||
     requesterHits.size >= MAX_MAP_KEYS ||
     targetHits.size >= MAX_MAP_KEYS;
+  const sinceLast = now - lastSweepAt;
   if (
     lastSweepAt === 0 ||
     now < lastSweepAt ||
-    now - lastSweepAt >= SWEEP_INTERVAL_MS ||
-    overCap
+    sinceLast >= SWEEP_INTERVAL_MS ||
+    // W5.1: المسح الإجباري عند السقف مهدّأ — لا مسح متكرر كل طلب (استنزاف CPU)
+    (overCap && sinceLast >= OVERCAP_SWEEP_COOLDOWN_MS)
   ) {
     sweepMap(pairHits, PER_PAIR_MS, now);
     sweepMap(requesterHits, PER_REQUESTER_MS, now);
@@ -129,5 +137,6 @@ module.exports = {
   PER_REQUESTER_MAX,
   PER_TARGET_MAX,
   SWEEP_INTERVAL_MS,
+  OVERCAP_SWEEP_COOLDOWN_MS,
   MAX_MAP_KEYS,
 };

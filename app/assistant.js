@@ -405,6 +405,19 @@
     }
 
     if (intent === "chat") {
+      // W5.1 (W6-05): ردود المستوى 0 من ai-assist (المحمّلة كسولًا عند فتح اللوحة) —
+      // إن حضرت الوحدة صُنّف الطلب عربيًا وعُرض رد سريع محلي بلا أي إرسال لأي طرف؛
+      // غيابها (أوفلاين/فشل جلب) يعود للقالب الافتراضي — تدهور آمن
+      try {
+        const ai = window.YijAiAssist;
+        if (ai && typeof ai.suggestLocalReplies === "function") {
+          const sug = ai.suggestLocalReplies(text);
+          if (sug && Array.isArray(sug.suggestions) && sug.suggestions.length) {
+            bubble("assistant", String(sug.suggestions[0]));
+            return;
+          }
+        }
+      } catch { /* */ }
       bubble("assistant", T("asstFallback"));
       return;
     }
@@ -671,6 +684,13 @@
     // G-2: المساعد نافذة كاملة الآن — الفتح بانتقال إلى نافذة AI
     if (typeof window.showTab === "function") window.showTab("ai");
     else $("asst-panel").classList.remove("hidden");
+    // W5.1 (W6-05): تحميل كسول حقيقي لوحدة المساعد المحلي عند أول فتح —
+    // صفر بايت إقلاعيًا (W5-03) والوحدة تُجلب هنا بإحضار دافئ لا يمنع فتح اللوحة
+    try {
+      if (window.YijAiAssistLoader && typeof window.YijAiAssistLoader.ensure === "function") {
+        window.YijAiAssistLoader.ensure().catch(() => { /* أوفلاين — تدهور آمن للقوالب المحلية في assistant.js */ });
+      }
+    } catch { /* */ }
     $("asst-input").focus();
     if (!$("asst-msgs").children.length) bubble("assistant", T("asstHello") + "\n\n" + T("asstHelp"));
   }
