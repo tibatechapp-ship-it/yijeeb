@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "scripts": {
-    "test": "node smoke.e2e.js && node m1.e2e.js && node token-refresh.e2e.js && node origins.e2e.js && node pwa.e2e.js"
+    "test": "node smoke.e2e.js && node m1.e2e.js && node token-refresh.e2e.js && node origins.e2e.js && node pwa.e2e.js && node a11y-focus.e2e.js"
   },
   "devDependencies": {
     "playwright": "^1.57.0"

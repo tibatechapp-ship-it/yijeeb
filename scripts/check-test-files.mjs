@@ -14,7 +14,10 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..", "server");
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const cmd = (pkg.scripts && pkg.scripts.test) || "";
 
-const refs = cmd.match(/[\w./\\-]+\.test\.js/g) || [];
+// ADR-010 ت1/ت2: سكربتات test:* الأخرى (test:scaling بخدمة redis في CI) تسجَّل كمراجع
+// كاملة أيضًا — الملف المسجل في أي سكربت اختبار يُنفَّذ فعلاً فلا تخطٍ صامت
+const testScripts = Object.entries((pkg.scripts || {})).filter(([k]) => k === "test" || k.startsWith("test:"));
+const refs = testScripts.flatMap(([, sc]) => sc.match(/[\w./\\-]+\.test\.js/g) || []);
 if (refs.length === 0) {
   console.error("check-test-files: لا ملفات اختبار في package.json:test");
   process.exit(1);

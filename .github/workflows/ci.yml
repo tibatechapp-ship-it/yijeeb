@@ -44,6 +44,17 @@ jobs:
       fail-fast: false
       matrix:
         node-version: ["24", "26"]
+    # ADR-010 ت1/ت2: خدمة redis لبوابة التوسع الأفقي (النسختان + العدّاد الموحّد)
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -65,8 +76,12 @@ jobs:
         run: |
           node scripts/update-test-count.mjs /tmp/test-out.txt
           git diff --exit-code README.md || { echo "FAIL: عدد الاختبارات في README لا يطابق تشغيل CI"; exit 1; }
-      - name: "Coverage gate c8 — lines/statements 85%, functions 80%, branches 70% (actual 72.7% at gate raise)"
+      - name: "Coverage gate c8 — lines/statements 88%, functions 85%, branches 71% (actual 90.73/73.46/91.42 at raise)"
         run: cd server && npm run coverage
+      - name: "Scaling gates — ADR-010 ت1/ت2 (نسختان خلف Redis — عبور الحزمة + وحدانية العدّاد)"
+        run: cd server && npm run test:scaling
+        env:
+          REDIS_URL: redis://127.0.0.1:6379
       - name: Agent flow examples (11)
         run: cd server && for f in agents/examples/*_example.js; do node "$f" >/dev/null || exit 1; done
       - name: Syntax check all JS

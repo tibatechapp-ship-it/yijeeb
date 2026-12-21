@@ -55,6 +55,8 @@ function build_runtime({ dataDir, io = null, pushModule = null, yijeebDbPath = n
   // درس المراجعة 2026-12-16 (تشفير agents.db والصادرات): كلمة مرور الخادم تصل
   // المخزن فتشتق مفتاحه بملحه الخاص — ذاكرات المستخدمين وملفات التصدير لا تبقى صريحة
   const store = new AgentStore(dataDir, { dbPassword });
+  // تدقيق التقرير الخارجي (P1/P2): استرجاع الإقلاع — جدولة عالقة بـrunning من
+  // عملية انقطعت قبل التسوية تُعلَّم error بلا إعادة تنفيذ (لا تكرار إشعارات/مهام).
   const memory = new MemoryEngine(store);
   const ledger = new AuditLedger(store, anchorKey);
   const verifier = new IndependentVerifier();
@@ -129,7 +131,10 @@ function build_runtime({ dataDir, io = null, pushModule = null, yijeebDbPath = n
         const resp = orchestrator.handle(AssistantRequest({ user_id: uid, message: text, mode: "execute" }));
         socket.emit("agent:reply", scrubForClient(resp));
       } catch (e) {
-        socket.emit("agent:reply", { reply: "⚠ خطأ غير متوقع في الإطار: " + (e && e.message), agent: "system" });
+        // تدقيق التقرير الخارجي (P2): تفاصيل الاستثناء لا تصل العميل — سجل داخلي + معرف حادثة
+        const incident = "inc_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+        try { console.error("[agents] خطأ إطار:", incident, e); } catch { /* */ }
+        socket.emit("agent:reply", { reply: "⚠ خطأ غير متوقع في الإطار — معرف الحادثة: " + incident, agent: "system" });
       }
     });
 
@@ -153,8 +158,10 @@ function build_runtime({ dataDir, io = null, pushModule = null, yijeebDbPath = n
           checks: rec.verified ? rec.verified.checks : [], reasons: rec.verified ? rec.verified.reasons : [],
         });
       } catch (e) {
-        // استثناء في التنفيذ لا يُسقط العملية — يُعاد للمستخدم خطأ واضح
-        socket.emit("agent:decision", { ok: false, approval_id: approvalId, reason: "خطأ داخلي أثناء التنفيذ: " + (e && e.message) });
+        // استثناء في التنفيذ لا يُسقط العملية — يُعاد للمستخدم خطأ واضح بلا تفاصيل داخلية
+        const incident = "inc_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+        try { console.error("[agents] خطأ تنفيذ:", incident, e); } catch { /* */ }
+        socket.emit("agent:decision", { ok: false, approval_id: approvalId, reason: "خطأ داخلي أثناء التنفيذ — معرف الحادثة: " + incident });
       }
     });
   }

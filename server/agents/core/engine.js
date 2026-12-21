@@ -155,8 +155,11 @@ class ExecutionEngine {
       action.approval_id = approvalId;
       result = tool.execute(action.args, String(actorId), action);
     } catch (exc) {
-      // عزل أعطال الأدوات عن المنظومة مقصود — فشل الأداة لا يُسقط الخادم
-      return this._reject(action, actorId, "استثناء في الأداة: " + (exc && exc.message), approvalId);
+      // عزل أعطال الأدوات عن المنظومة مقصود — فشل الأداة لا يُسقط الخادم.
+      // تدقيق التقرير الخارجي (P2): تفاصيل الاستثناء (رسائل SQL/مسارات) لا تصل
+      // العميل أبدًا — التفاصيل في سجل الخادم الداخلي، والعميل يرى معرف الحادثة حصرًا.
+      try { console.error("[agents] استثناء أداة:", action.tool, job_id, exc); } catch { /* */ }
+      return this._reject(action, actorId, "استثناء داخلي في الأداة — معرف الحادثة: " + job_id, approvalId);
     }
 
     let evidence = [];

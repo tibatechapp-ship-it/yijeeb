@@ -52,6 +52,7 @@ export default [
         YijUtil: "writable", // الحزمة النقية المستخرجة (ADR-010 م2) — util-core.js
         YijTabLock: "writable", YijOfferCard: "writable", YijSticker: "writable", // W4: الوحدات التمييزية
         YijChatBasics: "writable", YijAiAssist: "writable",
+        YijPrekeys: "writable", // الحزمة 8 (النصف الأول): تخزين وتزويد المفاتيح المسبقة — prekeys.js (ADR-010 م2)
         YijAgents: "writable", YijAudio: "writable", YijXDC: "writable",
         t: "writable", applyI18n: "writable", qrcode: "readonly",
         caches: "readonly", clients: "readonly", confirm: "readonly",

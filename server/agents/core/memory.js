@@ -32,8 +32,9 @@ class MemoryEngine {
     return this.store.listMemories(String(ownerId), kinds, limit);
   }
 
-  get(memoryId) {
-    return this.store.getMemory(memoryId);
+  get(memoryId, ownerId = null) {
+    // تدقيق التقرير الخارجي (P2): المالك في الاستعلام نفسه — null للاستخدام الداخلي المقصود فقط
+    return this.store.getMemory(memoryId, ownerId);
   }
 
   // حذف — المالك فقط

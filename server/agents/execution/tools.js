@@ -352,7 +352,9 @@ class NotificationManageTool extends Tool {
     if (!result.success) return [];
     if (action.args.op === "send") {
       // إصلاح: كان الفحص يبحث في إشعارات المرسل لا المستلم — فشل خاطئ في الإرسال المتبادل
-      const row = this.ctx.store.getNotification(result.data.id);
+      // تدقيق التقرير الخارجي (P2): القراءة بفلتر المالك في الاستعلام نفسه —
+      // المالك هنا المستلم (to_user_id) لا المرسل: الإشعار يُتحقق منه من مخزن المستلم.
+      const row = this.ctx.store.getNotification(result.data.id, String(action.args.to_user_id));
       const ok = row && row.to_user_id === String(result.data.to);
       return [EvidenceArtifact("readback", ok ? "الإشعار مقروء عكسًا من مخزن المستلم" : "الإشعار غير موجود بعد الكتابة", { found: !!ok })];
     }
@@ -372,13 +374,18 @@ class CommDraftTool extends Tool {
     const text = String(args.text || "").trim().slice(0, 2000);
     if (!Number.isInteger(convId) || convId <= 0) return ToolResult({ success: false, error: "معرف المحادثة مطلوب" });
     if (!text) return ToolResult({ success: false, error: "نص المسودة فارغ" });
-    // فحص عضوية (دفاع في العمق): لا مسودة لمحادثة لا ينتسب إليها صاحبها
+    // فحص عضوية (دفاع في العمق): لا مسودة لمحادثة لا ينتسب إليها صاحبها.
+    // تدقيق التقرير الخارجي (P1): الرفض الآمن — تعذر إثبات العضوية (خطأ SQL)
+    // كان يسمح بالمتابعة؛ الآن الفشل المغلق حصرًا: قاعدة غير متاحة = رفض صريح.
     const yb = this.ctx.yijeeb;
     if (yb && yb.db) {
+      let ok = null;
       try {
-        const ok = yb.db.prepare("SELECT 1 FROM conversation_members WHERE conversation_id = ? AND user_id = ?").get(convId, Number(actorId));
-        if (!ok) return ToolResult({ success: false, error: "لا تنتسب إلى هذه المحادثة" });
-      } catch { /* القاعدة غير متاحة — يُقبل في بيئة الاختبار المعزولة */ }
+        ok = yb.db.prepare("SELECT 1 FROM conversation_members WHERE conversation_id = ? AND user_id = ?").get(convId, Number(actorId));
+      } catch (e) {
+        return ToolResult({ success: false, error: "تعذر التحقق من العضوية — العملية مرفوضة (فشل مغلق)" });
+      }
+      if (!ok) return ToolResult({ success: false, error: "لا تنتسب إلى هذه المحادثة" });
     }
     const d = { id: newId("draft"), owner_id: String(actorId), conversation_id: String(convId), text, created_at: utcnow() };
     this.ctx.store.insertDraft(d);
@@ -659,7 +666,12 @@ class ImportDataTool extends Tool {
     let inserted = 0;
     const rejected = [];
     const ids = [];
-    for (const it of items) {
+    // تدقيق التقرير الخارجي (P2): ذرية الاستيراد — فشل عنصر في منتصف الدفعة كان
+    // يترك عناصر سابقة مُدرجة (استيراد جزئي بلا تراجع). المعاملة تضمن التراجع الكامل.
+    const db = this.ctx.store.db;
+    db.exec("BEGIN"); // node:sqlite — معاملة يدوية (لا transaction() كما في better-sqlite3)
+    try {
+      for (const it of items) {
       if (kind === "kb") {
         const key = String((it && it.key) || "").trim().slice(0, 120);
         const value = String((it && it.value) || "").trim().slice(0, IMPORT_LIMITS.max_item_bytes);
@@ -676,6 +688,11 @@ class ImportDataTool extends Tool {
         if (entry) ids.push(entry.id);
         inserted++;
       }
+      }
+      db.exec("COMMIT");
+    } catch (txErr) {
+      try { db.exec("ROLLBACK"); } catch { /* */ }
+      return ToolResult({ success: false, error: "فشل الاستيراد — تراجع ذري كامل: " + String(txErr && txErr.message).slice(0, 120) });
     }
     return ToolResult({ success: true, data: { import: { kind, requested: items.length, inserted, rejected: rejected.length, owner: String(actorId), ids } } });
   }
@@ -686,7 +703,7 @@ class ImportDataTool extends Tool {
     // لعناصر "import" يجعل أي استيراد ثانٍ يفشل التحقق
     const check = (id) => imp.kind === "kb"
       ? !!this.ctx.store.getKb(id, String(actorId))
-      : (() => { const m = this.ctx.store.getMemory(id); return !!(m && m.owner_id === String(actorId)); })();
+      : !!this.ctx.store.getMemory(id, String(actorId)); // المالك في الاستعلام نفسه (تدقيق التقرير)
     const sample = (imp.ids || []).slice(0, 200);
     const ok = sample.length > 0 && sample.every(check);
     return [EvidenceArtifact("readback",
@@ -874,8 +891,8 @@ class MemoryManageTool extends Tool {
   probe(action, actorId, result) {
     if (!result.success) return [];
     if (action.args.op === "remember" || action.args.op === "preference") {
-      const row = this.ctx.memory.get(result.data.memories[0].id);
-      const ownerOk = row && row.owner_id === String(actorId);
+      const row = this.ctx.memory.get(result.data.memories[0].id, String(actorId)); // المالك في الاستعلام (تدقيق التقرير)
+      const ownerOk = !!row;
       return [EvidenceArtifact("readback", ownerOk ? "الذاكرة مقروءة عكسًا ومالكها صحيح" : "فشل قراءة الذاكرة أو مالك خاطئ", { found: !!ownerOk })];
     }
     return [EvidenceArtifact("receipt", "عملية ذاكرة: " + result.data.op)];

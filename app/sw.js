@@ -1,11 +1,11 @@
-const CACHE = "yijeeb-v27"; // W4: الوحدات التمييزية الخمس في التخزين المسبق (tab-lock/offer-card/sticker-env/chat-basics/ai-assist)
+const CACHE = "yijeeb-v28"; // ADR-010 م2: prekeys.js في التخزين المسبق + W4: الوحدات التمييزية الخمس (tab-lock/offer-card/sticker-env/chat-basics/ai-assist)
 // أصول التطبيق تُسبق التخزين عند التثبيت — TYB-7: كانت القائمة ناقصة 8 ملفات (identity،
 // media-e2ee، fanout، webxdc، vault، applock، local-rules، words-ar) وتطبيقات webxdc
 // نفسها، فكان أول تحميل أوفلاين يفشل. الطلبات ذات ?v= تُخزَّن بمفتاحها الكامل.
 // G-1: google.js محلي، وسكربت GIS من accounts.google.com يمر مباشرة (بلا تخزين) —
 // لا يُحفظ إطلاقًا لأنه خارج الأصل وطلب الشبكة للـAPI فقط يُوجَّه هنا.
 const ASSETS = [
-  "/", "/index.html", "/style.css", "/app.js", "/i18n.js", "/crypto.js", "/ratchet.js",
+  "/", "/index.html", "/style.css", "/app.js", "/prekeys.js", "/i18n.js", "/crypto.js", "/ratchet.js",
   "/vendor/qrcode.js", "/vendor/ml-kem.js", "/zatca.js", "/xdc-sign.js", "/assistant.js", "/agents.js", "/local-rules.js", "/words-ar.js", // M3.3 حزمة ML-KEM + M4.1/M4.3 فاتورة الزاتكا وسجل التطبيقات الموقّع
   "/identity.js", "/media-e2ee.js", "/fanout.js", "/webxdc.js", "/vault.js", "/applock.js",
   "/google.js", "/merchant.js", "/catalog.js", // G-1 + N1/N2/N3/N4: وحدات وضع التاجر النقية

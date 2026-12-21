@@ -1,5 +1,6 @@
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
+const scaling = require("./scaling"); // ADR-010 ت1/ت2: التوسع الأفقي الاختياري خلف REDIS_URL
 
 // G-1: أصول Google Identity Services تُسمح فقط عند ضبط GOOGLE_CLIENT_ID —
 // بلا جوجل تبقى CSP كما هي حصيبة تمامًا (لا سكربتات خارجية إطلاقًا)
@@ -56,13 +57,21 @@ const securityHeaders = (req, res, next) => {
   helmetHardening(req, res, next);
 };
 
-const authLimiter = rateLimit({
+// ADR-010 ت2: مخزن مشترك خلف REDIS_URL — بغيابه undefined فتبقى الذاكرة الافتراضية
+// (سلوك النسخة الواحدة حرفيًا)، وبحضوره تُشارك العدّادات عبر النسخ وتنجو من إعادة النشر.
+// فشل Redis بعد التفعيل فشل مغلق مقصود: رفض الطلب بدل تمريره بلا عدّ.
+const limiter = (opts, prefix) => {
+  const store = scaling.makeLimiterStore(prefix);
+  return rateLimit({ ...opts, ...(store ? { store } : {}) });
+};
+
+const authLimiter = limiter({
   windowMs: 15 * 60 * 1000, max: 20,
   message: { error: "too many attempts" },
   standardHeaders: true, legacyHeaders: false,
-});
+}, "auth");
 
-const apiLimiter = rateLimit({
+const apiLimiter = limiter({
   windowMs: 60 * 1000,
   // 300/د لكل IP: التدقيق الحي أظهر أن 120 يضرب الجلسات المشروعة متعددة الأجهزة
   // بعد X3DH (bundle لكل فتح DM + رفع دفعة + أغلفة) — والسقف يبقى 5 طلبات/ثانية
@@ -70,22 +79,22 @@ const apiLimiter = rateLimit({
   max: 300,
   message: { error: "rate limit" },
   standardHeaders: true, legacyHeaders: false,
-});
+}, "api");
 
-const uploadLimiter = rateLimit({
+const uploadLimiter = limiter({
   windowMs: 60 * 1000, max: 20,
   message: { error: "upload rate limit" },
   standardHeaders: true, legacyHeaders: false,
-});
+}, "upload");
 
 // YJ-11 (ADR-008): حد مخصص لتحديث الجلسة — المسار الأكثر تكرارًا (كل ≈10 دقائق لكل جهاز
 // نشط). حد الدخول الصارم يضرب الأجهزة المشروعة خلف IP مشترك؛ الرمز يدوّر مرة واحدة
 // والإساءة تُكشف بالدوران (كشف إعادة الاستخدام) لا بالعدّ. 600/15د لكل IP.
-const refreshLimiter = rateLimit({
+const refreshLimiter = limiter({
   windowMs: 15 * 60 * 1000, max: 600,
   message: { error: "rate limit" },
   standardHeaders: true, legacyHeaders: false,
-});
+}, "refresh");
 
 // KWAEN-4 (BK-008): /api/prekeys/bundle استهلاك OPK الطرف الآخر بجانب GET — بلا حد
 // مخصص كان يستنزاف ذخيرة OPK (سقف 80) حتى تستنزاف جلسات X3DH الجديدة مع الضحية.
