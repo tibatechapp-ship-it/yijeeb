@@ -23,7 +23,13 @@ const ASSETS = [
 self.addEventListener("install", (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting())));
 self.addEventListener("activate", (e) => e.waitUntil(
   self.clients.claim().then(() =>
-    caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+    caches.keys().then((ks) => Promise.all(
+      // مراجعة 2026-12-21: تُمسح ذاكرات أصول الإصدارات القديمة حصرًا (yijeeb-v<رقم>)
+      // — كان النمط السابق k !== CACHE يمسح ذاكرة نموذج ASR (yijeeb-asr-v1) عند كل
+      // ترقية، فيعاد تنزيله صمتًا، مع أن عقد asr-clear في هذا الملف نفسه ينص:
+      // «الحزمة لا تُمسح عند ترقية كاش الأصول — المسح بموافقة المستخدم حصرًا»
+      ks.filter((k) => /^yijeeb-v\d+/.test(k) && k !== CACHE).map((k) => caches.delete(k))
+    ))
   )
 ));
 
