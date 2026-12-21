@@ -25,7 +25,7 @@ echo "== 1) عناصر النطاق ومعرّف الحزمة =="
 # نسخ احتياطية قبل أي تعديل — تُستعاد بالعناصر النائبة عند خروج السكربت
 # (حتى لا تُلزَم ملفات بنطاق إنتاجي داخل المستودع)
 TMPBACKUP="$(mktemp -d)"
-trap 'cp "$TMPBACKUP"/AndroidManifest.xml "$ROOT/android/app/src/main/AndroidManifest.xml" 2>/dev/null; cp "$TMPBACKUP"/strings.xml "$ROOT/android/app/src/main/res/values/strings.xml" 2>/dev/null; cp "$TMPBACKUP"/twa-manifest.json "$ROOT/android/twa-manifest.json" 2>/dev/null; rm -rf "$TMPBACKUP"' EXIT
+trap 'cp "$TMPBACKUP"/AndroidManifest.xml "$ROOT/android/app/src/main/AndroidManifest.xml" 2>/dev/null; cp "$TMPBACKUP"/strings.xml "$ROOT/android/app/src/main/res/values/strings.xml" 2>/dev/null; cp "$TMPBACKUP"/twa-manifest.json "$ROOT/android/twa-manifest.json" 2>/dev/null; if [[ -n "${SECURE_COPIED:-}" ]]; then rm -f "$SECURE_COPIED/SecureLauncherActivity.java"; rmdir "$SECURE_COPIED" 2>/dev/null; fi; rm -rf "$TMPBACKUP"' EXIT
 cp android/app/src/main/AndroidManifest.xml "$TMPBACKUP/" 2>/dev/null
 cp android/app/src/main/res/values/strings.xml "$TMPBACKUP/" 2>/dev/null
 cp android/twa-manifest.json "$TMPBACKUP/" 2>/dev/null
@@ -48,6 +48,18 @@ if [[ "$PKG" != "$PLACEHOLDER_PKG" ]]; then
     android/app/build.gradle \
     android/app/src/main/AndroidManifest.xml \
     android/twa-manifest.json
+  # W5-ج: الصنف الآمن ينتقل لمسار الحزمة الفعلية — Java يتطلب مسارًا مطابقًا
+  # للإعلان؛ sed على البيان يجعل .SecureLauncherActivity يُحلّ للحزمة الجديدة
+  # فلا بد أن يعيش الصنف هناك وإلا انهار الإقلاع بـClassNotFoundException
+  SECURE_SRC="android/app/src/main/java/app/yijeeb/twa"
+  SECURE_DST="android/app/src/main/java/$(printf '%s' "$PKG" | tr '.' '/')"
+  if [[ -f "$SECURE_SRC/SecureLauncherActivity.java" ]]; then
+    mkdir -p "$SECURE_DST"
+    sed "s|^package $PLACEHOLDER_PKG;|package $PKG;|" \
+      "$SECURE_SRC/SecureLauncherActivity.java" > "$SECURE_DST/SecureLauncherActivity.java"
+    SECURE_COPIED="$SECURE_DST"
+    echo "   نقل SecureLauncherActivity إلى $SECURE_DST (يُنظف عند الخروج)"
+  fi
 else
   echo "   معرّف الحزمة: $PKG (افتراضي — مطابق للعناصر النائبة)"
 fi
