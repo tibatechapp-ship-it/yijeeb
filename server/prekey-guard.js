@@ -23,15 +23,54 @@ const PER_REQUESTER_MAX = 30;             // 30 إصدارًا إجمالًا ل
 const PER_TARGET_MS = 24 * 60 * 60 * 1000;// نافذة الهدف: يوم
 const PER_TARGET_MAX = 120;               // 120 إصدارًا إجماليًا للهدف في اليوم
 
+// R-01 (مراجعة 2026-12-W4): الخرائط الثلاث كانت تنمو بلا تنظيف دوري —
+// prune() ينظف مفتاحًا فقط عند لمسه ثانية، فمهاجم يلمس آلاف الأهداف الفريدة
+// يضخ الذاكرة على المدى الطويل (المفتاح يُخزن حتى لو لم يُصدر OPK).
+// العلاج مزدوج: sweep دوري يمسح المنتهي من الخرائط الثلاث، وسقف مفاتيح
+// fail-closed — عند بلوغ السقف بمفاتيح نشطة تُرفض الطلبات الجديدة (SPK
+// يبقى متاحًا) بلا إخلاء سجلات الضحايا الموجودين.
+const SWEEP_INTERVAL_MS = 10 * 60 * 1000; // تنظيف دوري كل 10 دقائق عند أول طلب
+const MAX_MAP_KEYS = 50000;               // سقف أمان لعدد مفاتيح كل خريطة
+
 const pairHits = new Map();
 const requesterHits = new Map();
 const targetHits = new Map();
+let lastSweepAt = 0;
 
 function prune(map, key, windowMs, now) {
   const arr = (map.get(key) || []).filter((t) => now - t < windowMs);
   if (arr.length) map.set(key, arr);
   else map.delete(key);
   return arr;
+}
+
+// يمسح كل المفاتيح التي كامل نوافذها انتهت — لا يترك ذخيرة مفاتيح ميتة
+function sweepMap(map, windowMs, now) {
+  for (const [key, arr] of map) {
+    const fresh = arr.filter((t) => now - t < windowMs);
+    if (fresh.length) map.set(key, fresh);
+    else map.delete(key);
+  }
+}
+
+// sweep دوري محسوم بالوقن المحقون (قابل للاختبار حتميًا بلا مؤقتات حية)
+// + إجباري عند بلوغ أي خريطة سقفها حتى لو لم تنقضِ الفترة
+function maybeSweep(now) {
+  const overCap =
+    pairHits.size >= MAX_MAP_KEYS ||
+    requesterHits.size >= MAX_MAP_KEYS ||
+    targetHits.size >= MAX_MAP_KEYS;
+  if (
+    lastSweepAt === 0 ||
+    now < lastSweepAt ||
+    now - lastSweepAt >= SWEEP_INTERVAL_MS ||
+    overCap
+  ) {
+    sweepMap(pairHits, PER_PAIR_MS, now);
+    sweepMap(requesterHits, PER_REQUESTER_MS, now);
+    sweepMap(targetHits, PER_TARGET_MS, now);
+    lastSweepAt = now;
+  }
 }
 
 // يقرر ما إذا كان إصدار OPK لطلب (requesterId → targetId) مسموحًا الآن.
@@ -44,16 +83,28 @@ function allowOpkIssue(requesterId, targetId, now = Date.now()) {
     (Number.isInteger(v) && v > 0) ||
     (typeof v === "string" && v.length > 0 && v.length <= 128);
   if (!okId(requesterId) || !okId(targetId)) return false;
-  const pairKey = String(requesterId) + ":" + String(targetId);
+  maybeSweep(now);
+  const reqKey = String(requesterId);
+  const tgtKey = String(targetId);
+  const pairKey = reqKey + ":" + tgtKey;
   const pair = prune(pairHits, pairKey, PER_PAIR_MS, now);
-  const req = prune(requesterHits, String(requesterId), PER_REQUESTER_MS, now);
-  const tgt = prune(targetHits, String(targetId), PER_TARGET_MS, now);
+  const req = prune(requesterHits, reqKey, PER_REQUESTER_MS, now);
+  const tgt = prune(targetHits, tgtKey, PER_TARGET_MS, now);
+  // سقف fail-closed: مفتاح جديد (غير متتبع) لا يدخل خريطة ممتلئة بمفاتيح نشطة
+  // — الرفض هنا آمن بروتوكوليًا (opk:null / SPK متاح) ولا يُسقط سجلات الموجودين
+  if (
+    (!pairHits.has(pairKey) && pairHits.size >= MAX_MAP_KEYS) ||
+    (!requesterHits.has(reqKey) && requesterHits.size >= MAX_MAP_KEYS) ||
+    (!targetHits.has(tgtKey) && targetHits.size >= MAX_MAP_KEYS)
+  ) {
+    return false;
+  }
   if (pair.length >= PER_PAIR_MAX) return false;
   if (req.length >= PER_REQUESTER_MAX) return false;
   if (tgt.length >= PER_TARGET_MAX) return false;
   pair.push(now); pairHits.set(pairKey, pair);
-  req.push(now); requesterHits.set(String(requesterId), req);
-  tgt.push(now); targetHits.set(String(targetId), tgt);
+  req.push(now); requesterHits.set(reqKey, req);
+  tgt.push(now); targetHits.set(tgtKey, tgt);
   return true;
 }
 
@@ -62,6 +113,21 @@ function _resetForTests() {
   pairHits.clear();
   requesterHits.clear();
   targetHits.clear();
+  lastSweepAt = 0;
 }
 
-module.exports = { allowOpkIssue, _resetForTests, PER_PAIR_MAX, PER_REQUESTER_MAX, PER_TARGET_MAX };
+// عقد اختباري — أحجام الخرائط الثلاث لإثبات التنظيف والسقف بالأدلة
+function _statsForTests() {
+  return { pairs: pairHits.size, requesters: requesterHits.size, targets: targetHits.size };
+}
+
+module.exports = {
+  allowOpkIssue,
+  _resetForTests,
+  _statsForTests,
+  PER_PAIR_MAX,
+  PER_REQUESTER_MAX,
+  PER_TARGET_MAX,
+  SWEEP_INTERVAL_MS,
+  MAX_MAP_KEYS,
+};

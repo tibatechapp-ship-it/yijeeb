@@ -64,6 +64,40 @@ test("W4-وحدة: مدخلات غير سليمة تُرفض بلا أثر في 
   assert.equal(Guard.allowOpkIssue("", "y", Date.now()), false, "معرف فارغ يُرفض");
 });
 
+// ---------- R-01 (مراجعة 2026-12-W4): تنظيف دوري + سقف fail-closed ----------
+
+test("R-01-وحدة: التنظيف الدوري يخلي المفاتيح المنتهية تلقائيًا عند أول طلب لاحق", () => {
+  Guard._resetForTests();
+  const t0 = 1_700_000_000_000;
+  for (let i = 1; i <= 50; i++) {
+    assert.equal(Guard.allowOpkIssue(i, 100000 + i, t0), true);
+  }
+  assert.deepEqual(Guard._statsForTests(), { pairs: 50, requesters: 50, targets: 50 });
+  // بعد يوم كامل +1ث: الطلب التالي يحفز sweep فيخلي كل النوافذ المنتهية ثم يسجل صلته الجديدة
+  assert.equal(Guard.allowOpkIssue(9999, 8888, t0 + 24 * H + 1000), true);
+  assert.deepEqual(Guard._statsForTests(), { pairs: 1, requesters: 1, targets: 1 },
+    "الذاكرة تعود لحجم الاستخدام الفعلي — لا تراكم بلا سقف على المدى الطويل");
+});
+
+test("R-01-وحدة: سقف المفاتيح fail-closed — الجديد يُرفض والحي المتتبع يبقى يعمل", () => {
+  Guard._resetForTests();
+  const t0 = 1_700_000_000_000;
+  const CAP = Guard.MAX_MAP_KEYS;
+  // ملء الخرائط حتى السقف: طالب فريد لكل صلة (هدف فريد أيضًا لتفادي سقوف النوافذ)
+  for (let i = 1; i <= CAP; i++) {
+    Guard.allowOpkIssue(i, 5_000_000 + i, t0);
+  }
+  assert.equal(Guard._statsForTests().requesters, CAP, "الخريطة عند السقف بمفاتيح نشطة");
+  // طالب جديد كليًا: fail-closed — بلا OPK (SPK متاح بروتوكوليًا)
+  assert.equal(Guard.allowOpkIssue(CAP + 1, 9_000_001, t0 + 1), false,
+    "سقف الأمان يرفض الجديد بدل نمو الذاكرة غير المحدود");
+  assert.equal(Guard._statsForTests().requesters, CAP,
+    "fail-closed لا يُسقط سجلات الضحايا الموجودين — لا إخلاء عشوائي");
+  // طالب موجود حي ما زال يعمل ضمن سقفه — العقوبة للغير متتبعين حصرًا
+  assert.equal(Guard.allowOpkIssue(1, 5_000_001, t0 + 2), true,
+    "المفتاح المتتبع الحي لا يُعاقب بفعل السقف");
+});
+
 // ---------- الجزء 2: خادم حي — المسار الكامل عبر HTTP ----------
 
 const PORT = 3397;
