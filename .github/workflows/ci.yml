@@ -78,7 +78,7 @@ jobs:
           git diff --exit-code README.md || { echo "FAIL: عدد الاختبارات في README لا يطابق تشغيل CI"; exit 1; }
       - name: "Coverage gate c8 — lines/statements 88%, functions 85%, branches 71% (actual 90.73/73.46/91.42 at raise)"
         run: cd server && npm run coverage
-      - name: Scaling gates — ADR-010 ت1/ت2 (نسختان خلف Redis: عبور الحزمة + وحدانية العدّاد)
+      - name: "Scaling gates — ADR-010 ت1/ت2 (نسختان خلف Redis — عبور الحزمة + وحدانية العدّاد)"
         run: cd server && npm run test:scaling
         env:
           REDIS_URL: redis://127.0.0.1:6379
