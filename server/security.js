@@ -15,8 +15,11 @@ const helmetHardening = helmet({
       scriptSrc: GSI_ORIGIN ? ["'self'", GSI_ORIGIN] : ["'self'"],
       // مراجعة 2026-12: الخطوط محلية بالكامل (app/fonts) — أُزيلت fonts.googleapis/gstatic
       // من CSP كلها؛ لم يعد هناك أي طلب خطوط لطرف ثالث (تسريب IP/UA/Referer كان يخالف «صفر بيانات وصفية»)
-      styleSrc: ["'self'", "'unsafe-inline'"],
-      styleSrcElem: ["'self'", "'unsafe-inline'"],
+      // W5-ب: styleSrc بلا 'unsafe-inline' في الوضع الذاتي — index.html صار بلا سمات style
+      // مضمنة ولا <style> محقونة (كود العميل يعدل عبر CSSOM el.style.* فقط المسموح)،
+      // وتبقى عند تفعيل الدخول عبر جوجل لأن أنماط GIS المُحقنة تحتاجها
+      styleSrc: GSI_ORIGIN ? ["'self'", "'unsafe-inline'"] : ["'self'"],
+      styleSrcElem: GSI_ORIGIN ? ["'self'", "'unsafe-inline'"] : ["'self'"],
       fontSrc: ["'self'"],
       imgSrc: ["'self'", "blob:", "data:"],
       mediaSrc: ["'self'", "blob:"],

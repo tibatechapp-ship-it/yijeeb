@@ -166,6 +166,46 @@
     return { totals, voters };
   }
 
+  // مولدات التحقق للرندر (W5-ب): نفس صرامة البناة — ظرف مشوه لا يدخل مسار العرض
+  // أبدًا، فيسقط للمسار النصي الاحتياطي بدل استثناء يكسر معالج الرسائل (درس RV-ع3)
+  function isPollEnv(env) {
+    if (!env || typeof env !== "object" || Array.isArray(env)) return false;
+    if (!hasOwn(env, "k") || env.k !== "poll" || !hasOwn(env, "o")) return false;
+    const o = env.o;
+    if (!o || typeof o !== "object" || Array.isArray(o)) return false;
+    if (!hasOwn(o, "pid") || !validId(o.pid)) return false;
+    if (!hasOwn(o, "q") || typeof o.q !== "string" || !o.q.trim()) return false;
+    if (!hasOwn(o, "opts") || !Array.isArray(o.opts) || o.opts.length < 2) return false;
+    for (let i = 0; i < o.opts.length; i++) {
+      if (typeof o.opts[i] !== "string" || !o.opts[i].trim()) return false;
+    }
+    return true;
+  }
+
+  function isVoEnv(env) {
+    if (!env || typeof env !== "object" || Array.isArray(env)) return false;
+    if (!hasOwn(env, "k") || env.k !== "vo" || !hasOwn(env, "o")) return false;
+    const o = env.o;
+    if (!o || typeof o !== "object" || Array.isArray(o)) return false;
+    if (!hasOwn(o, "id") || !validId(o.id)) return false;
+    if (!hasOwn(o, "ty") || (o.ty !== "text" && o.ty !== "media")) return false;
+    if (!hasOwn(o, "v") || typeof o.v !== "string" || !o.v) return false;
+    return true;
+  }
+
+  function isVoteEnv(env) {
+    if (!env || typeof env !== "object" || Array.isArray(env)) return false;
+    if (!hasOwn(env, "k") || env.k !== "vote" || !hasOwn(env, "o")) return false;
+    const o = env.o;
+    if (!o || typeof o !== "object" || Array.isArray(o)) return false;
+    if (!hasOwn(o, "pid") || !validId(o.pid)) return false;
+    if (!hasOwn(o, "idx") || !Array.isArray(o.idx) || o.idx.length === 0) return false;
+    for (let i = 0; i < o.idx.length; i++) {
+      if (typeof o.idx[i] !== "number" || !Number.isInteger(o.idx[i]) || o.idx[i] < 0 || o.idx[i] >= MAX_OPTIONS) return false;
+    }
+    return true;
+  }
+
   // 6) إعادة التوجيه — تجريد هوية المرسل الأصلية وزمنها لمنع تسرب سلسلة التوجيه
   function forwardPayload(sourceEnv) {
     if (!sourceEnv || typeof sourceEnv !== "object" || Array.isArray(sourceEnv)) return null;
@@ -229,7 +269,10 @@
     pinEnv,
     isPinEnv,
     pollEnv,
+    isPollEnv,
     voteEnv,
+    isVoteEnv,
+    isVoEnv,
     tallyPoll,
     forwardPayload,
     createLocalScheduleItem,
