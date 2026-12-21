@@ -68,6 +68,11 @@
     // (smoke.e2e.js:224 أثبت أن منعه يكسر عرض رسالة المرسل نفسها عند خزنة
     // مقفلة). الإغلاق الكامل لـCR-007 يتطلب مسار تغليفة mk لجهاز المرسل داخل
     // d (نفس نمط الأجهزة الأخرى) — موثق P1 في خطة التطوير.
+    // W5.2 (دليل حي 2026-12-21): تجربة «ذاكرة جلسة متطايرة لmk» أُبعدت —
+    // smoke.e2e.js:265-273 (عقد الاستمرارية) يعيد تحميل الطرفين ويطالب بفك
+    // التاريخ كاملًا بخزنة مقفلة، فذاكرة RAM تحمي الصدى الحي فقط وتكسر عقد
+    // التاريخ بعد التحميل (فشل CI فعلي في e2e) — البوابة الحية فوق النية،
+    // والإغلاق الكامل يبقى مسار التغليفة الموثق P1 لا إزالة الاستمرارية.
     if (/^yijeeb-dr-rk:/.test(name)) {
       try { console.debug("[vault] rk log write skipped — vault locked:", name.slice(0, 18)); } catch { /* */ }
       return;
@@ -93,7 +98,13 @@
       if (!D.state.myKeys || !D.state.user) return;
       const sg = await ensureSigningKeypair();
       const st = await mod_api("/api/prekeys/bundle?self=1").catch(() => null);
-      const needSpk = !st || !st.spk_kid;
+      // CR-004 (W5.2): تدوير تلقائي لـSPK بعد 90 يومًا — كان الرفع مرة واحدة في
+      // عمر الحساب. الخادم يقدّم spk_created_at ويقاعد السابقة تلقائيًا عند رفع
+      // جديدة (retireOtherSpks) — الخصوصية القديمة تبقى محليًا لمصافحات X3DH الجارية
+      const SPK_ROTATE_MS = 90 * 24 * 60 * 60 * 1000;
+      const spkExpired = !!(st && typeof st.spk_created_at === "number" && st.spk_created_at > 0
+        && (Date.now() - st.spk_created_at) >= SPK_ROTATE_MS);
+      const needSpk = !st || !st.spk_kid || spkExpired;
       const needOpk = !st || (st.unused_opks || 0) < 15;
       if (!needSpk && !needOpk) return;
       const items = []; // {kind, kid, spki, priv, sig?}

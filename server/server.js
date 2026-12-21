@@ -21,6 +21,7 @@ const rtc = require("./rtc");
 const twa = require("./twa");
 const alerts = require("./alerts");
 const scaling = require("./scaling"); // ADR-010 ت1/ت2: التوسع الأفقي الاختياري خلف REDIS_URL
+const { createAgentPurgeQueue } = require("./agent-purge-queue"); // DB-014 (W5.2): طابور محو الوكلاء الدائم
 
 // TYB-11: فهرس مركب لترحيل الجلب التزايدي (WHERE conversation_id = ? AND id > ?)
 // — يخدم getHistoryAfter في الباكفيل ت9-ج بدل مسح كامل للمحادثة
@@ -360,6 +361,9 @@ app.get("/api/attachments/:id", authRequired, aw(async (req, res) => {
 // ===== إطار الوكلاء الخادمي (server/agents) — بوابات: سياسة حتمية ← موافقة ← تنفيذ ← تحقق مستقل ← سجل تدقيق
 // يُفعّل افتراضيًا؛ AGENTS_ENABLED=0 لتعطيله كليًا
 let agentsRuntime = null;
+// DB-014 (W5.2): طابور نية محو الوكلاء — يُنشأ مرة عند الإقلاع بجانب db،
+// والصرف الدوري كل 5 دقائق داخل الوحدة نفسها (مؤقت unref)
+const agentPurgeQueue = createAgentPurgeQueue({ db, getRuntime: () => agentsRuntime });
 if (process.env.AGENTS_ENABLED !== "0") {
   try {
     const { build_runtime } = require("./agents");
@@ -367,6 +371,9 @@ if (process.env.AGENTS_ENABLED !== "0") {
     // تُمرر للإطار — ذاكرات الوكلاء وملفات التصدير تُشفَّر أثناء السكون عند تفعيلها
     agentsRuntime = build_runtime({ dataDir: DATA_DIR, io, pushModule: push, yijeebDbPath: dbPath, dbPassword: process.env.YIJEEB_DB_PASSWORD || null });
     console.log(`[agents] جاهز — ${Object.keys(agentsRuntime.orchestrator.agents).length} وكلاء · ${agentsRuntime.registry.names().length} أداة`);
+    // DB-014: صرف أي نية محو بقيت من تشغيل سابق انهار قبل إتمامها
+    const leftPending = agentPurgeQueue.drain();
+    if (leftPending > 0) console.warn(`[agents] محو وكلاء معلق بقي في الطابور (${leftPending}) — إعادة محاولة كل 5 دقائق`);
   } catch (e) {
     console.error("[agents] تعذر بناء بيئة الوكلاء:", e.message);
   }
@@ -1056,6 +1063,8 @@ app.delete("/api/account", authRequired, aw(async (req, res) => {
       stmts.deleteConversationAttachments.run(oc.id);
       stmts.deleteConversationRow.run(oc.id);
     }
+    // DB-014 (W5.2): نية محو بيانات الوكلاء داخل المعاملة نفسها — إما تُلتزم مع الحذف أو لا يُحذف الحساب (نمط Outbox)
+    agentPurgeQueue.enqueue(u.id);
     db.exec("COMMIT");
   } catch (e) {
     db.exec("ROLLBACK");
@@ -1065,11 +1074,9 @@ app.delete("/api/account", authRequired, aw(async (req, res) => {
   for (const id of orphanAttachmentIds) {
     fs.promises.unlink(path.join(UPLOAD_DIR, id + ".bin")).catch(() => {});
   }
-  // P0 (مراجعة 2026-12-20): حق المحو (PDPL) — بيانات المستخدم في agents.db كانت تبقى
-  // بعد حذف الحساب (ذاكرة/معرفة/تذكيرات/موافقات/أرشيف/مستندات/صادرات وملفاتها)
-  if (agentsRuntime && typeof agentsRuntime.purgeUser === "function") {
-    try { agentsRuntime.purgeUser(u.id); } catch (e) { console.error("[account-delete-agents]", e.message); }
-  }
+  // DB-014 (W5.2): صرف فوري للطابور بعد الالتزام — أي فشل يبقى محفوظًا
+  // لإعادة المحاولة الدورية ومرئيًا في /health/deep (pending_agent_purges)
+  agentPurgeQueue.drain();
   metrics.inc("account_deleted");
   sessionsRevoked(u.id); // v4-ع1: لا مقبس حي بعد حذف الحساب
   res.status(204).end();
@@ -1326,7 +1333,8 @@ app.get("/api/prekeys/bundle", authRequired, security.bundleLimiter, (req, res) 
   // حالة الذات (بلا استهلاك) — يعرف العميل ذخيرته قبل رفع دفعة جديدة
   if (req.query.self === "1") {
     const spk = stmts.currentSpk.get(req.user.id);
-    return res.json({ exists: true, self: true, spk_kid: spk ? spk.kid : null, unused_opks: stmts.countUnusedOpks.get(req.user.id).c });
+    // CR-004 (W5.2): تاريخ إنشاء SPK النشطة يمرر للعميل ليدوّرها بعد 90 يومًا
+    return res.json({ exists: true, self: true, spk_kid: spk ? spk.kid : null, spk_created_at: spk ? spk.created_at : null, unused_opks: stmts.countUnusedOpks.get(req.user.id).c });
   }
   const pk = String(req.query.pk || "");
   if (!pk || pk.length > 220 || pk.length < 20) return res.status(400).json({ error: "bad pk" });
@@ -1375,17 +1383,23 @@ app.use("/api", (_req, res) => res.status(404).json({ error: "not found" }));
 app.use(security.errorHandler);
 
 // ===== Socket.IO =====
+// BK-009 (W5.2): حارس مصافحات Socket.IO الفاشلة — الفحص قبل JWT/SQLite
+// (15 فشل/دقيقة لكل عنوان موثوق) يمنع استنزاف CPU وSQLite بمصافحات مزيفة
+const ioGuard = require("./socket-handshake-guard");
 io.use((socket, next) => {
+  const ip = ioGuard.ipFromHandshake(socket);
+  if (!ioGuard.checkFail(ip)) return next(new Error("rate_limited"));
+  const failAuth = () => { ioGuard.recordFail(ip); return next(new Error("unauthorized")); };
   const token = socket.handshake.auth?.token;
-  if (!token) return next(new Error("unauthorized"));
+  if (!token) return failAuth();
   const p = verifyToken(token);
-  if (!p) return next(new Error("unauthorized"));
+  if (!p) return failAuth();
   const user = stmts.findUserById.get(p.sub);
-  if (!user) return next(new Error("unauthorized"));
+  if (!user) return failAuth();
   // إصلاح H-05: رمز صادر قبل رفع token_version (مثلًا بعد تغيير كلمة المرور) يُرفض
-  if ((p.tv || 0) !== (user.token_version || 0)) return next(new Error("unauthorized"));
+  if ((p.tv || 0) !== (user.token_version || 0)) return failAuth();
   // P0-2: الجلسة (jti) يجب أن تكون حية وغير مُبطلة
-  if (!sessionValid(p, user)) return next(new Error("unauthorized"));
+  if (!sessionValid(p, user)) return failAuth();
   // F5-ت24: اتصال socket = الجهاز حي — تحديث آخر ظهور للجهاز المرتبط بالجلسة
   try {
     const sess = p.jti ? stmts.getSession.get(p.jti) : null;

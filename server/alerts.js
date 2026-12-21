@@ -66,6 +66,19 @@ function collectChecks(deps = {}) {
   const freeMb = deps.freeMbProbe ? deps.freeMbProbe() : dirFreeMb(dataDir);
   add("disk_free", freeMb < 0 || freeMb >= THRESHOLDS.disk_free_mb, `free=${freeMb}MB/حد=${THRESHOLDS.disk_free_mb}MB`);
 
+  // DB-014 (W5.2): طابور محو الوكلاء المعلق — أي عنصر عالق يُظهر فشلًا تشغيليًا
+  // واضحًا في /health/deep (قراءة متسامحة: جدول/قيمة غائبة = صفر معلق؛ الكتابة
+  // داخل معاملة الحذف تفشل صراحةً فلا انخداع بالصمت)
+  if (db) {
+    let pending = 0;
+    try {
+      const pRow = db.prepare("SELECT value FROM db_meta WHERE key = 'pending_agent_purges'").get();
+      const pList = pRow && pRow.value ? JSON.parse(pRow.value) : [];
+      pending = Array.isArray(pList) ? pList.filter((x) => Number.isInteger(x) && x > 0).length : 0;
+    } catch { pending = 0; }
+    add("pending_agent_purges", pending === 0, `pending=${pending}`);
+  }
+
   // نسبة أخطاء 5xx من الطلبات (عدّادات التشغيل)
   const total = Number(counters.http_requests) || 0;
   const srvErr = Number(counters.http_5xx) || 0;
