@@ -59,6 +59,72 @@ test("W4-إيجار/وحدة: مقبض قاعدة مفقود يُرفض بلا �
   assert.equal(acquireInstanceLease({ db: { prepare: 42 } }).ok, false);
 });
 
+// ---------- R-02 (مراجعة 2026-12-W4): عقد فشل تجديد النبضة ----------
+
+test("R-02-وحدة: فشل عابر في التجديد يُسجل ويُتعافى — الإيجار يظل ممتلكًا وبلا خروج", async () => {
+  const { db, dir } = freshDb();
+  try {
+    const a = acquireInstanceLease({ db, ttlMs: 500, ownerId: "alpha" });
+    assert.equal(a.ok, true);
+    // حقن فشل عابر: أول استدعاءين لـUPDATE التجديد يرميان — الاستحواذ تم قبل الحقن
+    const origPrepare = db.prepare.bind(db);
+    let failsLeft = 2;
+    const warns = [];
+    const origWarn = console.warn;
+    console.warn = (...args) => { warns.push(args.join(" ")); };
+    db.prepare = (sql) => {
+      if (failsLeft > 0 && sql.startsWith("UPDATE db_meta")) {
+        failsLeft--;
+        throw new Error("SQLITE_BUSY (محقون عابرًا)");
+      }
+      return origPrepare(sql);
+    };
+    try {
+      a.heartbeatStart(30);
+      await new Promise((r) => setTimeout(r, 260));
+    } finally {
+      console.warn = origWarn;
+    }
+    assert.equal(failsLeft, 0, "الفشلان المحقونان استُهلكا في نبضتين فعليتين");
+    assert.ok(warns.some((w) => w.includes("lease renew failed")), "كل فشل عابر يُسجل JSON منظّم");
+    assert.ok(warns.some((w) => w.includes("SQLITE_BUSY")), "سبب الفشل معلوم في السجل");
+    assert.ok(!warns.some((w) => w.includes("exceeded ttl")), "الانقطاع العابر لا يُصعَّد إلى خروج");
+    // التعافي: المالك يظل على السجل بعد نجاح التجديد — النسخة الثانية تُرفض lease held
+    const b = acquireInstanceLease({ db, ttlMs: 60000, ownerId: "beta" });
+    assert.equal(b.ok, false);
+    assert.equal(b.reason, "lease held", "الإيجار نجا من الفشل العابر — لا انقسام حالة");
+    a.release();
+  } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* */ } }
+});
+
+test("R-02-وحدة: انقطاع دائم يتجاوز ttlMs يُصعَّد إلى exit 78 برسالة split-brain (عملية طفل معزولة)", async () => {
+  const LEASE_MOD = path.join(__dirname, "..", "instance-lease.js");
+  // unref على المؤقت يجعل الحلقة تموت بلا عمل معلق — نبقيها حية يدويًا حتى الخروج المقصود
+  const script = `
+    const { DatabaseSync } = require("node:sqlite");
+    const fs = require("fs"), os = require("os"), path = require("path");
+    const { acquireInstanceLease } = require(${JSON.stringify(LEASE_MOD)});
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lease-exit78-"));
+    const db = new DatabaseSync(path.join(dir, "x.db"));
+    db.exec("CREATE TABLE db_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+    const a = acquireInstanceLease({ db, ttlMs: 150, ownerId: "alpha" });
+    if (!a.ok) { console.error("acquire failed"); process.exit(1); }
+    db.prepare = () => { throw new Error("SQLITE_BUSY دائم (محقون)"); };
+    a.heartbeatStart(20);
+    setInterval(() => {}, 1000); // نبقي الحلقة حية — الخروج يجب أن يكون 78 من نبضة التجديد
+  `;
+  const child = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "pipe"] });
+  let err = "";
+  child.stderr.on("data", (d) => { err += d; });
+  const exit = await new Promise((res) => {
+    const t = setTimeout(() => res(null), 6000);
+    child.once("exit", (code) => { clearTimeout(t); res(code); });
+  });
+  assert.equal(exit, 78, "الانقطاع المتجاوز للمهلة يقتل العملية برمز 78 — لا عمل صامت بعد انتهاء الإيجار");
+  assert.ok(err.includes("lease renew failed"), "الفشل العابر سُجل أولًا (warn) قبل التصعيد");
+  assert.ok(err.includes("lease renew exceeded ttl"), "رسالة التصعيد split-brain واضحة في السجل");
+});
+
 // ---------- الجزء 2: تكامل على خادم حي ----------
 
 const PORT_A = 3400, PORT_B = 3401, PORT_C = 3402;

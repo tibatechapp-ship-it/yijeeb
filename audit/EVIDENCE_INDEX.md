@@ -142,3 +142,8 @@
 | W4-C3 | تمرين الاستعادة الموثق: نسخة كاملة → فك معزول → integrity_check + جداول حرجة → PASS — جُري فعليًا على قاعدة معزولة | `bash scripts/restore-drill.sh "" /path/to/data` |
 | W4-C4 | compose يصح إلزاميًا مع خدمة الوكيل الجديدة + حراس الإقلاع في بيئة الخدمة، و.env.example وdeploy.md يشرحان التشغيل خطوة بخطوة | `docker compose config` (على جهاز بـdocker) — مراجعة الملفين مباشرة |
 | W4-C5 | إصدار شهادة TLS حقيقية على نطاق حي — **NOT_VERIFIED** بلا بيئة نشر في هذه الجولة (الجانب البرمجي كامل: Caddyfile + FORCE_TLS W3 + docs) | `docker compose --profile tls up` على نطاق حي |
+| W5-E1 | R-01 مغلقة: الخرائط تعود لحجم الاستخدام الفعلي بعد انقضاء النوافذ، والسقف fail-closed يرفض الجديد ولا يعاقب الحي المتتبع | `node --test tests/w4-prekey-guard.test.js` |
+| W5-E2 | R-02 مغلقة: فشل عابر يُسجل ويتعافى (lease held يبقى)، وانقطاع متجاوز للمهلة يخرج 78 برسالة split-brain من عملية طفل معزولة | `node --test tests/w4-instance-lease.test.js` |
+| W5-E3 | البايتات الميتة مغلقة: مولدات isPollEnv/isVoEnv/isVoteEnv بعقد 12 حالة + الفرع مرجعي في renderEnvelope (rg "isPollEnv\|isVoEnv\|isVoteEnv" app/app.js) وai-assist خارج index.html وprecache | `node --test tests/wave1-basics.test.js` |
+| W5-E4 | CSP: style-src بلا unsafe-inline ذاتيًا وتبقى مع أصل GIS عند تفعيله — ملف حقيقي من helmet في الوضعين | `node --test tests/w5-csp.test.js` |
+| W5-E5 | FLAG_SECURE: الصنف مرتبط بالبيان وسكربت البناء ينقله لمسار الحزمة الفعلية عند التخصيص — بناء CI يترجمه فعليًا (android job)؛ التحقق الجهازي على TWA حي NOT_VERIFIED | `bash -n scripts/build-android.sh && ./gradlew assembleDebug` في CI |

@@ -53,19 +53,54 @@ function acquireInstanceLease({ db, ttlMs = 90000, ownerId = null, now = Date.no
 
   let timer = null;
   let released = false;
+  // R-02 (مراجعة 2026-12-W4): كان فشل التجديد صامتًا (catch {}) — عطل قاعدة
+  // مطول يجعل الإيجار ينتهي وعميل حي يظل يعتقد امتلاكه بلا أي سجل. العلاج:
+  // كل فشل عابر يُسجل JSON منظّم مع عدّاد المتتالية والانقضاء منذ آخر نجاح،
+  // والخروج 78 فقط إذا تجاوز الانقطاع ttlMs فعليًا (قبل ذلك قد تكون العطلة
+  // عابرة — GC/VM pause — والعملية الممتلكة لا تحتاج قتلًا لانقطاع لحظي).
+  let lastOkAt = now; // آخر تجديد ناجح = لحظة الاستحواذ
+  let consecutiveFails = 0;
   const renew = () => {
     if (released) return;
+    const tickNow = Date.now();
     try {
       // تجديد بشرط الملكية — سباق الاستحواذ المنتهي لا يطغى على مالك حي
       const upd = db.prepare(
         "UPDATE db_meta SET value = ? WHERE key = ? AND json_extract(value, '$.owner') = ?"
-      ).run(JSON.stringify({ owner, pid: process.pid, host: process.env.HOSTNAME || null, expires_at: Date.now() + ttlMs }), LEASE_KEY, owner);
+      ).run(JSON.stringify({ owner, pid: process.pid, host: process.env.HOSTNAME || null, expires_at: tickNow + ttlMs }), LEASE_KEY, owner);
       if (upd.changes !== 1) {
         // خسرنا الإيجار (takeover بعد فقدان النبضة) — رسالة واضحة ثم خروج يديره المشرف
         console.error(JSON.stringify({ t: new Date().toISOString(), lvl: "fatal", src: "instance-lease", msg: "lease lost to another holder" }));
         process.exit(78);
       }
-    } catch { /* نبضة فاشلة عابرة — المحاولة القادمة تعيد */ }
+      lastOkAt = tickNow;
+      consecutiveFails = 0;
+    } catch (e) {
+      consecutiveFails += 1;
+      const elapsedMs = Math.max(0, tickNow - lastOkAt);
+      console.warn(JSON.stringify({
+        t: new Date().toISOString(),
+        lvl: "warn",
+        src: "instance-lease",
+        msg: "lease renew failed",
+        fails: consecutiveFails,
+        elapsedMs,
+        err: String((e && e.message) || e),
+      }));
+      if (elapsedMs >= ttlMs) {
+        // الانقطاع تجاوز مهلة الإيجار نفسها — العملية قد تظل ممتلكة على الورق
+        // لكن أي مالك بديل مشروع سيتحاسب عليها؛ الخروج يمنع الانقسام الصامت
+        console.error(JSON.stringify({
+          t: new Date().toISOString(),
+          lvl: "fatal",
+          src: "instance-lease",
+          msg: "lease renew exceeded ttl; exiting to prevent split-brain",
+          fails: consecutiveFails,
+          elapsedMs,
+        }));
+        process.exit(78);
+      }
+    }
   };
 
   return {

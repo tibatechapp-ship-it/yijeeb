@@ -156,7 +156,7 @@
     <div id="rec-bar" class="rec-bar hidden">
       <span class="rec-dot"></span>
       <span id="rec-time">0:00</span>
-      <span id="rec-label" data-i18n="recording" style="flex:1">جاري التسجيل</span>
+      <span id="rec-label" data-i18n="recording" class="flex-1">جاري التسجيل</span>
       <button id="rec-cancel" class="icon" data-i18n="recCancel">إلغاء</button>
       <button id="rec-send" class="send" data-i18n="recSend">➤</button>
     </div>
@@ -268,7 +268,7 @@
     <h3 data-i18n="settings">الإعدادات</h3>
     <div class="set-row">
       <span data-i18n="yourAddress">عنوانك</span>
-      <code id="addr-value" style="direction:ltr">—</code>
+      <code id="addr-value" class="dir-ltr">—</code>
       <button id="copy-addr" class="ghost" data-i18n="addrCopy">نسخ</button>
     </div>
     <div class="set-row">
@@ -332,7 +332,7 @@
       <p class="hint" data-i18n="busyHint">يرد تلقائيًا برسالة مشفرة على من يراسلك خلال ساعات محددة — لا يُخبر الخادم بحالتك أبدًا.</p>
       <label class="set-check"><input type="checkbox" data-i18n-aria="a11yBusyToggle" aria-label="تفعيل حالة الانشغال" id="busy-toggle" /> <span data-i18n="busyOn">تفعيل وضع المشغول</span></label>
       <input data-i18n-aria="a11yBusyText" aria-label="نص حالة الانشغال" id="busy-text" type="text" data-i18n-ph="busyTextPh" placeholder="نص الرد التلقائي" />
-      <input data-i18n-aria="a11yBusyHours" aria-label="ساعات الانشغال" id="busy-hours" type="text" data-i18n-ph="busyHoursPh" placeholder="ساعات العمل 09:00-17:00 (فارغ = دائمًا)" style="direction:ltr" />
+      <input data-i18n-aria="a11yBusyHours" aria-label="ساعات الانشغال" id="busy-hours" type="text" data-i18n-ph="busyHoursPh" placeholder="ساعات العمل 09:00-17:00 (فارغ = دائمًا)" class="dir-ltr" />
       <input data-i18n-aria="a11yBusyExceptions" aria-label="استثناءات الانشغال" id="busy-exceptions" type="text" data-i18n-ph="busyExcPh" placeholder="أسماء مستثناة (فاصلة بينها)" />
       <p id="busy-status" class="hint"></p>
     </details>
@@ -373,7 +373,7 @@
     <h3 data-i18n="safetyTitle">رقم الأمان</h3>
     <p class="hint" data-i18n="safetyHint">قارن هذا الرقم مع الطرف الآخر عبر قناة موثوقة. إذا اختلف، قد يكون المفتاح مستبدلًا.</p>
     <div id="safety-number" class="safety-num">—</div>
-    <div id="safety-words" class="code-box" style="font-size:1.05em">—</div>
+    <div id="safety-words" class="code-box safety-words-text">—</div>
     <p class="hint" data-i18n="safetyWordsHint">أو قارن هذه الكلمات الثلاث — نفس البصمة بصيغة يسهل قراءتها صوتيًا.</p>
     <p id="safety-peer" class="hint"></p>
     <div class="safety-qr"><img id="safety-qr" alt="QR" /></div>
@@ -530,9 +530,9 @@
 <script src="/offer-card.js?v=1"></script>
 <script src="/sticker-env.js?v=1"></script>
 <script src="/chat-basics.js?v=1"></script>
-<script src="/ai-assist.js?v=1"></script>
+<!-- W5-ب: ai-assist.js محمّل كسولًا عند ربط واجهة المساعد (موجة الواجهة) — صفر بايت على الإقلاع -->
 <script src="/prekeys.js?v=1"></script>
-<script src="/app.js?v=21"></script>
+<script src="/app.js?v=22"></script>
 <script src="/assistant.js?v=6"></script>
 <script src="/agents.js?v=6"></script>
 </body>

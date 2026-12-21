@@ -3318,6 +3318,27 @@ function renderEnvelope(m, env, prepend = false) {
     gidxFeed(m, "file", env.filename); // N9: أسماء الملفات مفهرسة
     return;
   }
+  // W5-ب: ملصق تراثي معماري يُرسم محليًا على Canvas 512×512 (فئة 1 — الحاوية المشفرة)
+  // والملصق المشوه لا يكسر الرندر — المدقق يرفضه فيسقط للمسار النصي الاحتياطي
+  if (env.k === "sticker" && typeof YijSticker !== "undefined" && YijSticker.isStickerEnv(env)) {
+    appendSticker(m, env, prepend);
+    return;
+  }
+  // W5-ب: استطلاع أصيل — السؤال والخيارات داخل الحاوية المشفرة، والتصويت لاحقًا
+  // في موجة الواجهة (isPollEnv يرفض المشوه بدل استثناء يكسر معالج الرسائل)
+  if (env.k === "poll" && typeof YijChatBasics !== "undefined" && YijChatBasics.isPollEnv(env)) {
+    appendPollCard(m, env, prepend);
+    return;
+  }
+  // W5-ب: عرض مرة واحدة — زر كشف محلي مع استهلاك وحيد (نص) / نمط محمي موثق (وسيط)
+  if (env.k === "vo" && typeof YijChatBasics !== "undefined" && YijChatBasics.isVoEnv(env)) {
+    appendViewOnce(m, env, prepend);
+    return;
+  }
+  // W5-ب: تثبيت رسالة وتصويتها إشارتا حالة لا فقاعة رسالة — كلاهما مؤجلان لموجة
+  // الواجهة؛ الفرعان المدققان يمنعان سقوطهما كفقاعة نص فارغة على العميل الحالي
+  if (env.k === "pin" && typeof YijChatBasics !== "undefined" && YijChatBasics.isPinEnv(env)) return;
+  if (env.k === "vote" && typeof YijChatBasics !== "undefined" && YijChatBasics.isVoteEnv(env)) return;
   // N9: النصوص تفهرس محليًا — فقط ما هو نص صريح
   if (typeof env.x === "string" && env.x.trim()) gidxFeed(m, "text", env.x);
   appendText(m, env, prepend);
@@ -3470,6 +3491,123 @@ function bcStopFeed(m) {
 function appendReactRow(div, m) {
   if (!div || !m || m.id == null) return;
   renderReactChips(m.id);
+}
+
+// ===== W5-ب: ملصقات/استطلاعات/عرض-مرة-واحدة — رندر داخل الحاوية المشفرة =====
+
+// خريطة استهلاك vo لكل محادثة — محلية حصرًا (localStorage)، قائمة مفاتيح فقط
+function voConsumedGet(convId) {
+  try {
+    const raw = localStorage.getItem("yij-vo-" + String(convId || ""));
+    if (!raw) return Object.create(null);
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return Object.create(null);
+    const map = Object.create(null);
+    for (const x of arr) if (typeof x === "string") map[x] = true;
+    return map;
+  } catch { return Object.create(null); }
+}
+function voConsumedSet(convId, map) {
+  try { localStorage.setItem("yij-vo-" + String(convId || ""), JSON.stringify(Object.keys(map))); } catch { /* تخزين محلي فقط */ }
+}
+
+// W5-ب: ملصق تراثي — Canvas محلي 512×512 بخطوط المستودع (صفر طلبات خارجية)
+function appendSticker(m, env, prepend = false) {
+  const mine = m.senderId === state.user.id;
+  const div = document.createElement("div");
+  div.className = "msg " + (mine ? "mine" : "other") + " sticker-msg";
+  div.dataset.mid = m.id;
+  if (!mine) {
+    const who = document.createElement("div"); who.className = "who"; who.textContent = m.senderName;
+    div.appendChild(who);
+  }
+  const canvas = document.createElement("canvas");
+  canvas.className = "sticker-canvas";
+  canvas.width = 512;
+  canvas.height = 512;
+  canvas.setAttribute("role", "img");
+  canvas.setAttribute("aria-label", (env.s && env.s.t ? env.s.t : t("stickerA11y")));
+  YijSticker.renderToCanvas(canvas, env);
+  const small = document.createElement("small");
+  small.textContent = fmtTime(m.time) + (mine ? " ✓" : "");
+  div.append(canvas, small);
+  if (prepend) $("messages").prepend(div); else $("messages").appendChild(div);
+  if (!prepend) $("messages").scrollTop = $("messages").scrollHeight;
+  appendReactRow(div, m);
+}
+
+// W5-ب: استطلاع أصيل — عرض السؤال والخيارات؛ التصويت التفاعلي موجة واجهة لاحقة
+function appendPollCard(m, env, prepend = false) {
+  const mine = m.senderId === state.user.id;
+  const div = document.createElement("div");
+  div.className = "msg " + (mine ? "mine" : "other") + " poll-msg";
+  div.dataset.mid = m.id;
+  if (!mine) {
+    const who = document.createElement("div"); who.className = "who"; who.textContent = m.senderName;
+    div.appendChild(who);
+  }
+  const q = document.createElement("strong"); q.className = "poll-q"; q.textContent = env.o.q;
+  const ul = document.createElement("ul"); ul.className = "poll-opts";
+  const opts = Array.isArray(env.o.opts) ? env.o.opts.slice(0, 8) : [];
+  for (let i = 0; i < opts.length; i++) {
+    const li = document.createElement("li");
+    li.textContent = String(opts[i]);
+    ul.appendChild(li);
+  }
+  const small = document.createElement("small");
+  small.textContent = fmtTime(m.time) + (mine ? " ✓" : "");
+  div.append(q, ul, small);
+  if (prepend) $("messages").prepend(div); else $("messages").appendChild(div);
+  if (!prepend) $("messages").scrollTop = $("messages").scrollHeight;
+  appendReactRow(div, m);
+}
+
+// W5-ب: عرض مرة واحدة — فحص الاستهلاك المحلي بلا إفساد الخريطة، والكشف
+// الفعلي (نص) أو النمط الموثق (وسيط يتطلب مسار الوسائط الكامل) عند الضغطة حصرًا
+function appendViewOnce(m, env, prepend = false) {
+  const mine = m.senderId === state.user.id;
+  const div = document.createElement("div");
+  div.className = "msg " + (mine ? "mine" : "other") + " vo-msg";
+  div.dataset.mid = m.id;
+  if (!mine) {
+    const who = document.createElement("div"); who.className = "who"; who.textContent = m.senderName;
+    div.appendChild(who);
+  }
+  const o = env.o;
+  const convId = state.activeConv ? state.activeConv.id : "";
+  const already = YijChatBasics.consumeViewOnce(voConsumedGet(convId), o.id);
+  const small = document.createElement("small");
+  small.textContent = fmtTime(m.time) + (mine ? " ✓" : "");
+  const reveal = () => {
+    const c = YijChatBasics.consumeViewOnce(voConsumedGet(convId), o.id);
+    if (!c.allowed) return;
+    voConsumedSet(convId, c.map);
+    const span = document.createElement("span");
+    span.className = "text";
+    span.textContent = o.ty === "text" ? String(o.v || "") : t("voMediaPending");
+    if (o.ty === "text") gidxFeed(m, "text", String(o.v || "")); // N9: المكشوف يفهرس محليًا
+    return span;
+  };
+  if (!already.allowed) {
+    const done = document.createElement("span");
+    done.className = "text vo-done";
+    done.textContent = t("viewOnceDone");
+    div.append(done, small);
+  } else {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "ghost vo-btn";
+    btn.textContent = t("viewOnceBtn");
+    btn.addEventListener("click", () => {
+      const span = reveal();
+      if (span) btn.replaceWith(span);
+      else btn.disabled = true;
+    });
+    div.append(btn, small);
+  }
+  if (prepend) $("messages").prepend(div); else $("messages").appendChild(div);
+  if (!prepend) $("messages").scrollTop = $("messages").scrollHeight;
+  appendReactRow(div, m);
 }
 
 function appendFile(m, env, prepend = false) {

@@ -36,6 +36,26 @@ test("عرض مرة واحدة: فتح وحيد ولا إعادة توجيه ل�
   assert.equal(third.allowed, false, "الفخ الوراثي لا يعيد الفتح");
 });
 
+test("W5-ب: مولدات التحقق للرندر ترفض المشوه وتقبل الصحيح (poll/vo/vote)", () => {
+  // استطلاع: الشكل الصحيح يمر وكل تشوه يُرفض قبل مسار العرض (درس RV-ع3)
+  const poll = Basics.pollEnv("p1", "متى اللقاء؟", ["الخميس", "الجمعة"], false);
+  assert.equal(Basics.isPollEnv(poll), true);
+  assert.equal(Basics.isPollEnv({ k: "poll", o: { pid: "p", q: "س", opts: ["واحد"] } }), false, "خيار واحد يُرفض");
+  assert.equal(Basics.isPollEnv({ k: "poll", o: Object.create({ pid: "p", q: "س", opts: ["أ", "ب"] }) }), false, "فخ النموذج الأولي يُرفض");
+  assert.equal(Basics.isPollEnv({ k: "poll", o: { pid: "p", q: "س", opts: ["أ", 42] } }), false, "خيار غير نصي يُرفض");
+  assert.equal(Basics.isPollEnv({ k: "poll", o: { pid: "", q: "س", opts: ["أ", "ب"] } }), false, "pid فارغ يُرفض");
+  // عرض مرة واحدة: النوعان المعروفان حصرًا والحمولة إلزامية
+  assert.equal(Basics.isVoEnv(Basics.viewOnceEnv("m-vo-9", "text", "سري")), true);
+  assert.equal(Basics.isVoEnv({ k: "vo", o: { id: "m", ty: "video", v: "x" } }), false, "نوع غير معروف يُرفض");
+  assert.equal(Basics.isVoEnv({ k: "vo", o: { id: "m", ty: "text" } }), false, "بلا حمولة يُرفض");
+  assert.equal(Basics.isVoEnv({ k: "vo", o: { id: "m", ty: "media", v: "" } }), false, "حمولة فارغة تُرفض");
+  // تصويت: فهرس داخل سلم الخيارات حصرًا
+  assert.equal(Basics.isVoteEnv(Basics.voteEnv("p1", [0, 2])), true);
+  assert.equal(Basics.isVoteEnv({ k: "vote", o: { pid: "p1", idx: [0, 8] } }), false, "فهرس خارج السلم يُرفض");
+  assert.equal(Basics.isVoteEnv({ k: "vote", o: { pid: "p1", idx: "0" } }), false, "نص بدل مصفوفة يُرفض");
+  assert.equal(Basics.isVoteEnv({ k: "vote", o: { pid: "p1", idx: [] } }), false, "مصفوفة فارغة تُرفض");
+});
+
 test("الاستطلاع الأصيل يجمع بلا تلوث نموذج أولي", () => {
   const poll = Basics.pollEnv("p1", "متى اللقاء؟", ["الخميس", "الجمعة", "السبت"], false);
   assert.equal(poll.o.opts.length, 3);
