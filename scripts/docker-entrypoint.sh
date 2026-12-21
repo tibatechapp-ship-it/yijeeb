@@ -26,9 +26,17 @@ fi
 # على بيانات جديدة (بلا قواعد) تُولَّد مرة وتُحفظ 0600 في /data:
 # YIJEEB_DB_PASSWORD = تشفير أعمدة القاعدة وagents.db أثناء السكون
 # AGENTS_ANCHOR_KEY  = ختم ارتكازات سجل تدقيق الوكلاء خارج القاعدة نفسها
+# مراجعة 2026-12-21 (التحقق التشغيلي): إعادة النشر على قرص دائم كانت تهوي —
+# الإقلاع الأول يولّد السر ويشفّر القاعدة، والثاني حذّر فقط بلا إعادة تحميل
+# ففتح db.js قاعدة مشفرة بلا مفتاح ورمى (fail-closed). النمط الآن مثل
+# JWT_SECRET أعلاه: الملف المحفوظ يُعاد قراءته في كل إقلاع.
 # قواعد قائمة بلا سر تبقى كما هي (توافق) مع تحذير صريح في السجل.
 if [ -z "$YIJEEB_DB_PASSWORD" ]; then
-  if [ -f "$DATA_DIR/yijeeb.db" ]; then
+  if [ -f "$DATA_DIR/.db_password" ]; then
+    YIJEEB_DB_PASSWORD="$(tr -d ' \n\r' < "$DATA_DIR/.db_password")"
+    echo "› أُعيد تحميل سر تشفير القاعدة من: $DATA_DIR/.db_password"
+    export YIJEEB_DB_PASSWORD
+  elif [ -f "$DATA_DIR/yijeeb.db" ]; then
     echo "› تحذير (AG-007): قاعدة قائمة بلا YIJEEB_DB_PASSWORD — أعمدة حساسة نص صريح على القرص."
     echo "  للتفعيل على قاعدة قائمة: scripts/migrate-db-encryption.js مع كلمة مرور موثقة."
   else
@@ -40,7 +48,11 @@ if [ -z "$YIJEEB_DB_PASSWORD" ]; then
   fi
 fi
 if [ -z "$AGENTS_ANCHOR_KEY" ]; then
-  if [ -f "$DATA_DIR/agents/agents.db" ] && [ ! -f "$DATA_DIR/.agents_anchor_key" ]; then
+  if [ -f "$DATA_DIR/.agents_anchor_key" ]; then
+    AGENTS_ANCHOR_KEY="$(tr -d ' \n\r' < "$DATA_DIR/.agents_anchor_key")"
+    echo "› أُعيد تحميل مفتاح ارتكاز الوكلاء من: $DATA_DIR/.agents_anchor_key"
+    export AGENTS_ANCHOR_KEY
+  elif [ -f "$DATA_DIR/agents/agents.db" ] && [ ! -f "$DATA_DIR/.agents_anchor_key" ]; then
     echo "› تحذير (AG-008): agents.db قائمة ومفتاح الارتكاز داخلها (meta) — مرر AGENTS_ANCHOR_KEY خارجيًا للتحصين الكامل."
   else
     AGENTS_ANCHOR_KEY="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")"

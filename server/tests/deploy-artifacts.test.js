@@ -63,3 +63,18 @@ test("م4 زرا الإرسال (الدردشة والمساعد) باسم وص�
     assert.strictEqual(hits, 3, `${key} معرف في القواميس الثلاثة ar/en/fr (موجود ${hits} مرة)`);
   }
 });
+
+test("م5 نقطة الدخول تعيد تحميل سري التشفير المحفوظين في كل إقلاع — لا هوية قرص بلا مفتاحها", () => {
+  // درس التحقق التشغيلي 2026-12-21: الإقلاع الأول يولّد السرين ويشفر القاعدة،
+  // والإقلاع الثاني كان يحذّر فقط بلا إعادة تحميل — ففتح db.js قاعدة مشفرة
+  // بلا مفتاح ورمى (fail-closed). النمط الصحيح مثل .jwt_secret: الملف المحفوظ
+  // يُعاد قراءته ويُصدَّر للعملية قبل node server.js.
+  const ep = read("scripts/docker-entrypoint.sh");
+  for (const [env, file] of [["YIJEEB_DB_PASSWORD", ".db_password"], ["AGENTS_ANCHOR_KEY", ".agents_anchor_key"]]) {
+    const reload = `${env}="$(tr -d ' \\n\\r' < "$DATA_DIR/${file}")"`;
+    assert.ok(ep.includes(reload), `${env} يُعاد تحميله من ${file} عند وجوده`);
+    assert.ok(ep.includes(`export ${env}`), `${env} يُصدَّر للعملية`);
+  }
+  assert.match(ep, /exec node server\.js/, "العملية تنطلق بعد تجهيز الأسرار");
+});
+
