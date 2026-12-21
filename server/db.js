@@ -945,7 +945,8 @@ const stmts = {
   insertPrekey: db.prepare(`INSERT OR IGNORE INTO prekeys (user_id, kid, kind, spki, sig, created_at) VALUES (?, ?, ?, ?, ?, ?)`),
   retireOtherSpks: db.prepare(`UPDATE prekeys SET retired_at = ? WHERE user_id = ? AND kind = 'spk' AND kid != ? AND retired_at IS NULL`),
   pruneRetiredSpks: db.prepare(`DELETE FROM prekeys WHERE user_id = ? AND kind = 'spk' AND retired_at IS NOT NULL AND retired_at < ?`),
-  currentSpk: db.prepare(`SELECT kid, spki, sig FROM prekeys WHERE user_id = ? AND kind = 'spk' AND retired_at IS NULL ORDER BY created_at DESC LIMIT 1`),
+  // CR-004 (W5.2): created_at يعود مع النشطة ليعرف العميل موعد التدوير (90 يومًا)
+  currentSpk: db.prepare(`SELECT kid, spki, sig, created_at FROM prekeys WHERE user_id = ? AND kind = 'spk' AND retired_at IS NULL ORDER BY created_at DESC LIMIT 1`),
   countUnusedOpks: db.prepare(`SELECT COUNT(*) AS c FROM prekeys WHERE user_id = ? AND kind = 'opk' AND used_at IS NULL`),
   pickUnusedOpk: db.prepare(`SELECT id, kid, spki FROM prekeys WHERE user_id = ? AND kind = 'opk' AND used_at IS NULL ORDER BY created_at ASC LIMIT 1`),
   markOpkUsed: db.prepare(`UPDATE prekeys SET used_at = ? WHERE id = ? AND used_at IS NULL`),

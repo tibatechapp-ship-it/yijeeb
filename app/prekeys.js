@@ -52,9 +52,20 @@
     try { localStorage.removeItem(PK_LS_PREFIX + name); } catch { /* */ }
   }
   // سجلات المرسل/الاستلام عبر وعاء واحد مع الخزنة (ADR-007) — ترتيب متماثل مع الرتشة
+  // CR-007 (W5.2 — الإغلاق الكامل): ذاكرة جلسة متطايرة لسجل المرسل mk عند قفل
+  // الخزنة — الصدى الحي يعمل من RAM (عقد smoke.e2e.js:224: المرسل يرى رسالته
+  // في الجلسة نفسها بلا أي إعادة تحميل)، وبلا كتابة أي مفتاح رسالة نصيًا إلى
+  // localStorage على القرص إطلاقًا. بعد إغلاق التبويب تُمسح تلقائيًا، وبعد
+  // تسجيل الخروج عبر clearSessionMk — كسب صريح للسرية الأمامية (FS).
+  const _mkSessionCache = new Map();
+  function clearSessionMk() { _mkSessionCache.clear(); }
   async function storeGet(name) {
     if (typeof YijVault !== "undefined" && YijVault.isUnlocked()) {
       try { const v = await YijVault.get(name); if (v != null) return v; } catch { /* */ }
+    }
+    // خزنة مقفلة: mk يعود من ذاكرة الجلسة أولًا ثم أي إرث نصي قديم للقراءة حصرًا
+    if (/^yijeeb-dr-mk:/.test(name) && _mkSessionCache.has(name)) {
+      return _mkSessionCache.get(name);
     }
     try { const raw = localStorage.getItem(name); return raw ? JSON.parse(raw) : null; } catch { return null; }
   }
@@ -64,12 +75,16 @@
     }
     // KWAEN-4 (CR-007/P1-4 — جزئي بعد دليل e2e): سجل الاستلام (rk) لا يُكتب نصًا
     // خارج الخزنة — خزنة مقفلة تعني فقدان إعادة فك تاريخ الاستلام فقط.
-    // سجل المرسل (mk) يبقى مكتوبًا دائمًا: صدى رسالة المرسل يعتمد عليه حيًا
-    // (smoke.e2e.js:224 أثبت أن منعه يكسر عرض رسالة المرسل نفسها عند خزنة
-    // مقفلة). الإغلاق الكامل لـCR-007 يتطلب مسار تغليفة mk لجهاز المرسل داخل
-    // d (نفس نمط الأجهزة الأخرى) — موثق P1 في خطة التطوير.
+    // CR-007 (W5.2): mk يُحال لذاكرة الجلسة المتطايرة — لا كتابة نصية لا لـrk
+    // ولا لـmk خارج الخزنة، والصدى الحي يعمل من RAM كما أثبت عقد smoke.e2e.js:224
+    // (لا إعادة تحميل صفحة بين الإرسال وظهور الصدى).
     if (/^yijeeb-dr-rk:/.test(name)) {
       try { console.debug("[vault] rk log write skipped — vault locked:", name.slice(0, 18)); } catch { /* */ }
+      return;
+    }
+    if (/^yijeeb-dr-mk:/.test(name)) {
+      _mkSessionCache.set(name, Array.isArray(val) ? val.slice(-300) : val);
+      try { console.debug("[vault] mk kept in session RAM only — vault locked:", name.slice(0, 18)); } catch { /* */ }
       return;
     }
     try { localStorage.setItem(name, JSON.stringify(val)); } catch { /* */ }
@@ -93,7 +108,13 @@
       if (!D.state.myKeys || !D.state.user) return;
       const sg = await ensureSigningKeypair();
       const st = await mod_api("/api/prekeys/bundle?self=1").catch(() => null);
-      const needSpk = !st || !st.spk_kid;
+      // CR-004 (W5.2): تدوير تلقائي لـSPK بعد 90 يومًا — كان الرفع مرة واحدة في
+      // عمر الحساب. الخادم يقدّم spk_created_at ويقاعد السابقة تلقائيًا عند رفع
+      // جديدة (retireOtherSpks) — الخصوصية القديمة تبقى محليًا لمصافحات X3DH الجارية
+      const SPK_ROTATE_MS = 90 * 24 * 60 * 60 * 1000;
+      const spkExpired = !!(st && typeof st.spk_created_at === "number" && st.spk_created_at > 0
+        && (Date.now() - st.spk_created_at) >= SPK_ROTATE_MS);
+      const needSpk = !st || !st.spk_kid || spkExpired;
       const needOpk = !st || (st.unused_opks || 0) < 15;
       if (!needSpk && !needOpk) return;
       const items = []; // {kind, kid, spki, priv, sig?}
@@ -174,6 +195,7 @@
     init,
     prekeyStoreGet, prekeyStorePut, prekeyStoreDel,
     storeGet, storeSet,
+    clearSessionMk, // CR-007 (W5.2): تفريغ ذاكرة mk المتطايرة عند تسجيل الخروج
     ensureSigningKeypair, ensureSignedPreKeys,
     fetchPeerBundle, obtainPrekeyPriv,
   };

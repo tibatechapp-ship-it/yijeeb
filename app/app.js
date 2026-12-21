@@ -1205,6 +1205,9 @@ async function leaveApp() {
   state.membersMap = {}; state.pins = state.pins || {}; state.labels = state.labels || [];
   mLedger = {}; mCatalog = {}; gidx = {}; reactStore = {};
   identityLockPass = null;
+  // CR-007 (W5.2): ذاكرة mk المتطايرة تُفرَّغ عند الخروج — لا مفاتيح رسائل
+  // تبقى في RAM التبويب لدخول حساب آخر (مكمل لمسح الحالة المتطايرة أعلاه)
+  if (window.YijPrekeys && typeof YijPrekeys.clearSessionMk === "function") YijPrekeys.clearSessionMk();
   state.keyWrapSynced = false; state.keyTransferDone = false;
   clearSessionToken();
   clearRefreshToken();
