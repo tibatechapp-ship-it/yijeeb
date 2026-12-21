@@ -1658,6 +1658,13 @@ function connectSocket() {
     }
     enrichSender(msg, env);
     renderEnvelope(msg, env);
+    // مراجعة 2026-12-21: إعلان الوارد لقارئ الشاشة — منطقة حية واحدة خارج
+    // سجل الرسائل فلا يُعاد قراءة التاريخ، ورسائلي أنا لا تُعلن.
+    // للرسائل في محادثة غير مفتوحة: شارة غير المقروء في القائمة إشعارها.
+    if (!msg.mine) {
+      const live = document.getElementById("sr-live");
+      if (live) live.textContent = t("a11yNewMessage") + " " + (msg.senderName || "") + ": " + String((env && env.x) || "").slice(0, 120);
+    }
     markRead();
     autoReplyMaybe(msg, env, conv).catch(() => {});
   });
