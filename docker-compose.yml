@@ -99,6 +99,17 @@ services:
     security_opt:
       - no-new-privileges:true
     mem_limit: 256m
+    # W5.1 (W6-06): فحص صحة حقيقي — نقطة إدارة Caddy المحلية (127.0.0.1:2019 داخل
+    # الحاوية حصرًا، غير منشورة) تعني أن مستوى الإدارة حي ولوحة التوجيه مقروءة؛
+    # فشل متكرر يُعلن الحاوية غير صحية وrestart unless-stopped يعيد تشغيلها.
+    # المنفذ 3000 للخادم يبقى منشورًا على 127.0.0.1 حصرًا لوكيل مستوى المضيف
+    # (deploy.md §5) — لا تعريض خارجي، والحكم النهائي للإنتاج موثق في السجل.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:2019/config/ || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     depends_on:
       - yijeeb
     ports:

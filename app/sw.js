@@ -1,4 +1,4 @@
-const CACHE = "yijeeb-v29"; // W5-ب: ربط الرندر للملصقات/الاستطلاعات/عرض-مرة-واحدة + CSP مشدد — وai-assist خارج التحميل المبكر
+const CACHE = "yijeeb-v30"; // W5.1 (W6-02): tofu.js وidentity-store.js في التخزين المسبق — أول تشغيل أوفلاين يفقد حارس TOFU ومخزن الهوية كان ثغرة موثوقية R-04؛ ai-assist يبقى خارج القائمة (تحميل كسول عند فتح اللوحة — قرار W5-03) ففشله أوفلاين تدهور تجربة مقبول موثق
 // أصول التطبيق تُسبق التخزين عند التثبيت — TYB-7: كانت القائمة ناقصة 8 ملفات (identity،
 // media-e2ee، fanout، webxdc، vault، applock، local-rules، words-ar) وتطبيقات webxdc
 // نفسها، فكان أول تحميل أوفلاين يفشل. الطلبات ذات ?v= تُخزَّن بمفتاحها الكامل.
@@ -15,7 +15,9 @@ const ASSETS = [
   "/fonts/fonts.css", "/fonts/cairo-arabic.woff2", "/fonts/cairo-latin.woff2", "/fonts/cairo-latin--ext.woff2", "/fonts/inter-latin.woff2", "/fonts/inter-latin--ext.woff2", // مراجعة 2026-12: الخطوط محلية — أوفلاين كامل بلا طرف ثالث
   "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png",
   "/xdc-registry.json", // v4-د1: تحقق التوقيع وقت التشغيل يحتاج السجل أوفلاين أيضًا
-  "/tab-lock.js", "/offer-card.js", "/sticker-env.js", "/chat-basics.js", // W4+W5-ب: الوحدات التمييزية المربوطة بالرندر — كلها {k} محلية؛ ai-assist محمّل كسولًا عند ربط واجهة المساعد
+  "/tab-lock.js", "/offer-card.js", "/sticker-env.js", "/chat-basics.js", // W4+W5-ب: الوحدات التمييزية المربوطة بالرندر — كلها {k} محلية
+  "/tofu.js", "/identity-store.js", // W5.1 (W6-02/R-04): حارس TOFU ومخزن الهوية أساسيان لأول تشغيل أوفلاين — كانا يُجلبان ديناميكيًا فقط فيفشل الإقلاع بلا شبكة
+  "/ai-assist-loader.js", // W5.1 (W6-05): محمّل الوحدة الثقيلة للوحة المساعد (وحدة ai-assist نفسها تبقى كسولة خارج القائمة)
   "/webxdc/xdc-bridge.js", "/webxdc/poll/index.html", "/webxdc/poll/app.js",
   "/webxdc/list/index.html", "/webxdc/list/app.js",
 ];
