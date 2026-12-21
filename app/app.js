@@ -979,6 +979,7 @@ $("auth-form").addEventListener("submit", async (e) => {
 function showRecoveryCode(code) {
   $("recovery-display").textContent = code;
   $("recovery-modal").classList.remove("hidden");
+  modalOpened("recovery-modal");
   $("ack-recovery").checked = false;
   $("confirm-recovery").disabled = true;
   $("copy-recovery").onclick = () => {
@@ -987,7 +988,7 @@ function showRecoveryCode(code) {
     setTimeout(() => ($("copy-recovery").textContent = t("copy")), 1500);
   };
   $("ack-recovery").onchange = (e) => ($("confirm-recovery").disabled = !e.target.checked);
-  $("confirm-recovery").onclick = () => $("recovery-modal").classList.add("hidden");
+  $("confirm-recovery").onclick = () => { $("recovery-modal").classList.add("hidden"); modalClosed("recovery-modal"); };
 }
 
 async function promptRestore(serverPublicKey) {
@@ -1238,8 +1239,9 @@ async function openSafety() {
   $("safety-video").classList.add("hidden");
   updateSafetyState(); // ن10: حالة التوثيق الحالية تظهر مع فتح البطاقة
   $("safety-modal").classList.remove("hidden");
+  modalOpened("safety-modal");
 }
-function closeSafety() { stopSafetyScan(); $("safety-modal").classList.add("hidden"); }
+function closeSafety() { stopSafetyScan(); $("safety-modal").classList.add("hidden"); modalClosed("safety-modal"); }
 async function verifyPeerKey(key) {
   if (!state.activeConv || !state.myKeys || !key) return;
   const num = await YijCrypto.safetyNumber(state.myKeys.publicKey, String(key).trim());
@@ -2395,14 +2397,40 @@ function gidxFeed(m, kind, text) {
   if (added) gidxSave();
 }
 
+// a11y (قارئ شاشة/لوحة مفاتيح — بنود iPhone/VoiceOver المعلقة): عودة التركيز بعد
+// إغلاق النوافذ — عنصر الفاتح يُحفظ عند فتح النافذة ويعاد إليه عند إغلاقها،
+// والتركيز يدخل النافذة نفسها عند الفتح (الافتراضي أول عنصر قابل للتركيز)
+const _modalFocus = new Map(); // id النافذة → عنصر الفاتح
+function modalOpened(id) {
+  try {
+    const m = $(id);
+    if (!m || m.classList.contains("hidden")) return;
+    if (!_modalFocus.has(id)) _modalFocus.set(id, document.activeElement);
+    const f = m.querySelector("input:not([type=hidden]):not([disabled]), button:not([disabled]), select, textarea, [tabindex]:not([tabindex=\"-1\"])");
+    if (f) f.focus();
+  } catch { /* لا نوافذ ولا تركيز في بيئات بلا DOM كامل */ }
+}
+function modalClosed(id) {
+  try {
+    const back = _modalFocus.get(id);
+    _modalFocus.delete(id);
+    if (back && document.contains(back) && back.offsetParent !== null) { back.focus(); return; }
+    // الفاتح غائب عن الواجهة الحالية (تدفق تسجيل أخفى قسمه) — أول قابل للتركيز
+    // في السطح الظاهر: الضمانة ألا يفقد التركيز إلى BODY بعد إغلاق النافذة
+    const vis = [...document.querySelectorAll("button, input, select, textarea, [tabindex]")]
+      .find((el) => !el.disabled && el.offsetParent !== null && !el.closest(".hidden"));
+    if (vis) vis.focus();
+  } catch { /* */ }
+}
+
 // N9: البحث الشامل — فهرس محلي عبر كل المحادثات، والنتيجة تقفز للرسالة في محادثتها
 function openGSearch() {
   const modal = $("gsearch-modal");
   if (!modal) return;
   modal.classList.remove("hidden");
+  modalOpened("gsearch-modal");
   $("gsearch-input").value = "";
   renderGResults("");
-  $("gsearch-input").focus();
 }
 function renderGResults(q) {
   const box = $("gsearch-results");
@@ -2434,7 +2462,7 @@ function renderGResults(q) {
     const meta = document.createElement("small");
     meta.textContent = (h.who ? h.who + " · " : "") + fmtTime(h.ts);
     row.append(b, txt, meta);
-    row.addEventListener("click", () => { $("gsearch-modal").classList.add("hidden"); jumpToHit(h); });
+    row.addEventListener("click", () => { $("gsearch-modal").classList.add("hidden"); modalClosed("gsearch-modal"); jumpToHit(h); });
     box.appendChild(row);
   }
 }
@@ -2458,7 +2486,7 @@ function jumpToHit(h) {
   openAndJump().catch(() => {});
 }
 $("gsearch-input").addEventListener("input", (e) => renderGResults(e.target.value));
-$("close-gsearch").addEventListener("click", () => $("gsearch-modal").classList.add("hidden"));
+$("close-gsearch").addEventListener("click", () => { $("gsearch-modal").classList.add("hidden"); modalClosed("gsearch-modal"); });
 function catDraftSave() {
   try { localStorage.setItem(catDraftKey(), JSON.stringify(catDraft || [])); } catch { /* اختياري */ }
 }
@@ -2766,8 +2794,9 @@ $("merchant-btn").addEventListener("click", () => {
   renderWeeklyCard(); // N12: بطاقة أداء سبعة أيام — محلية خالصة
   renderBcAll(); // N11: قوائم البث المشفرة — محلية خالصة
   $("merchant-modal").classList.remove("hidden");
+  modalOpened("merchant-modal");
 });
-$("close-merchant").addEventListener("click", () => $("merchant-modal").classList.add("hidden"));
+$("close-merchant").addEventListener("click", () => { $("merchant-modal").classList.add("hidden"); modalClosed("merchant-modal"); });
 $("order-btn").addEventListener("click", showOrderPicker);
 
 /* ================== الجولة الرابعة: ن5 تسميات مشفرة · ن11 بث تجميعي بضوابط سبام · ن12 بطاقة أداء ==================
