@@ -22,6 +22,8 @@ const fs = require("fs");
 const path = require("path");
 
 const APP_SRC = fs.readFileSync(path.join(__dirname, "../../app/app.js"), "utf8");
+// ADR-010 م2: طبقة prekey المستخرجة — fetchPeerBundle من الوحدة لا من app.js
+const YijPrekeysMod = require("../../app/prekeys.js");
 
 // استخراج دالة بالاسم مع موازنة الأقواس — لا أحرف { } غير متوازنة في نصوص
 // هذه الدوال أو تعليقاتها (مُتحقق منه في الاختبار البنيوي أدناه)
@@ -41,7 +43,6 @@ function extractFn(name) {
 }
 
 const GLUE = [
-  extractFn("fetchPeerBundle"),
   extractFn("tryEstablishX3DH"),
   extractFn("ensureRatchetThreads"),
   extractFn("sealEnvelope"),
@@ -65,8 +66,8 @@ class FakeCustomEvent {
 
 // حقن اعتماديات الوحدة المستخرجة — كل اختبر يبني عالمه الطازج
 function build(deps) {
-  const names = ["api", "state", "YijCrypto", "YijRatchet", "showSecWarn", "CustomEvent", "self", "console", "myThreadId", "ratchetSKFor", "sealRatchet"];
-  const fn = new Function(...names, GLUE + "\nreturn { fetchPeerBundle, tryEstablishX3DH, ensureRatchetThreads, sealEnvelope };");
+  const names = ["api", "state", "YijCrypto", "YijRatchet", "YijPrekeys", "showSecWarn", "CustomEvent", "self", "console", "myThreadId", "ratchetSKFor", "sealRatchet"];
+  const fn = new Function(...names, GLUE + "\nreturn { fetchPeerBundle: YijPrekeys.fetchPeerBundle, tryEstablishX3DH, ensureRatchetThreads, sealEnvelope };");
   const full = {
     api: async () => { throw new Error("net down"); },
     state: { activeConv: CONV, myKeys: { privateKey: "ikPriv", publicKey: "ikPub" }, x3dhPending: {}, ratchetEstablishFailed: {}, ratchetReady: false },
@@ -93,8 +94,10 @@ function build(deps) {
     myThreadId: () => "tA",
     ratchetSKFor: () => "SKlegacy",
     sealRatchet: async () => null,
+    YijPrekeys: YijPrekeysMod,
     ...deps,
   };
+  YijPrekeysMod.init({ state: full.state, api: full.api, ensureDeviceKeypair: async () => null });
   const mod = fn(...names.map((n) => full[n]));
   mod.state = full.state; // كشف كائن الحالة الحقيقي المستخدم — للتحقق من العلم
   mod.self = full.self;   // كشف حوض الأحداث — للتحقق من البث
@@ -338,8 +341,19 @@ test("sealEnvelope: رتشة جاهزة وختم ناجح ⇒ يعاد المظ�
 
 // ===== 5) حارس بنيوي — لا swallow في الدالتين التأسيسيتين =====
 test("حارس بنيوي: fetchPeerBundle وtryEstablishX3DH بلا try/catch ابتلاع", () => {
-  for (const name of ["fetchPeerBundle", "tryEstablishX3DH"]) {
-    const src = extractFn(name);
+  // ADR-010 م2: fetchPeerBundle في prekeys.js المستخرجة، وtryEstablishX3DH في app.js
+  const PK_SRC = fs.readFileSync(path.join(__dirname, "../../app/prekeys.js"), "utf8");
+  for (const [name, src0] of [["fetchPeerBundle", PK_SRC], ["tryEstablishX3DH", APP_SRC]]) {
+    const marker = "async function " + name + "(";
+    const start = src0.indexOf(marker);
+    assert.notEqual(start, -1, "الدالة موجودة في مصدرها: " + name);
+    const open = src0.indexOf("{", start);
+    let depth = 0, end = -1;
+    for (let i = open; i < src0.length; i++) {
+      if (src0[i] === "{") depth++;
+      else if (src0[i] === "}") { depth--; if (depth === 0) { end = i; break; } }
+    }
+    const src = src0.slice(start, end + 1);
     assert.ok(!/catch/.test(src), name + " خالية من الابتلاع — الأخطاء تصل ensureRatchetThreads");
   }
 });

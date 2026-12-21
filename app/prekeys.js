@@ -11,6 +11,11 @@
 // مرشحة للمرحلة التالية بعد فصل ذاكرة الحالة (جرد حزمة 8).
 // النمط: UMD كما في util-core.js — window.YijPrekeys في المتصفح،
 // module.exports في node (tests/prekeys-module.test.js يثبتها).
+//
+// مراجعة الدمج 2026-12-21: الأجسام مأخوذة من app.js الحالي على main
+// بعقودها اللاحقة كاملة — fetchPeerBundle يرمي عند فشل النقل (عقد P0
+// «لا خفض صامت» — عقد tests/x3dh-fail-closed.test.js)، وstoreSet يرفض
+// كتابة سجل الاستلام rk نصًا خارج الخزنة (CR-007/P1-4).
 // ============================================================
 (function (root, factory) {
   const mod = factory();
@@ -56,6 +61,16 @@
   async function storeSet(name, val) {
     if (typeof YijVault !== "undefined" && YijVault.isUnlocked()) {
       try { await YijVault.put(name, val); return; } catch { /* */ }
+    }
+    // KWAEN-4 (CR-007/P1-4 — جزئي بعد دليل e2e): سجل الاستلام (rk) لا يُكتب نصًا
+    // خارج الخزنة — خزنة مقفلة تعني فقدان إعادة فك تاريخ الاستلام فقط.
+    // سجل المرسل (mk) يبقى مكتوبًا دائمًا: صدى رسالة المرسل يعتمد عليه حيًا
+    // (smoke.e2e.js:224 أثبت أن منعه يكسر عرض رسالة المرسل نفسها عند خزنة
+    // مقفلة). الإغلاق الكامل لـCR-007 يتطلب مسار تغليفة mk لجهاز المرسل داخل
+    // d (نفس نمط الأجهزة الأخرى) — موثق P1 في خطة التطوير.
+    if (/^yijeeb-dr-rk:/.test(name)) {
+      try { console.debug("[vault] rk log write skipped — vault locked:", name.slice(0, 18)); } catch { /* */ }
+      return;
     }
     try { localStorage.setItem(name, JSON.stringify(val)); } catch { /* */ }
   }
@@ -127,11 +142,13 @@
       }) });
     } catch (e) { console.warn("prekeys upload failed:", e && e.message); }
   }
+  // P0 مراجعة 2026-12: العقد ثلاثي — الردّ `{exists:false}` وحده «لا bundle» موثق
+  // من الخادم (عميل قديم بلا prekeys) ويعاد null بشكل مشروع. فشل النقل/المصادقة
+  // يُرمى كما هو: تحويله إلى null كان يفتح خفض التشفير بحجب نقطة النهاية.
   async function fetchPeerBundle(pkB64) {
-    try {
-      const r = await mod_api("/api/prekeys/bundle?pk=" + encodeURIComponent(pkB64));
-      return r && r.exists ? r : null;
-    } catch { return null; }
+    const r = await mod_api("/api/prekeys/bundle?pk=" + encodeURIComponent(pkB64));
+    if (r && r.exists === false) return null;
+    return r;
   }
   // خصوصية مفتاح بالجهاز الحالي — إن غابت محليًا (الجهاز لا يملك الدفعة) يجلب الغلاف
   // الملفوف لجهازه من الخادم ويفتحه بمفتاح جهازه (ECDH جهاز-هوية)

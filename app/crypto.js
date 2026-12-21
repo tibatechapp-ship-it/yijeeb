@@ -269,7 +269,7 @@
     }
     const base = await crypto.subtle.importKey("raw", enc.encode(recoveryCode), "PBKDF2", false, ["deriveKey"]);
     return crypto.subtle.deriveKey(
-      { name: "PBKDF2", salt: unb64(saltB64), iterations: it, hash: "SHA-256" },
+      { name: "PBKDF2", salt: unb64(saltB64), iterations, hash: "SHA-256" },
       base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]
     );
   }

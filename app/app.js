@@ -384,21 +384,20 @@ YijPrekeys.init({ state, api, ensureDeviceKeypair });
 // حزمة — الأول يُعلَّم على state.x3dhVerifyFailed ليمرّ ensureRatchetThreads
 // بحاجز مرئي صريح بدل رجوع صامت للمسار الأقل حماية.
 async function tryEstablishX3DH(conv) {
-  try {
-    const b = await YijPrekeys.fetchPeerBundle(conv.peerPublicKey);
-    if (!b || !b.spk || !b.signing_pubkey) { state.x3dhVerifyFailed = b ? conv.id : null; return null; }
-    if (!YijCrypto.isValidP256Raw(b.spk.spki)) { state.x3dhVerifyFailed = conv.id; return null; }
-    if (!await YijCrypto.verifyEcdsaRaw(b.signing_pubkey, b.spk.sig, YijCrypto.unb64(b.spk.spki))) { state.x3dhVerifyFailed = conv.id; return null; }
-    const ek = await YijCrypto.genKeypair();
-    const sk = await YijRatchet.x3dhInitiator({
-      ikPriv: state.myKeys.privateKey, ikPeerPub: conv.peerPublicKey,
-      ekPriv: ek.privateKey, spkPeerPub: b.spk.spki,
-      opkPeerPub: b.opk ? b.opk.spki : null,
-    });
-    const st0 = await YijRatchet.initInitiator(sk, b.spk.spki); // DHr = SPK_B حسب المواصفة
-    const header = { v: 1, ek: ek.publicKey, spk: b.spk.kid, opk: b.opk ? b.opk.kid : null };
-    return { state: st0, header };
-  } catch { return null; }
+  const b = await YijPrekeys.fetchPeerBundle(conv.peerPublicKey);
+  if (!b) return null;
+  if (!b.spk || !b.signing_pubkey) throw new Error("x3dh: bundle ناقص الحقول");
+  if (!YijCrypto.isValidP256Raw(b.spk.spki)) throw new Error("x3dh: SPK خارج المنحنى");
+  if (!await YijCrypto.verifyEcdsaRaw(b.signing_pubkey, b.spk.sig, YijCrypto.unb64(b.spk.spki))) throw new Error("x3dh: توقيع SPK غير صالح");
+  const ek = await YijCrypto.genKeypair();
+  const sk = await YijRatchet.x3dhInitiator({
+    ikPriv: state.myKeys.privateKey, ikPeerPub: conv.peerPublicKey,
+    ekPriv: ek.privateKey, spkPeerPub: b.spk.spki,
+    opkPeerPub: b.opk ? b.opk.spki : null,
+  });
+  const st0 = await YijRatchet.initInitiator(sk, b.spk.spki); // DHr = SPK_B حسب المواصفة
+  const header = { v: 1, ek: ek.publicKey, spk: b.spk.kid, opk: b.opk ? b.opk.kid : null };
+  return { state: st0, header };
 }
 // تأسيس المستجيب برأس أول رسالة — الخصوصية المستهلكة (OPK) تُحذف فورًا:
 // استخدام ثانٍ = رفض صارم (لا مسار قديم صامت فوق رأس تأسيس حاضر)

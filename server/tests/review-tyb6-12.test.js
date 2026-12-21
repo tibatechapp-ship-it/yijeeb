@@ -96,8 +96,8 @@ describe("TYB-9: فشل حفظ حالة الرتشة مرئي لا صامت", ()
       self.removeEventListener("yijeeb:ratchet-storage-error", listener);
     }
     // العقد الجديد (PR #39): الفشل مرئي عبر الحدث ولا يبدو نجاحًا للمستدعي
-    assert.ok(caught, "saveState يجب أن يرفض عند فشل التخزين");
-    assert.equal(caught.name, "QuotaExceededError");
+    assert.ok(thrown, "saveState يجب أن يرفض عند فشل التخزين");
+    assert.equal(thrown.name, "QuotaExceededError");
     assert.equal(events.length, 1);
     assert.equal(events[0].op, "حفظ");
     assert.match(events[0].message, /quota/);

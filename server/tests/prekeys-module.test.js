@@ -72,13 +72,18 @@ test("الخزنة المفتوحة أولوية: الكتابة إليها وا
   vaultOn = false;
 });
 
-test("storeGet/storeSet بنفس عقد الوعاء الموحد (ADR-007)", async () => {
+test("storeGet/storeSet بنفس عقد الوعاء الموحد (ADR-007) + قاعدة rk على main (CR-007)", async () => {
   vaultOn = true;
   await YijPrekeys.storeSet("yijeeb-dr-rk:9", [{ n: 1 }]);
-  assert.deepEqual(await YijPrekeys.storeGet("yijeeb-dr-rk:9"), [{ n: 1 }]);
+  assert.deepEqual(await YijPrekeys.storeGet("yijeeb-dr-rk:9"), [{ n: 1 }], "الخزنة المفتوحة تكتب rk وتقرأه");
   vaultOn = false;
   await YijPrekeys.storeSet("yijeeb-dr-rk:9", [{ n: 2 }]);
-  assert.deepEqual(await YijPrekeys.storeGet("yijeeb-dr-rk:9"), [{ n: 2 }], "الخزنة المقفلة تسقط للنصي");
+  assert.equal(await YijPrekeys.storeGet("yijeeb-dr-rk:9"), null,
+    "عقد main CR-007/P1-4: rk لا يُكتب نصًا خارج الخزنة — خزنة مقفلة = فقدان إعادة فك التاريخ فقط (المقايضة الموثقة)");
+  assert.ok(!ls.has("yijeeb-dr-rk:9"), "لا كتابة نصية لسجل الاستلام إطلاقًا");
+  // سجل المرسل mk يبقى يكتب نصيًا عند خزنة مقفلة (صدى المرسل حي — عقد main الموثق)
+  await YijPrekeys.storeSet("yijeeb-dr-mk:c1", [{ m: 1 }]);
+  assert.deepEqual(await YijPrekeys.storeGet("yijeeb-dr-mk:c1"), [{ m: 1 }], "mk يسقط للنصي عند خزنة مقفلة");
 });
 
 test("مفتاح التوقيع يُنشأ مرة ويبقى مستقرًا عبر النداءات", async () => {
