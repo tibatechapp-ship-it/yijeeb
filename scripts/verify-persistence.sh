@@ -71,7 +71,7 @@ mkdir -p "$EXPORT_DIR/data"
 # docker cp من حاوية مُنشأة فقط يصدّر /data الفارغة في الصورة — الوسيط المسمى
 # لا يُثبَّت إلا وقت التشغيل؛ التصدير الصحيح بحاوية عابرة مثبتة على القرص نفسه
 docker run --rm --user root -v "${VOL}:/src:ro" -v "${EXPORT_DIR}:/out" "$IMG" \
-  sh -c "cp -a /src/. /out/data/ && chmod -R a+rX /out/data"
+  sh -c "cp -a /src/. /out/data/ && chmod -R a+rX /out/data && chown -R $(id -u):$(id -g) /out/data"
 ls "$EXPORT_DIR/data"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 bash "$ROOT/scripts/restore-drill.sh" "$EXPORT_DIR/drill" "$EXPORT_DIR/data"
