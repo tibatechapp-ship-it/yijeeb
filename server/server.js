@@ -597,7 +597,6 @@ app.post("/api/conversations/:id/group-key/bulk", authRequired, (req, res) => {
       // درس المراجعة 2026-12-16 (مفاتيح المجموعات): الإصدار append-only — لقطة ملفوف
       // المغلِّف وقت اللف تبقى حية حتى بعد التدويرات اللاحقة (لا upsert يطمسها)
       stmts.insertKeyVersion.run(req.params.id, e.userId, req.user.id, e.wrapped_key, e.iv, req.user.public_key, version, now);
-      wrappedMembers.add(Number(e.userId)); // تدقيق التقرير الخارجي: تتبع التغطية الفعلية للترقية المرحلية
       updated++;
     }
     // A3 (مراجعة 2026-12-18): حارس الترقية الفارغة — لا يتقدم current_key_version

@@ -78,7 +78,7 @@ describe("المدقق الصارم: receipt فاشل ونوع مجهول يرف
     const rec = v.verify({ tool: "x", args: {} }, okResult,
       [EvidenceArtifact("mystery_kind", "دليل مجهول", { whatever: true })], null);
     assert.equal(rec.valid, false);
-    assert.ok(rec.reasons.some((r) => r.includes("غير معروف")));
+    assert.ok(rec.reasons.some((r) => r.includes("مجهول النوع")), "رسالة main YJ4-001");
   });
   test("readback فاشل يبقى فاشلًا (توافق سابق مع العقد القديم)", () => {
     const rec = v.verify({ tool: "x", args: {} }, okResult,
@@ -159,23 +159,24 @@ describe("ImportDataTool: فشل منتصف الدفعة = تراجع كامل",
 
 /* ---------------- 4) الجدولة: مطالبة ذرية واسترجاع إقلاع ---------------- */
 describe("الجدولة: المطالبة الذرية واسترجاع العالق", () => {
-  test("claimSchedule: مطالبة واحدة تفوز والثانية تُرفض", () => {
+  test("claimDueSchedule: مطالبة واحدة تفوز والثانية تُرفض", () => {
     store.insertSchedule({ id: "sched_h1", owner_id: "11", text: "t", run_at: Date.now() - 1000, action_json: JSON.stringify({ tool: "kb.write", args: { op: "write", key: "x", value: "y" }, summary: "s" }), approval_id: "", created_at: new Date().toISOString() });
-    assert.equal(store.claimSchedule("sched_h1"), true, "أول مطالبة تفوز");
-    assert.equal(store.claimSchedule("sched_h1"), false, "المطالبة الثانية تُرفض — لا تنفيذ مزدوج");
-    // الدورة تنسحب (المطالبة فشلت) — السجل ظل running حتى التسوية اليدوية
+    assert.equal(store.claimDueSchedule("sched_h1"), true, "أول مطالبة تفوز (pending→executing ذريًا — عقد main KWAEN-4/AG-006)");
+    assert.equal(store.claimDueSchedule("sched_h1"), false, "المطالبة الثانية تُرفض — لا تنفيذ مزدوج");
+    // الدورة تنسحب (المطالبة فشلت) — السجل ظل executing حتى التسوية اليدوية
     store.markScheduleExecuted("sched_h1", "executed");
     const row = store.getSchedule("sched_h1", "11");
     assert.equal(row.status, "executed");
   });
-  test("استرجاع الإقلاع: running عالق يُعلَّم error بلا إعادة تنفيذ", () => {
+  test("استرجاع الإقلاع: executing عالق يعود pending ويُعاد محاولته (at-least-once)", () => {
     store.insertSchedule({ id: "sched_h2", owner_id: "11", text: "t", run_at: Date.now() - 1000, action_json: JSON.stringify({ tool: "kb.write", args: { op: "write", key: "z", value: "z" } }), approval_id: "", created_at: new Date().toISOString() });
-    store.claimSchedule("sched_h2"); // عملية انقطعت قبل التسوية
-    const changed = store.recoverStaleRunningSchedules();
+    store.claimDueSchedule("sched_h2"); // عملية انقطعت قبل التسوية — executed_at = الآن
+    // main: cutoff شرط الاسترجاع — نمرر حدًا لاحقًا لمحاكاة صفًا قديمًا من عملية ماتت
+    const changed = store.resetStuckExecuting(new Date(Date.now() + 60_000).toISOString());
     assert.ok(changed >= 1, "العالق استرجع");
-    assert.equal(store.getSchedule("sched_h2", "11").status, "error");
-    // لن يُنفذ مجددًا: dueSchedules لا يعيد إلا pending
-    assert.ok(!store.dueSchedules(Date.now()).some((j) => j.id === "sched_h2"));
+    assert.equal(store.getSchedule("sched_h2", "11").status, "pending");
+    // قابل لإعادة المطالبة — at-least-once بحسب عقد main (الإعادة محسوبة بدل الفقد)
+    assert.ok(store.dueSchedules(Date.now()).some((j) => j.id === "sched_h2"));
   });
 });
 

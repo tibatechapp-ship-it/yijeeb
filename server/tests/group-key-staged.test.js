@@ -89,7 +89,8 @@ test("الإعداد: مالك وعضوان ومجموعة ثلاثية + تدو
     ] },
   });
   assert.equal(bulk.status, 200, JSON.stringify(bulk.data));
-  assert.equal(bulk.data.coverage, "full");
+  assert.equal(bulk.data.complete, true, "شكل main: complete=true عند التغطية الكاملة");
+  assert.deepEqual(bulk.data.missingMembers, []);
   const st = await api(`/api/conversations/${convId}/key-state`, { method: "GET", token: tOwner });
   assert.equal(st.data.rotation_pending, false, "تغطية كاملة = العلم ممسوح");
 });
@@ -115,7 +116,8 @@ test("تدوير v3 بتغطية جزئية (إزالة/إعادة عضو) — �
   assert.equal(bulk.status, 200);
   assert.equal(bulk.data.key_version, 3, "الإصدار يتقدم (الأعضاء المغلفون يشتغلون)");
   assert.equal(bulk.data.updated, 2);
-  assert.equal(bulk.data.coverage, "partial", "الخادم يصرّح بالتغطية الجزئية");
+  assert.equal(bulk.data.complete, false, "الخادم يصرّح بالتغطية الجزئية (شكل main)");
+  assert.ok(bulk.data.missingMembers.length >= 1, "الأعضاء غير المغلفين مصرّح بهم");
 
   const st = await api(`/api/conversations/${convId}/key-state`, { method: "GET", token: tOwner });
   assert.equal(st.data.rotation_pending, true, "التغطية الجزئية لا تمسح العلم — العملية ليست مكتملة");
