@@ -18,6 +18,10 @@ RUN cd server && npm ci --omit=dev --no-audit --no-fund && npm cache clean --for
 
 # الكود + العميل
 COPY app ./app
+# مراجعة 2026-12-21 (م3): الخطوط الجذرية — server.js يقدم /fonts من ../fonts
+# وapp/index.html يطلب /fonts/fonts.css؛ بلا هذا السطر ترجع ورقة الخطوط 404
+# وتصمت الواجهة إلى خط بديل داخل الحاوية (نجاح /health وحده لا يكشفه)
+COPY fonts ./fonts
 COPY server ./server
 COPY scripts/docker-entrypoint.sh ./scripts/docker-entrypoint.sh
 RUN chmod +x scripts/docker-entrypoint.sh
