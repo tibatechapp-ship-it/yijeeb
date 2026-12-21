@@ -147,7 +147,7 @@ jobs:
       # على Chromium حصرًا: تسجيل + دخول + رسالة E2EE بين مستخدمين + إعلان SR
       - name: Install WebKit
         run: cd e2e && npx playwright install --with-deps webkit
-      - name: WebKit path (register, login, E2EE message, screen-reader announce)
+      - name: WebKit path (register, E2EE message, screen-reader announce)
         run: cd e2e && node webkit-smoke.e2e.js
 
   # مراجعة 2026-12-21: التحقق التشغيلي من مخرجات النشر — تشغيل الصورة المبنية

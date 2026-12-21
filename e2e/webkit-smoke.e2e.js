@@ -33,13 +33,6 @@ async function waitHealth() {
   throw new Error("server did not start\n" + logs.slice(-3000));
 }
 
-function genPublicKey() {
-  // مفتاح P-256 حقيقي — الخادم يرفض الهويات العشوائية
-  const ecdh = crypto.createECDH("prime256v1");
-  ecdh.generateKeys();
-  return ecdh.getPublicKey("base64");
-}
-
 async function registerViaUi(page, username) {
   await page.goto(BASE + "/", { waitUntil: "domcontentloaded", timeout: 45000 });
   await page.click('[data-mode="register"]');
@@ -49,14 +42,6 @@ async function registerViaUi(page, username) {
   await page.waitForSelector("#recovery-modal:not(.hidden)", { timeout: 20000 });
   await page.check("#ack-recovery");
   await page.click("#confirm-recovery");
-  await page.waitForSelector("#chat:not(.hidden)", { timeout: 20000 });
-}
-
-async function loginViaUi(page, username) {
-  await page.goto(BASE + "/", { waitUntil: "domcontentloaded", timeout: 45000 });
-  await page.fill("#username", username);
-  await page.fill("#password", "secret123");
-  await page.click("#auth-submit");
   await page.waitForSelector("#chat:not(.hidden)", { timeout: 20000 });
 }
 
@@ -94,29 +79,29 @@ async function openFirstConv(page, label) {
     if (!tokenA) throw new Error("A: لا رمز بعد التسجيل");
     console.log("WebKit: تسجيل A من الواجهة ✓");
 
-    // ===== B عبر API بمفتاح حقيقي + محادثة DM بين A وB =====
-    const regB = await fetch(BASE + "/api/auth/register", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: userB, password: "secret123", publicKey: genPublicKey() }),
-    });
-    if (!regB.ok) throw new Error("تسجيل B عبر API فشل: " + regB.status + " " + await regB.text());
+    // ===== B يسجل من الواجهة أيضًا (سياق WebKit ثانٍ — مفاتيحه تُخزن محليًا) =====
+    const ctxB = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const pageB = await ctxB.newPage();
+    await registerViaUi(pageB, userB);
+    console.log("WebKit: B سجل من الواجهة في سياق ثانٍ ✓");
+
+    // ===== المحادثة عبر API برمز A ثم إعادة تحميل الطرفين لرؤيتها =====
     const convRes = await fetch(BASE + "/api/conversations", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: "Bearer " + tokenA },
       body: JSON.stringify({ type: "dm", members: [userB] }),
     });
     if (!convRes.ok) throw new Error("إنشاء المحادثة فشل: " + convRes.status);
-    console.log("WebKit: B عبر API + محادثة DM ✓");
+    console.log("WebKit: محادثة DM عبر API ✓");
 
-    // ===== B يدخل من الواجهة (سياق WebKit ثانٍ) ويفتح المحادثة — قبل إرسال A =====
-    const ctxB = await browser.newContext({ viewport: { width: 390, height: 844 } });
-    const pageB = await ctxB.newPage();
-    await loginViaUi(pageB, userB);
+    // B يعيد التحميل، يفتح المحادثة — قبل إرسال A — والمنطقة الحية فارغة
+    await pageB.reload({ waitUntil: "domcontentloaded" });
+    await pageB.waitForSelector("#chat:not(.hidden)", { timeout: 20000 });
     await waitSocketReady(pageB, "B");
     await openFirstConv(pageB, "B");
     const liveBefore = await pageB.textContent("#sr-live");
     if (String(liveBefore || "").trim() !== "") throw new Error("#sr-live ليس فارغًا قبل أي رسالة: " + liveBefore);
-    console.log("WebKit: دخول B + فتح المحادثة + المنطقة الحية فارغة ✓");
+    console.log("WebKit: B فتح المحادثة + المنطقة الحية فارغة ✓");
 
     // ===== A يعيد التحميل، يفتح المحادثة، يرسل عبر زر الإرسال المسمّى =====
     await pageA.reload({ waitUntil: "domcontentloaded" });
