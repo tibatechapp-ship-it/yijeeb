@@ -52,32 +52,106 @@
     try { localStorage.removeItem(PK_LS_PREFIX + name); } catch { /* */ }
   }
   // سجلات المرسل/الاستلام عبر وعاء واحد مع الخزنة (ADR-007) — ترتيب متماثل مع الرتشة
+  // W5.5 (CR-007 — الإغلاق الكامل): حارس mk عند حد التخزين نفسه — أي عنصر في سجل
+  // المرسل `yijeeb-dr-mk:*` يحمل مفتاح رسالة نصيًا (mk) يُختم إلى `mkw` (تغليفة
+  // ECDH بنفس شكل عناصر d: wk/iv/spk لمفتاح جهاز المرسل) قبل أي كتابة — خزنة
+  // مفتوحة أو مقفلة — فلا يوجد mk نصي على القرص أبدًا، وعند القراءة يُفك التغليفة
+  // بمفتاح الجهاز (IndexedDB خارج الخزنة) فيبقى عقد app.js كما هو بلا تعديل
+  // (find على t/n/dh وdecryptWithStoredMk(hit.mk)). الحارس عند الحد أقوى من
+  // تعديل مسار الإرسال: أي كود مستقبلي ينسى الختم يلقطه الحارس تلقائيًا.
+  const MK_LOG_PREFIX = /^yijeeb-dr-mk:/;
   async function storeGet(name) {
     if (typeof YijVault !== "undefined" && YijVault.isUnlocked()) {
-      try { const v = await YijVault.get(name); if (v != null) return v; } catch { /* */ }
+      try { const v = await YijVault.get(name); if (v != null) return await mkRead(v); } catch { /* */ }
     }
-    try { const raw = localStorage.getItem(name); return raw ? JSON.parse(raw) : null; } catch { return null; }
+    try { const raw = localStorage.getItem(name); return raw ? await mkRead(JSON.parse(raw)) : null; } catch { return null; }
+  }
+  // القراءة: عنصر بتغليفة mkw يُفك ويُعاد لحامل mk نصيًا في الذاكرة فقط (توافق
+  // عقد app.js: find على t/n/dh وdecryptWithStoredMk(hit.mk)) مع الإبقاء على
+  // mkw للكتابة التالية بلا ختم جديد؛ فشل الفك بلا مفتاح الجهاز = عنصر بلا mk
+  // (فشل مغلق — لا سقوط لنص من mkw). العنصر النصي القديم (قبل W5.5) يُعاد كما
+  // هو ثم يُختم تلقائيًا عند أول كتابة تالية (الهجرة مدمجة في الكتابة).
+  async function mkRead(val) {
+    if (!Array.isArray(val)) return val;
+    for (const e of val) {
+      if (!e || typeof e !== "object" || !e.mkw) continue;
+      const mk = await mkOpen(e);
+      if (mk) e.mk = mk; // في الذاكرة حصرًا — القرص يحمل mkw حصرًا
+    }
+    return val;
   }
   async function storeSet(name, val) {
+    if (MK_LOG_PREFIX.test(name)) val = await mkWrite(val);
     if (typeof YijVault !== "undefined" && YijVault.isUnlocked()) {
       try { await YijVault.put(name, val); return; } catch { /* */ }
     }
-    // KWAEN-4 (CR-007/P1-4 — جزئي بعد دليل e2e): سجل الاستلام (rk) لا يُكتب نصًا
-    // خارج الخزنة — خزنة مقفلة تعني فقدان إعادة فك تاريخ الاستلام فقط.
-    // سجل المرسل (mk) يبقى مكتوبًا دائمًا: صدى رسالة المرسل يعتمد عليه حيًا
-    // (smoke.e2e.js:224 أثبت أن منعه يكسر عرض رسالة المرسل نفسها عند خزنة
-    // مقفلة). الإغلاق الكامل لـCR-007 يتطلب مسار تغليفة mk لجهاز المرسل داخل
-    // d (نفس نمط الأجهزة الأخرى) — موثق P1 في خطة التطوير.
+    // KWAEN-4 (CR-007/P1-4 — مُغلَق بالكامل في W5.5): سجل الاستلام (rk) لا يُكتب نصًا
+    // خارج الخزنة (قرار PR #47)، وسجل المرسل (mk) يُختم إلى تغليفة جهاز المرسل
+    // قبل الكتابة (mkw) فلا يُفك إلا بمفتاح الجهاز الخاص في IndexedDB.
     // W5.2 (دليل حي 2026-12-21): تجربة «ذاكرة جلسة متطايرة لmk» أُبعدت —
     // smoke.e2e.js:265-273 (عقد الاستمرارية) يعيد تحميل الطرفين ويطالب بفك
     // التاريخ كاملًا بخزنة مقفلة، فذاكرة RAM تحمي الصدى الحي فقط وتكسر عقد
-    // التاريخ بعد التحميل (فشل CI فعلي في e2e) — البوابة الحية فوق النية،
-    // والإغلاق الكامل يبقى مسار التغليفة الموثق P1 لا إزالة الاستمرارية.
+    // التاريخ بعد التحميل — والحارس عند الحد هنا يحفظ العقدَين معًا: لا نص على
+    // القرص، والتاريخ يُفك بعد التحميل بمفتاح الجهاز.
     if (/^yijeeb-dr-rk:/.test(name)) {
       try { console.debug("[vault] rk log write skipped — vault locked:", name.slice(0, 18)); } catch { /* */ }
       return;
     }
     try { localStorage.setItem(name, JSON.stringify(val)); } catch { /* */ }
+  }
+  // الكتابة: أي عنصر يحمل mk نصيًا يُختم إلى mkw قبل أي مسار تخزين (خزنة أو
+  // localStorage) — العنصر المقروء للتو يملك mkw فيُعاد بلا mk وبلا ختم جديد
+  // (بلا تكلفة ECDH متكررة)، والعنصر القديم النصي (قبل W5.5) يُختم مرة واحدة
+  // ثم لا يعود نصًا. بلا مفتاح جهاز لا يُكتب mk نصيًا احتياطيًا إطلاقًا —
+  // يبقى العنصر بحقله الوصفي حصرًا (فشل مغلق).
+  async function mkWrite(val) {
+    if (!Array.isArray(val)) return val;
+    const out = [];
+    for (const e of val) {
+      if (!e || typeof e !== "object") { out.push(e); continue; }
+      if (e.mkw && typeof e.mkw === "object") {
+        const o = Object.assign({}, e); delete o.mk; out.push(o); continue;
+      }
+      if (typeof e.mk === "string" && e.mk) {
+        const w = await mkSeal(e.mk);
+        const o = { t: e.t, n: e.n, dh: e.dh };
+        if (w) o.mkw = w; // فشل مغلق: بلا مفتاح جهاز يبقى العنصر الوصفي فقط
+        out.push(o); continue;
+      }
+      out.push(e);
+    }
+    return out;
+  }
+  // W5.5 (CR-007 — الإغلاق الكامل): تغليفة مفتاح الرسالة لمفتاح جهاز المرسل.
+  // النمط نفسه المستخدم في حقل d للأجهزة (YijFanout.buildEntry: wk/iv/spk) لكن
+  // الهدف هنا هو جهاز المرسل ذاته، فلا يُفتح السجل المحلي إلا بمفتاح الجهاز
+  // الخاص (IndexedDB — خارج الخزنة، لذا يبقى قابلًا للفك بخزنة مقفلة).
+  // الفشل مغلق: لا مفتاح جهاز = لا ختم (لا نص احتياطي أبدًا).
+  async function mkSeal(mk) {
+    try {
+      if (typeof mk !== "string" || !mk) return null;
+      const devKp = await D.ensureDeviceKeypair();
+      if (!devKp || !devKp.privateKey || !devKp.publicKey) return null;
+      const w = await YijCrypto.wrapForDevice(devKp.privateKey, devKp.publicKey, devKp.publicKey, mk);
+      const e = { wk: w.wrapped_key, iv: w.iv, spk: w.sender_public_key };
+      if (w.f === "dpqw1" && w.kc) { e.f = w.f; e.kc = w.kc; }
+      return e;
+    } catch { return null; }
+  }
+  // فك تغليفة عنصر واحد — يُستخدم في mkRead
+  async function mkOpen(entry) {
+    if (!entry || typeof entry !== "object") return null;
+    if (entry.mkw && typeof entry.mkw === "object") {
+      try {
+        const devKp = await D.ensureDeviceKeypair();
+        if (!devKp || !devKp.privateKey) return null;
+        return await YijCrypto.unwrapFromDevice(
+          { wrapped_key: entry.mkw.wk, iv: entry.mkw.iv, sender_public_key: entry.mkw.spk },
+          devKp.privateKey
+        );
+      } catch { return null; }
+    }
+    return null;
   }
   // مفتاح توقيع الحساب — يُنشأ مرة ويخزن محليًا، وعلانيته تسجل لدى الخادم لا تتغير
   let _signingKey = null;
@@ -185,6 +259,7 @@
     init,
     prekeyStoreGet, prekeyStorePut, prekeyStoreDel,
     storeGet, storeSet,
+    mkSeal, mkOpen,
     ensureSigningKeypair, ensureSignedPreKeys,
     fetchPeerBundle, obtainPrekeyPriv,
   };
