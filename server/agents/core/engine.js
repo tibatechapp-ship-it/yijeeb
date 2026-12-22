@@ -4,7 +4,8 @@
    بوابة سياسات → بوابة موافقة من العقد → تنفيذ → أدلة (probe) →
    تحقق مستقل → سجل تدقيق.
    (نفس عقود wakil core/engine.py؛ التحسين: الموافقات والسجلات دائمة في agents.db) */
-const { newId, utcnow, ExecutionRecord, ToolResult, ApprovalRequest, ApprovalDecision } = require("./models");
+const { newId, utcnow, ExecutionRecord, ToolResult, ApprovalRequest, ApprovalDecision, fingerprint } = require("./models");
+const { StoreReadback } = require("../verification/readback");
 
 const APPROVAL_TTL_MS = 5 * 60 * 1000; // تنتهي الموافقة تلقائيًا بعد 5 دقائق — نفس سياسة بطاقة العميل
 const MAX_PENDING_APPROVALS = 20;     // حد الموافقات المعلقة لكل مستخدم — يمنع إغراق المخزن
@@ -19,6 +20,9 @@ class ExecutionEngine {
     this.store = store;
     this.users = users;              // دالة: userId → UserIdentity
     this.finalResults = new Map();   // job_id → ExecutionRecord (سجل الجلسة الحية)
+    // W5.4 (AG-003 الجوهر): القراءة العكسية المستقلة في المحرك — فصل مُنتِج الدليل عن مصدقه:
+    // الأداة تنتج الدليل، والمحرك يعيد فحص كل ادعاء مُعنوَن من المخزن الدائم مباشرة.
+    this.readback = new StoreReadback({ store });
   }
 
   _remember(rec) {
@@ -168,6 +172,27 @@ class ExecutionEngine {
     } catch { /* فشل جمع الأدلة لا يجب أن يُسقط التنفيذ — المدقق يرى النتيجة بلا أدلة */ }
     result.evidence = [...(result.evidence || []), ...evidence];
 
+    // W5.4 (AG-003 الجوهر): القراءة العكسية المستقلة — الأداة لا تُصدّق على كلامها.
+    // كل ادعاء readback/document_identity مُعنوَن (resource+id) يُعاد فحصه من المخزن
+    // الدائم بمسار منفصل عن كود الأداة؛ التعارض يقلب الدليل فشلًا مغلقًا فيرفضه المدقق.
+    let readbackStats = { checked: 0, contradicted: 0 };
+    try {
+      const rb = this.readback.crossCheckEvidence(result.evidence, action, String(actorId));
+      result.evidence = rb.evidence;
+      readbackStats = { checked: rb.checked, contradicted: rb.contradicted };
+    } catch { /* فشل الفحص المستقل لا يُسقط التنفيذ — الأدلة تبقى كما هي */ }
+
+    // W5.4 (AG-003): الإيصالات تصبح قابلة للتحقق لا توحيدية للقراءة — بصمة يحددها
+    // المحرك بـ fingerprint(result.data)؛ أي engine_digest مزوّر من الأداة يُستبدل.
+    try {
+      const dig = fingerprint(result.data);
+      for (const art of result.evidence) {
+        if (art && art.kind === "receipt" && art.payload && typeof art.payload === "object") {
+          art.payload.engine_digest = dig;
+        }
+      }
+    } catch { /* بيانات غير قابلة للبصمة — الإيصال يبقى وصفيًا */ }
+
     const verdict = this.verifier.verify(action, result, result.evidence, tool.contract);
 
     let status;
@@ -183,6 +208,8 @@ class ExecutionEngine {
     this.ledger.append("execution.done", String(actorId), { job_id, tool: action.tool, status });
     this.ledger.append("verification.done", "verifier", {
       job_id, valid: verdict.valid, checks: verdict.checks.length, reasons: verdict.reasons.length,
+      // W5.4 (AG-003): عدّ القراءة العكسية المستقلة — قابل للتدقيق في السجل لا صامت
+      readback_checked: readbackStats.checked, readback_contradicted: readbackStats.contradicted,
     });
     return rec;
   }
