@@ -146,9 +146,10 @@ class KbWriteTool extends Tool {
     // إصلاح: كان الفحص يقرأ action.args.id (غير موجود) فيفشل دائمًا رغم نجاح الكتابة
     const row = this.ctx.store.getKb(result.data.id, String(actorId));
     if (row && row.key === result.data.key && row.value === result.data.value) {
-      return [EvidenceArtifact("readback", "إعادة قراءة من المخزن: الملاحظة محفوظة بنفس المفتاح والقيمة", { found: true })];
+      // W5.4 (AG-003): العنونة الموردية — المحرك يعيد فحص الادعاء من المخزن مستقلًا
+      return [EvidenceArtifact("readback", "إعادة قراءة من المخزن: الملاحظة محفوظة بنفس المفتاح والقيمة", { found: true, resource: "kb", id: result.data.id })];
     }
-    return [EvidenceArtifact("readback", "إعادة القراءة لم تجد الملاحظة بالقيمة نفسها", { found: false })];
+    return [EvidenceArtifact("readback", "إعادة القراءة لم تجد الملاحظة بالقيمة نفسها", { found: false, resource: "kb", id: result.data.id })];
   }
 }
 
@@ -284,7 +285,7 @@ class ReminderManageTool extends Tool {
     if (action.args.op === "create") {
       const row = this.ctx.store.getReminder(result.data.id, String(actorId));
       const due = row ? safeIso(row.remind_at) : null;
-      return [EvidenceArtifact("readback", row ? "التذكير محفوظ في المخزن الدائم ويستحق في " + (due || String(row.remind_at)) : "التذكير غير موجود بعد الكتابة", { found: !!row })];
+      return [EvidenceArtifact("readback", row ? "التذكير محفوظ في المخزن الدائم ويستحق في " + (due || String(row.remind_at)) : "التذكير غير موجود بعد الكتابة", { found: !!row, resource: "reminder", id: result.data.id })];
     }
     return [EvidenceArtifact("receipt", "عملية تذكير: " + result.data.op)];
   }
@@ -356,7 +357,7 @@ class NotificationManageTool extends Tool {
       // المالك هنا المستلم (to_user_id) لا المرسل: الإشعار يُتحقق منه من مخزن المستلم.
       const row = this.ctx.store.getNotification(result.data.id, String(action.args.to_user_id));
       const ok = row && row.to_user_id === String(result.data.to);
-      return [EvidenceArtifact("readback", ok ? "الإشعار مقروء عكسًا من مخزن المستلم" : "الإشعار غير موجود بعد الكتابة", { found: !!ok })];
+      return [EvidenceArtifact("readback", ok ? "الإشعار مقروء عكسًا من مخزن المستلم" : "الإشعار غير موجود بعد الكتابة", { found: !!ok, resource: "notification", id: result.data.id })];
     }
     return [EvidenceArtifact("receipt", "عملية إشعار: " + result.data.op)];
   }
@@ -442,8 +443,9 @@ class DocCreateTool extends Tool {
     try {
       const bytes = fs.readFileSync(doc.path);
       const match = sha256Hex(bytes) === doc.sha256 && bytes.length === doc.bytes && bytes.length > 0;
+      // W5.4 (AG-003): هوية المستند تُعنوَن — المحرك يعيد فحص صف المخزن مستقلًا أيضًا
       return [EvidenceArtifact("document_identity",
-        "هوية المستند «" + doc.title + "» (" + doc.bytes + " بايت)", { match, sha256: doc.sha256, bytes: bytes.length })];
+        "هوية المستند «" + doc.title + "» (" + doc.bytes + " بايت)", { match, sha256: doc.sha256, bytes: bytes.length, resource: "doc", id: doc.id })];
     } catch {
       return [EvidenceArtifact("document_identity", "تعذر إعادة قراءة المستند «" + doc.title + "»", { match: false })];
     }
@@ -474,7 +476,7 @@ class ReportGenerateTool extends Tool {
   probe(action, _actorId, result) {
     if (!result.success) return [];
     const docTool = this.ctx.registry.get("doc.create");
-    const ev = docTool.probe({ args: {} }, null, { success: true, data: { document: { title: result.data.report.title, path: path.join(this.ctx.store.docsDir, result.data.report.doc_id + ".md"), bytes: result.data.report.bytes, sha256: result.data.report.sha256 } } });
+    const ev = docTool.probe({ args: {} }, null, { success: true, data: { document: { id: result.data.report.doc_id, title: result.data.report.title, path: path.join(this.ctx.store.docsDir, result.data.report.doc_id + ".md"), bytes: result.data.report.bytes, sha256: result.data.report.sha256 } } });
     return ev.map((e) => e.kind === "document_identity"
       ? EvidenceArtifact("document_identity", "هوية تقرير «" + result.data.report.title + "» — " + result.data.report.sections + " أقسام", e.payload)
       : e);
@@ -640,7 +642,7 @@ class ExportDataTool extends Tool {
       const ok = again.count === exp.count && again.kind === exp.kind && sha256Hex(fs.readFileSync(exp.path)) === exp.sha256;
       return [
         EvidenceArtifact("snapshot", "لقطة التصدير (" + exp.count + " سجل، " + exp.kind + ")", { row_count: exp.count }),
-        EvidenceArtifact("readback", ok ? "إعادة قراءة الملف: العدد والبصمة مطابقان" : "إعادة قراءة الملف: عدم تطابق!", { found: ok }),
+        EvidenceArtifact("readback", ok ? "إعادة قراءة الملف: العدد والبصمة مطابقان" : "إعادة قراءة الملف: عدم تطابق!", { found: ok, resource: "export", id: exp.id }),
       ];
     } catch {
       return [EvidenceArtifact("readback", "تعذر إعادة قراءة ملف التصدير", { found: false })];
@@ -707,7 +709,8 @@ class ImportDataTool extends Tool {
     const sample = (imp.ids || []).slice(0, 200);
     const ok = sample.length > 0 && sample.every(check);
     return [EvidenceArtifact("readback",
-      "قراءة عكسية: " + sample.filter(check).length + " من " + sample.length + " معرفًا مستوردًا موجودًا في المخزن", { found: ok })];
+      "قراءة عكسية: " + sample.filter(check).length + " من " + sample.length + " معرفًا مستوردًا موجودًا في المخزن",
+      { found: ok, resource: imp.kind === "kb" ? "kb" : "memory", id: (imp.ids || [])[0] || "" })];
   }
 }
 
@@ -772,7 +775,7 @@ class ArchiveManageTool extends Tool {
     if (action.args.op === "archive") {
       const rows = this.ctx.store.listArchives(String(actorId), 200);
       const found = rows.some((r) => r.id === result.data.archives[0].id);
-      return [EvidenceArtifact("readback", found ? "العنصر في الأرشيف ومحذوف من مصدره" : "الأرشيف غير موجود بعد الكتابة", { found })];
+      return [EvidenceArtifact("readback", found ? "العنصر في الأرشيف ومحذوف من مصدره" : "الأرشيف غير موجود بعد الكتابة", { found, resource: "archive", id: result.data.archives[0].id })];
     }
     return [EvidenceArtifact("receipt", "عملية أرشفة: " + result.data.op)];
   }
@@ -893,7 +896,7 @@ class MemoryManageTool extends Tool {
     if (action.args.op === "remember" || action.args.op === "preference") {
       const row = this.ctx.memory.get(result.data.memories[0].id, String(actorId)); // المالك في الاستعلام (تدقيق التقرير)
       const ownerOk = !!row;
-      return [EvidenceArtifact("readback", ownerOk ? "الذاكرة مقروءة عكسًا ومالكها صحيح" : "فشل قراءة الذاكرة أو مالك خاطئ", { found: !!ownerOk })];
+      return [EvidenceArtifact("readback", ownerOk ? "الذاكرة مقروءة عكسًا ومالكها صحيح" : "فشل قراءة الذاكرة أو مالك خاطئ", { found: !!ownerOk, resource: "memory", id: result.data.memories[0].id })];
     }
     return [EvidenceArtifact("receipt", "عملية ذاكرة: " + result.data.op)];
   }
@@ -926,7 +929,7 @@ class TaskCreateTool extends Tool {
     if (!result.success) return [];
     const row = this.ctx.store.getTask(result.data.task_id, String(actorId));
     const ok = row && row.title === result.data.title && row.status === "open";
-    return [EvidenceArtifact("readback", ok ? "إعادة قراءة من المخزن: المهمة مفتوحة بنفس العنوان والمالك" : "إعادة القراءة لم تجد المهمة كما نُشئت", { found: !!ok })];
+    return [EvidenceArtifact("readback", ok ? "إعادة قراءة من المخزن: المهمة مفتوحة بنفس العنوان والمالك" : "إعادة القراءة لم تجد المهمة كما نُشئت", { found: !!ok, resource: "task", id: result.data.task_id })];
   }
 }
 
@@ -955,7 +958,7 @@ class TaskUpdateTool extends Tool {
     if (!result.success) return [];
     const row = this.ctx.store.getTask(String(action.args.task_id || ""), String(actorId));
     const ok = row && row.status === result.data.status;
-    return [EvidenceArtifact("readback", ok ? "إعادة قراءة: حالة المهمة مطابقة بعد التحديث" : "إعادة القراءة لا تطابق الحالة المطلوبة", { found: !!ok })];
+    return [EvidenceArtifact("readback", ok ? "إعادة قراءة: حالة المهمة مطابقة بعد التحديث" : "إعادة القراءة لا تطابق الحالة المطلوبة", { found: !!ok, resource: "task", id: String(action.args.task_id || "") })];
   }
 }
 
@@ -1066,7 +1069,7 @@ class ScheduleManageTool extends Tool {
       const ok = row && row.status === "pending";
       return [EvidenceArtifact("readback", ok
         ? "الجدولة محفوظة في المخزن الدائم وتستحق في " + new Date(row.run_at).toISOString()
-        : "الجدولة غير موجودة بعد الكتابة", { found: !!ok })];
+        : "الجدولة غير موجودة بعد الكتابة", { found: !!ok, resource: "schedule", id: result.data.schedules[0].id })];
     }
     return [EvidenceArtifact("receipt", "عملية جدولة: " + result.data.op)];
   }
