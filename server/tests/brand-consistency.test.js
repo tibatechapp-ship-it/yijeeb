@@ -36,10 +36,12 @@ test("علامة 2) المانيفست: الاسم والاختصار والعر
   for (const need of ["/icons/icon-192.png", "/icons/icon-512.png"]) {
     assert.ok(sizes.includes(need), "المانيفست يعلن " + need);
     const file = path.join(ROOT, "app", need);
-    assert.ok(fs.existsSync(file), "أيقونة موجودة فعليًا: " + need);
-    assert.ok(fs.statSync(file).size > 1000, "أيقونة غير فارغة: " + need);
-    const png = fs.readFileSync(file);
-    assert.ok(png.slice(1, 4).toString("latin1") === "PNG", "توقيع PNG سليم: " + need);
+    // KWAEN-6 (CodeQL file-system-race #35): قراءة ذرية بلا exists/stat مسبقة —
+    // فشل القراءة نفسه هو الفحص (fail-closed) فلا نافذة سباق بين الفحص والاستخدام
+    let png = null;
+    try { png = fs.readFileSync(file); } catch { png = null; }
+    assert.ok(png && png.length > 1000, "أيقونة موجودة وغير فارغة فعليًا: " + need);
+    assert.ok(png && png.slice(1, 4).toString("latin1") === "PNG", "توقيع PNG سليم: " + need);
   }
 });
 
@@ -64,11 +66,13 @@ test("علامة 5) لا انحراف كتابي: لا بدائل للاسم ف�
   const drift = /(ييجيب|يِجيب|يجييب|Yijeep|Yjeep|Yijeeeb)/;
   const offenders = [];
   const walk = (dir, exts) => {
-    for (const f of fs.readdirSync(dir)) {
-      const p = path.join(dir, f);
-      const st = fs.statSync(p);
-      if (st.isDirectory()) { walk(p, exts); continue; }
-      if (!exts.some((e) => f.endsWith(e))) continue;
+    // KWAEN-6 (CodeQL file-system-race #36): readdir بـwithFileTypes يعطي النوع من
+    // فهرسة الدليل نفسها — لا statSync لكل عنصر فلا نافذة بين فحص النوع والقراءة،
+    // والروابط الرمزية تُتجاهل (Dirent لا يتبعها) بدل مضاهاة statSync التي تتبعها
+    for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, d.name);
+      if (d.isDirectory()) { walk(p, exts); continue; }
+      if (!exts.some((e) => d.name.endsWith(e))) continue;
       if (drift.test(fs.readFileSync(p, "utf8"))) offenders.push(path.relative(ROOT, p));
     }
   };
