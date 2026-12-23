@@ -894,6 +894,10 @@ app.post("/api/backup/import", authRequired, aw(async (req, res) => {
         if (used + buf.byteLength > STORAGE_QUOTA_BYTES) continue;
         const newId = db.prepare("SELECT 1 FROM attachments WHERE id = ?").get(aid)
           ? crypto.randomBytes(16).toString("hex") : aid; // تصادم نظري → معرف جديد وإعادة ربط
+        // KWAEN-6 (CodeQL http-to-file-access #37): حصن مضاعف — اسم الملف يُبنى حصرًا من
+        // معرف مطابق للنمط السداسي الصارم (aid مفحوص أعلاه أو hex عشوائي)، والتحقق الصريح
+        // هنا يجعل الثابت قابلًا للفحص الآلي ويغلق أي انحراف مستقبلي في مصدر المعرف
+        if (!ATTACH_ID_RE.test(newId)) continue;
         stmts.insertAttachment.run(newId, cid, req.user.id, buf.byteLength, Date.now());
         await fs.promises.writeFile(path.join(UPLOAD_DIR, newId + ".bin"), buf);
         attBytes += buf.byteLength;
