@@ -230,45 +230,15 @@ CREATE TABLE IF NOT EXISTS room_join_requests (
 );
 `);
 
-// ترحيل H-05: إصدار الرموز — تغيير كلمة المرور يرفع الإصدار فتُرفض كل الجلسات القديمة
-// (IF NOT EXISTS غير مدعوم في ALTER TABLE — نُلتهم الخطأ إذا كان العمود موجودًا)
-try { db.exec("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0"); }
-catch (e) { /* العمود موجود مسبقًا — لا شيء */ }
-// ترحيل P0-2: 2FA (TOTP) — سر مؤقت حتى التفعيل، وعلم التفعيل
-try { db.exec("ALTER TABLE users ADD COLUMN totp_secret TEXT"); } catch { /* موجود */ }
-try { db.exec("ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0"); } catch { /* موجود */ }
-// ترحيل WS-3.2: ربط كل جلسة بجهازها — إبطال الجهاز يبطل جلساته كلها
-try { db.exec("ALTER TABLE sessions ADD COLUMN device_id TEXT"); } catch { /* موجود */ }
-// ترحيل WS-3.2b: المفتاح العام للجهاز نفسه — يُستخدم لتغليف مفاتيح الحساب بين
-// أجهزة المالك. قابل للفراغ (أجهزة سجلت قبل هذه النسخة) حتى الدخول التالي.
-try { db.exec("ALTER TABLE devices ADD COLUMN device_public_key TEXT"); } catch { /* موجود */ }
-// M3.3: مفتاح ML-KEM-768 العام للجهاز (خام 1184 بايت b64) — ينشره الجهاز اختياريًا
-// ليستهدفه الآخرون بتغليفة هجينة dpqw1 تلقائيًا. مادة عامة فقط — الخاص لا يغادر الجهاز.
-try { db.exec("ALTER TABLE devices ADD COLUMN device_pq_key TEXT"); } catch { /* موجود */ }
-
-// الجولة البحثية (درس MLS RFC 9420 / Sender-Keys): كل تغيّر عضوية يرفع الإصدار —
-// علم «تدوير مطلوب» على المحادثة يضمن التدوير عند الفتح حتى بلا مشرف متصل لحظتها.
-// الخادم أعمى: لا يلف مفتاحًا، فقط يطلب التدوير فيمحو العملاء المتعاقبون العلم.
-try { db.exec("ALTER TABLE conversations ADD COLUMN key_rotation_pending INTEGER NOT NULL DEFAULT 0"); }
-catch (e) { /* موجود */ }
-
-
 // ===== التقنية 2: عمود العنوان المشتق من المفتاح العام (YJ-XXXX-XXXX-XXXX) =====
 const { deriveAddress, normalizeAddress } = require("./address");
-// SQLite لا يدعم ADD COLUMN ... UNIQUE — يُضاف العمود ثم فهرس فريد منفصل
-try { db.exec("ALTER TABLE users ADD COLUMN address TEXT"); } catch { /* موجود */ }
-db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_address ON users(address)");
-// سدّ العناوين المفقودة للمستخدمين القدامى (تعارض = مفتاح مسجل مرتين → يُترك فارغًا ويُسجل)
-try {
-  const orphans = db.prepare("SELECT id, public_key FROM users WHERE address IS NULL AND public_key IS NOT NULL").all();
-  for (const u of orphans) {
-    try {
-      db.prepare("UPDATE users SET address = ? WHERE id = ? AND address IS NULL").run(deriveAddress(u.public_key), u.id);
-    } catch (e) {
-      console.error("[db] تعذر اشتقاق عنوان للمستخدم", u.id, "— مفتاح مكرر؟", e.message);
-    }
-  }
-} catch (e) { console.error("[db] ترحيل العناوين فشل:", e.message); }
+// درس W7 (2026-12-23): كل الأعمدة الهيكلية التاريخية التي كانت تُضاف هنا بنمط ALTER
+// داخل try/catch «نلتهم الخطأ» — H-05 (token_version) وP0-2 (totp_secret/totp_enabled)
+// وWS-3.2 (sessions.device_id) وWS-3.2b/M3.3 (device_public_key/device_pq_key) والجولة
+// البحثية (key_rotation_pending) والعنوان (address + فهرسه + ملؤه الخلفي) والزوالية
+// (messages.expires_at + ملؤها) وtotp_last_step — وحّدت كلها تحت الترحيل المرقم v10
+// أدناه بفحص PRAGMA table_info صريح بدل التهام الخطأ، فالقاعدة الجديدة تخرج مطابقة
+// للقرص من الترحيل نفسه والقديمة ترقى بأمان (استهلاك v10 وفق آلية ADR-011 الموثقة).
 
 // ===== ترحيلات مرقّمة (PRAGMA user_version) =====
 // CREATE TABLE IF NOT EXISTS لا يعدّل قواعدًا موجودة — كل تغيير هيكلي لاحق
@@ -485,6 +455,58 @@ const MIGRATIONS = [
       `);
     },
   },
+  {
+    v: 10,
+    // W7 (2026-12-23، درس المراجعة الشاملة — البند المؤجل ثلاث موجات): توحيد كل
+    // ALTERs التاريخية المشتتة خارج المصفوفة تحت ترحيل مرقم واحد. استهلاك v10 وفق
+    // آلية ADR-011 نفسها: السجل (docs/adr/ADR-011) والحارس (migration-guard) وصف
+    // سجل العيوب في نفس الـPR، والحجوزات انزاحت (ZATCA→v11، دايركت→v12، درع
+    // المؤسسة→v13). كل إضافة مشروطة بفحص PRAGMA table_info صريح بدل «نلتهم
+    // الخطأ» — فالتكرار على قاعدة قائمة آمن، والقاعدة الجديدة تخرج مطابقة للقرص
+    // من الترحيل نفسه، والملء الخلفي التاريخي يعمل مرة واحدة داخل المعاملة.
+    up(db) {
+      const has = (t, c) => db.prepare(`PRAGMA table_info(${t})`).all().some((x) => x.name === c);
+      // ترحيل H-05: إصدار الرموز — تغيير كلمة المرور يرفع الإصدار فتُرفض كل الجلسات القديمة
+      if (!has("users", "token_version")) db.exec("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0");
+      // ترحيل P0-2: 2FA (TOTP) — سر مؤقت حتى التفعيل، وعلم التفعيل
+      if (!has("users", "totp_secret")) db.exec("ALTER TABLE users ADD COLUMN totp_secret TEXT");
+      if (!has("users", "totp_enabled")) db.exec("ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0");
+      // ترحيل WS-3.2: ربط كل جلسة بجهازها — إبطال الجهاز يبطل جلساته كلها
+      if (!has("sessions", "device_id")) db.exec("ALTER TABLE sessions ADD COLUMN device_id TEXT");
+      // ترحيل WS-3.2b: المفتاح العام للجهاز نفسه — يُستخدم لتغليف مفاتيح الحساب بين
+      // أجهزة المالك. قابل للفراغ (أجهزة سجلت قبل هذه النسخة) حتى الدخول التالي.
+      if (!has("devices", "device_public_key")) db.exec("ALTER TABLE devices ADD COLUMN device_public_key TEXT");
+      // M3.3: مفتاح ML-KEM-768 العام للجهاز (خام 1184 بايت b64) — بتغليفة هجينة dpqw1؛
+      // مادة عامة فقط — الخاص لا يغادر الجهاز
+      if (!has("devices", "device_pq_key")) db.exec("ALTER TABLE devices ADD COLUMN device_pq_key TEXT");
+      // الجولة البحثية (درس MLS RFC 9420 / Sender-Keys): علم «تدوير مطلوب» يضمن
+      // التدوير عند الفتح؛ الخادم أعمى: يطلب التدوير فيمحو العملاء المتعاقبون العلم
+      if (!has("conversations", "key_rotation_pending")) db.exec("ALTER TABLE conversations ADD COLUMN key_rotation_pending INTEGER NOT NULL DEFAULT 0");
+      // التقنية 2: عمود العنوان المشتق من المفتاح العام — SQLite لا يدعم
+      // ADD COLUMN ... UNIQUE: يُضاف العمود ثم فهرس فريد منفصل
+      if (!has("users", "address")) db.exec("ALTER TABLE users ADD COLUMN address TEXT");
+      db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_address ON users(address)");
+      // سدّ العناوين المفقودة للمستخدمين القدامى (تعارض = مفتاح مسجل مرتين → يُترك فارغًا ويُسجل)
+      try {
+        const orphans = db.prepare("SELECT id, public_key FROM users WHERE address IS NULL AND public_key IS NOT NULL").all();
+        for (const u of orphans) {
+          try {
+            db.prepare("UPDATE users SET address = ? WHERE id = ? AND address IS NULL").run(deriveAddress(u.public_key), u.id);
+          } catch (e) {
+            console.error("[db] تعذر اشتقاق عنوان للمستخدم", u.id, "— مفتاح مكرر؟", e.message);
+          }
+        }
+      } catch (e) { console.error("[db] ترحيل العناوين فشل:", e.message); }
+      // P0 (مراجعة 2026-12-20): فصل زمن انتهاء الزوالية عن الطابع المضبب — expires_at
+      // يُملأ وقت الحفظ بزمن استلام الخادم + ttl، والصفوف القديمة تُملأ بالصيغة
+      // القديمة كأفضل تقدير
+      if (!has("messages", "expires_at")) db.exec("ALTER TABLE messages ADD COLUMN expires_at INTEGER");
+      db.prepare("UPDATE messages SET expires_at = time + ephemeral_ttl * 1000 WHERE ephemeral_ttl > 0 AND expires_at IS NULL").run();
+      // W3 (مراجعة Gemini 2026-12-21): منع إعادة استخدام رمز TOTP نفسه خلال نافذته —
+      // آخر خطوة مقبولة لكل مستخدم (RFC 6238 §5.2)
+      if (!has("users", "totp_last_step")) db.exec("ALTER TABLE users ADD COLUMN totp_last_step INTEGER");
+    },
+  },
 ];
 
 function runMigrations() {
@@ -507,20 +529,9 @@ function runMigrations() {
 }
 runMigrations();
 
-// P0 (مراجعة 2026-12-20): فصل زمن انتهاء الزوالية عن الطابع المضبب — كان الانتهاء يحسب
-// time + ttl فتبقى رسالة زوالية بدقيقة حية أيامًا مضببة أو تختفي فورًا عند الوصول.
-// expires_at يُملأ وقت الحفظ بزمن استلام الخادم + ttl (الخادم يعرف لحظة الاستلام
-// بالضرورة ولا يكشف شيئًا جديدًا)، والصفوف القديمة تُملأ بالصيغة القديمة كأفضل تقدير.
-// توحيد كل ALTERs التاريخية تحت مصفوفة مرقمة عمل مؤجل — لا يمس حجوزات ADR-011 (v8–v10).
-try { db.exec("ALTER TABLE messages ADD COLUMN expires_at INTEGER"); }
-catch (e) { /* موجود */ }
-db.prepare("UPDATE messages SET expires_at = time + ephemeral_ttl * 1000 WHERE ephemeral_ttl > 0 AND expires_at IS NULL").run();
-
-// W3 (مراجعة Gemini 2026-12-21): منع إعادة استخدام رمز TOTP نفسه خلال نافذته —
-// آخر خطوة مقبولة لكل مستخدم؛ رمز خطوة أقدم أو نفس الخطوة يُرفض (RFC 6238 §5.2).
-// نمط الـALTERs التاريخية الموحّد تحت هجرة مرقمة عمل مؤجل — لا يمس حجوزات ADR-011
-try { db.exec("ALTER TABLE users ADD COLUMN totp_last_step INTEGER"); }
-catch (e) { /* موجود */ }
+// درس W7: كتلة ALTERs التاريخية التي كانت هنا (الزوالية messages.expires_at بملئها
+// الخلفي، وtotp_last_step) وحّدت داخل الترحيل v10 أعلاه — فلا حساب مكرر خارج
+// المصفوفة، وسلسلة user_version هي المرجع الوحيد للبنية.
 
 // ===== التشفير أثناء السكون (تقنية 1 — encryption-at-rest) =====
 // YIJEEB_DB_PASSWORD → PBKDF2-SHA256 600k → AES-256-GCM على كل الأعمدة الحساسة.
