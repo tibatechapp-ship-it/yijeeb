@@ -41,6 +41,12 @@ function hotp(secretBase32, counter) {
 }
 const totpNow = (s) => hotp(s, Math.floor(Date.now() / 30000));
 
+// W7 (درس المراجعة الشاملة 2026-12-22): هذا الملف الوحيد الباقي الذي يحمّل auth.js
+// داخل العملية بلا عزل — auth.js يفتح db.js عند التحميل، وغياب DATA_DIR يجعله يلتقط
+// أي قاعدة متبقية في مجلد data الافتراضي من تشغيل سابق (فسدّ 25 إخفاقًا يوم المراجعة).
+// عزل إلزامي قبل التحميل، كما في باقي الملفات الثمانية المعزولة.
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "yijeeb-totp-hard-iso-"));
+
 const auth = require("../auth");
 const SECRET = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"; // RFC 4226 سر الاختبار
 
